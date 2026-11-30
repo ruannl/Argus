@@ -263,6 +263,32 @@ describe("account server actions", () => {
     expect(signOut).not.toHaveBeenCalled();
   });
 
+  it("preserves a validated goal link when ending an expired session", async () => {
+    vi.mocked(auth).mockResolvedValue({
+      user: { backendToken: "backend-token" },
+    } as never);
+    vi.mocked(logoutSession).mockResolvedValue({ ok: true, value: null });
+
+    await endSessionAction(
+      form({ returnTo: "/goals?recover=11111111-1111-4111-8111-111111111111" }),
+    );
+
+    expect(signOut).toHaveBeenCalledWith({
+      redirectTo: "/login?returnTo=%2Fgoals%3Frecover%3D11111111-1111-4111-8111-111111111111",
+    });
+  });
+
+  it("falls back to the ordinary login destination for an external return link", async () => {
+    vi.mocked(auth).mockResolvedValue({
+      user: { backendToken: "backend-token" },
+    } as never);
+    vi.mocked(logoutSession).mockResolvedValue({ ok: true, value: null });
+
+    await endSessionAction(form({ returnTo: "https://evil.test/goals?name=secret" }));
+
+    expect(signOut).toHaveBeenCalledWith({ redirectTo: "/login" });
+  });
+
   it("turns an unexpected action dependency rejection into unavailable copy", async () => {
     vi.mocked(registerAccount).mockRejectedValue(new Error("network failure"));
 

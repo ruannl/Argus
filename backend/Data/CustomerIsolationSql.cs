@@ -192,6 +192,44 @@ public static class CustomerIsolationSql
         return builder.ToString();
     }
 
+    /// <summary>
+    /// Adds isolation for the savings-goal table introduced by migration 0013.
+    /// It is separate from the earlier builders so replaying 0011 or 0012 never
+    /// refers to a table created later. Runtime may read, insert and update the
+    /// allowed columns, but never delete a goal or change its owner/identity.
+    /// </summary>
+    public static string BuildSavingsGoalIsolationSql()
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("-- Anchor every unqualified reference on the controlled application schema.");
+        builder.AppendLine("SELECT set_config('search_path', format('%I, pg_catalog, pg_temp', current_schema()), true);");
+        builder.AppendLine();
+        AppendPolicies(builder, DatabaseIsolationContract.SavingsGoalTables);
+        AppendSavingsGoalGrants(builder);
+
+        return builder.ToString();
+    }
+
+    /// <summary>
+    /// Adds isolation for the immutable savings-goal movement ledger introduced
+    /// by migration 0014. The runtime may insert and read movements but never
+    /// update or delete them; corrections are new reversal rows.
+    /// </summary>
+    public static string BuildSavingsGoalLedgerIsolationSql()
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("-- Anchor every unqualified reference on the controlled application schema.");
+        builder.AppendLine("SELECT set_config('search_path', format('%I, pg_catalog, pg_temp', current_schema()), true);");
+        builder.AppendLine();
+        AppendPolicies(builder, DatabaseIsolationContract.SavingsGoalLedgerTables);
+        builder.AppendLine($"GRANT SELECT, INSERT ON TABLE savings_goals TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine($"GRANT UPDATE ({string.Join(", ", DatabaseIsolationContract.RuntimeUpdateColumns["savings_goals"])}) ON TABLE savings_goals TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine($"GRANT SELECT, INSERT ON TABLE savings_goal_entries TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine();
+
+        return builder.ToString();
+    }
+
     private static void AppendAliasPreflight(StringBuilder builder)
     {
         builder.AppendLine("""
@@ -495,6 +533,13 @@ public static class CustomerIsolationSql
         builder.AppendLine($"GRANT UPDATE (revision, updated_at) ON TABLE salary_cycle_state TO {DatabaseIsolationContract.RuntimeRole};");
         builder.AppendLine($"GRANT SELECT, INSERT ON TABLE salary_cycle_starts TO {DatabaseIsolationContract.RuntimeRole};");
         builder.AppendLine($"GRANT DELETE ON TABLE salary_cycle_starts TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine();
+    }
+
+    private static void AppendSavingsGoalGrants(StringBuilder builder)
+    {
+        builder.AppendLine($"GRANT SELECT, INSERT ON TABLE savings_goals TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine($"GRANT UPDATE ({string.Join(", ", DatabaseIsolationContract.SavingsGoalPrefix13UpdateColumns)}) ON TABLE savings_goals TO {DatabaseIsolationContract.RuntimeRole};");
         builder.AppendLine();
     }
 }

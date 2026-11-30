@@ -12,6 +12,7 @@ import {
   verifyEmail,
 } from "@/lib/server/backend-client";
 import { auth, signIn, signOut } from "@/auth";
+import { parseGoalReturnPath } from "@/lib/goal-return";
 import type {
   AccountRequestResult,
   AcceptedResponse,
@@ -172,7 +173,7 @@ export async function loginAction(formData: FormData): Promise<AccountActionResu
   }
 }
 
-export async function endSessionAction(): Promise<void> {
+export async function endSessionAction(formData?: FormData): Promise<void> {
   let backendToken: string | undefined;
   try {
     backendToken = (await auth())?.user?.backendToken;
@@ -188,7 +189,11 @@ export async function endSessionAction(): Promise<void> {
     }
   }
 
-  await signOut({ redirectTo: "/login" });
+  const rawReturnTo = formData?.get("returnTo");
+  const returnTo = parseGoalReturnPath(typeof rawReturnTo === "string" ? rawReturnTo : null);
+  await signOut({
+    redirectTo: returnTo ? `/login?returnTo=${encodeURIComponent(returnTo)}` : "/login",
+  });
 }
 
 export async function registerAccountAction(formData: FormData): Promise<AccountActionResult> {

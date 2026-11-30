@@ -1,6 +1,18 @@
 import "server-only";
 
 import { PRODUCT_TOKEN } from "@/lib/brand";
+import {
+  isGoalEntryPage,
+  isGoalEntryRow,
+  isGoalPage,
+  isGoalRow,
+  type Goal,
+  type GoalEntry,
+  type GoalEntryKind,
+  type GoalEntryPage,
+  type GoalKind,
+  type GoalPage,
+} from "@/lib/goal-contract";
 
 const APPLICATION_SECRET_HEADER = `X-${PRODUCT_TOKEN}-Application-Secret`;
 const SESSION_HEADER = `X-${PRODUCT_TOKEN}-Session`;
@@ -2387,5 +2399,298 @@ export async function removeSalaryCycle(
     "DELETE",
     `/v1/finance/salary-cycles/${encodeURIComponent(id)}`,
     input,
+  );
+}
+
+// --- Savings goals -------------------------------------------------------
+
+export type GoalRequestErrorKind =
+  | "unauthorized"
+  | "invalid_request"
+  | "not_found"
+  | "version_conflict"
+  | "goal_exists"
+  | "goal_archived"
+  | "goal_busy"
+  | "entry_exists"
+  | "entry_already_reversed"
+  | "insufficient_set_aside"
+  | "refund_exceeds_paid"
+  | "reversal_invalid"
+  | "request_too_large"
+  | "rate_limited"
+  | "unavailable"
+  | "unknown_outcome";
+
+export type GoalRequestResult<T> =
+  { ok: true; value: T } | { ok: false; kind: GoalRequestErrorKind };
+
+const GOAL_WRITE_ERROR_KINDS = new Set<string>([
+  "version_conflict",
+  "goal_exists",
+  "goal_archived",
+  "goal_busy",
+  "entry_exists",
+  "entry_already_reversed",
+  "insufficient_set_aside",
+  "refund_exceeds_paid",
+  "reversal_invalid",
+]);
+
+async function classifyGoalFailure(
+  response: Response,
+  write: boolean,
+): Promise<GoalRequestErrorKind> {
+  if (response.status === 413) {
+    return "request_too_large";
+  }
+  if (response.status === 429) {
+    return "rate_limited";
+  }
+  if (response.status === 404) {
+    return "not_found";
+  }
+
+  let error: unknown = null;
+  try {
+    const body: unknown = await response.json();
+    if (typeof body === "object" && body !== null && "error" in body) {
+      error = (body as { error?: unknown }).error;
+    }
+  } catch {
+    return write ? "unknown_outcome" : "unavailable";
+  }
+
+  if (response.status === 400) {
+    return typeof error === "string" && GOAL_WRITE_ERROR_KINDS.has(error)
+      ? (error as GoalRequestErrorKind)
+      : "invalid_request";
+  }
+  if (response.status === 401) {
+    return error === "unauthorized" ? "unauthorized" : write ? "unknown_outcome" : "unavailable";
+  }
+  if (response.status === 409) {
+    return typeof error === "string" && GOAL_WRITE_ERROR_KINDS.has(error)
+      ? (error as GoalRequestErrorKind)
+      : write
+        ? "unknown_outcome"
+        : "unavailable";
+  }
+
+  return write ? "unknown_outcome" : "unavailable";
+}
+
+async function goalWriteRequest<T>(
+  sessionToken: string,
+  method: "POST" | "PATCH",
+  path: string,
+  body: Record<string, unknown>,
+  validate: (value: unknown) => value is T,
+): Promise<GoalRequestResult<T>> {
+  if (!sessionToken) {
+    return { ok: false, kind: "unauthorized" };
+  }
+
+  try {
+    const response = await fetch(`${backendUrl()}${path}`, {
+      method,
+      headers: financeHeaders(sessionToken, true),
+      body: JSON.stringify(body),
+      cache: "no-store",
+    });
+    if (response.ok) {
+      try {
+        const value: unknown = await response.json();
+        return validate(value) ? { ok: true, value } : { ok: false, kind: "unknown_outcome" };
+      } catch {
+        return { ok: false, kind: "unknown_outcome" };
+      }
+    }
+
+    return { ok: false, kind: await classifyGoalFailure(response, true) };
+  } catch {
+    // A transport failure can happen before or after the backend commits.
+    return { ok: false, kind: "unknown_outcome" };
+  }
+}
+
+async function goalReadRequest<T>(
+  sessionToken: string,
+  path: string,
+  validate: (value: unknown) => value is T,
+): Promise<GoalRequestResult<T>> {
+  if (!sessionToken) {
+    return { ok: false, kind: "unauthorized" };
+  }
+
+  try {
+    const response = await fetch(`${backendUrl()}${path}`, {
+      method: "GET",
+      headers: financeHeaders(sessionToken, false),
+      cache: "no-store",
+    });
+    if (response.ok) {
+      try {
+        const value: unknown = await response.json();
+        return validate(value) ? { ok: true, value } : { ok: false, kind: "unavailable" };
+      } catch {
+        return { ok: false, kind: "unavailable" };
+      }
+    }
+
+    return { ok: false, kind: await classifyGoalFailure(response, false) };
+  } catch {
+    return { ok: false, kind: "unavailable" };
+  }
+}
+
+export function listGoals(
+  sessionToken: string,
+  input: { status?: "active" | "archived"; cursor?: string | null } = {},
+): Promise<GoalRequestResult<GoalPage>> {
+  const query = new URLSearchParams();
+  if (input.status) {
+    query.set("status", input.status);
+  }
+  if (input.cursor) {
+    query.set("cursor", input.cursor);
+  }
+  const suffix = query.size > 0 ? `?${query.toString()}` : "";
+
+  return goalReadRequest<GoalPage>(sessionToken, `/v1/finance/goals${suffix}`, isGoalPage);
+}
+
+export function getGoal(sessionToken: string, id: string): Promise<GoalRequestResult<Goal>> {
+  return goalReadRequest<Goal>(
+    sessionToken,
+    `/v1/finance/goals/${encodeURIComponent(id)}`,
+    isGoalRow,
+  );
+}
+
+export function createGoal(
+  sessionToken: string,
+  input: {
+    id: string;
+    goal_kind: GoalKind;
+    name: string;
+    target_amount: string;
+    target_date: string | null;
+    opening?: { set_aside_amount: string; paid_amount: string; occurred_on: string };
+  },
+): Promise<GoalRequestResult<Goal>> {
+  return goalWriteRequest<Goal>(sessionToken, "POST", "/v1/finance/goals", input, isGoalRow);
+}
+
+export function updateGoal(
+  sessionToken: string,
+  id: string,
+  input: {
+    name: string;
+    target_amount: string;
+    target_date: string | null;
+    expected_version: string;
+  },
+): Promise<GoalRequestResult<Goal>> {
+  return goalWriteRequest<Goal>(
+    sessionToken,
+    "PATCH",
+    `/v1/finance/goals/${encodeURIComponent(id)}`,
+    input,
+    isGoalRow,
+  );
+}
+
+export function listGoalEntries(
+  sessionToken: string,
+  goalId: string,
+  cursor?: string | null,
+): Promise<GoalRequestResult<GoalEntryPage>> {
+  const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+
+  return goalReadRequest<GoalEntryPage>(
+    sessionToken,
+    `/v1/finance/goals/${encodeURIComponent(goalId)}/entries${suffix}`,
+    isGoalEntryPage,
+  );
+}
+
+export function addGoalEntry(
+  sessionToken: string,
+  goalId: string,
+  input: {
+    id: string;
+    kind: GoalEntryKind;
+    amount: string;
+    source: "reserve" | "outside" | null;
+    refund_retained: boolean | null;
+    occurred_on: string;
+    note: string | null;
+    expected_version: string;
+  },
+): Promise<GoalRequestResult<{ goal: Goal; entry: GoalEntry }>> {
+  return goalWriteRequest<{ goal: Goal; entry: GoalEntry }>(
+    sessionToken,
+    "POST",
+    `/v1/finance/goals/${encodeURIComponent(goalId)}/entries`,
+    input,
+    isGoalEntryCommand,
+  );
+}
+
+export function reverseGoalEntry(
+  sessionToken: string,
+  goalId: string,
+  entryId: string,
+  input: {
+    id: string;
+    occurred_on: string;
+    note: string | null;
+    expected_version: string;
+  },
+): Promise<GoalRequestResult<{ goal: Goal; entry: GoalEntry }>> {
+  return goalWriteRequest<{ goal: Goal; entry: GoalEntry }>(
+    sessionToken,
+    "POST",
+    `/v1/finance/goals/${encodeURIComponent(goalId)}/entries/${encodeURIComponent(entryId)}/reverse`,
+    input,
+    isGoalEntryCommand,
+  );
+}
+
+function isGoalEntryCommand(value: unknown): value is { goal: Goal; entry: GoalEntry } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const command = value as Record<string, unknown>;
+
+  return isGoalRow(command.goal) && isGoalEntryRow(command.entry);
+}
+
+export function archiveGoal(
+  sessionToken: string,
+  id: string,
+  expectedVersion: string,
+): Promise<GoalRequestResult<Goal>> {
+  return goalWriteRequest<Goal>(
+    sessionToken,
+    "POST",
+    `/v1/finance/goals/${encodeURIComponent(id)}/archive`,
+    { expected_version: expectedVersion },
+    isGoalRow,
+  );
+}
+
+export function restoreGoal(
+  sessionToken: string,
+  id: string,
+  expectedVersion: string,
+): Promise<GoalRequestResult<Goal>> {
+  return goalWriteRequest<Goal>(
+    sessionToken,
+    "POST",
+    `/v1/finance/goals/${encodeURIComponent(id)}/restore`,
+    { expected_version: expectedVersion },
+    isGoalRow,
   );
 }

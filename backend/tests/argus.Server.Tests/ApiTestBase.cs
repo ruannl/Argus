@@ -33,7 +33,7 @@ public abstract class ApiTestBase(KitFactory factory) : IClassFixture<KitFactory
             "transaction_operation_items, transaction_operations, " +
             "transaction_merchant_tags, transactions, statement_imports, merchant_tags, " +
             "categories, financial_accounts, customers, sessions, email_verification_tokens, " +
-            "password_reset_tokens, salary_cycle_starts, salary_cycle_state CASCADE";
+            "password_reset_tokens, salary_cycle_starts, salary_cycle_state, savings_goal_entries, savings_goals CASCADE";
         await command.ExecuteNonQueryAsync();
         Factory.Mailer.Clear();
         Factory.LogCapture.Clear();
@@ -66,6 +66,34 @@ public abstract class ApiTestBase(KitFactory factory) : IClassFixture<KitFactory
         AddHeaders(request, secret, session, origin);
 
         return request;
+    }
+
+    protected static HttpRequestMessage PostChunked(string path,
+                                                    string json,
+                                                    string? secret = TestEnvironment.ApiSecret,
+                                                    string? session = null,
+                                                    string? origin = null)
+    {
+        HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, path)
+        {
+            Content = new ChunkedJsonContent(json),
+        };
+        AddHeaders(request, secret, session, origin);
+
+        return request;
+    }
+
+    private sealed class ChunkedJsonContent(string json) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            stream.WriteAsync(Encoding.UTF8.GetBytes(json)).AsTask();
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+
+            return false;
+        }
     }
 
     protected static HttpRequestMessage Patch(string path,

@@ -12,8 +12,12 @@ public static class MigrationCatalog
 
     public const string SalaryCyclesEfId = "20261114194247_0012_salary_cycles";
 
+    public const string SavingsGoalsEfId = "20261130051158_0013_savings_goals";
+
+    public const string SavingsGoalLedgerEfId = "20261130070738_0014_savings_goal_ledger";
+
     public static readonly IReadOnlyList<string> EfIds =
-        [.. LegacyMigrations.All.Select(migration => migration.EfId), CustomerRowSecurityEfId, SalaryCyclesEfId];
+        [.. LegacyMigrations.All.Select(migration => migration.EfId), CustomerRowSecurityEfId, SalaryCyclesEfId, SavingsGoalsEfId, SavingsGoalLedgerEfId];
 
     public static readonly IReadOnlyList<string> LegacyNames =
         LegacyMigrations.All.Select(migration => migration.LegacyName).ToArray();
@@ -22,7 +26,7 @@ public static class MigrationCatalog
 
     public const int FirstIsolationPrefix = 11;
 
-    public const int LatestPrefix = 12;
+    public const int LatestPrefix = 14;
 
     public static bool IsLegacyEfId(string id) =>
         LegacyMigrations.OrderForEfId(id) is not null;

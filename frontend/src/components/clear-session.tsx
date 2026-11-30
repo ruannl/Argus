@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react";
 
 import { endSessionAction } from "@/lib/server/account-actions";
 
-export default function ClearSession() {
+export default function ClearSession({ returnTo = null }: { returnTo?: string | null }) {
   const started = useRef(false);
 
   useEffect(() => {
@@ -13,8 +13,12 @@ export default function ClearSession() {
     }
 
     started.current = true;
-    void Promise.resolve(endSessionAction()).catch(() => undefined);
-  }, []);
+    const formData = new FormData();
+    if (returnTo) {
+      formData.set("returnTo", returnTo);
+    }
+    void Promise.resolve(endSessionAction(formData)).catch(() => undefined);
+  }, [returnTo]);
 
   return (
     <p

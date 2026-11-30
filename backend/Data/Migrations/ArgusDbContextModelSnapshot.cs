@@ -917,6 +917,144 @@ namespace argus.Server.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("argus.Server.Data.Entities.SavingsGoal", b =>
+                {
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("customer_id");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTime?>("ArchivedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("archived_at");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("GoalKind")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("goal_kind");
+
+                    b.Property<bool>("IsArchived")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_archived");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("name");
+
+                    b.Property<decimal>("TargetAmount")
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("target_amount");
+
+                    b.Property<DateOnly?>("TargetDate")
+                        .HasColumnType("date")
+                        .HasColumnName("target_date");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<long>("Version")
+                        .HasColumnType("bigint")
+                        .HasColumnName("version");
+
+                    b.HasKey("CustomerId", "Id")
+                        .HasName("savings_goals_pkey");
+
+                    b.HasIndex("CustomerId", "IsArchived", "CreatedAt", "Id")
+                        .HasDatabaseName("savings_goals_customer_status_created_idx");
+
+                    b.ToTable("savings_goals", null, t =>
+                        {
+                            t.HasCheckConstraint("savings_goals_archive_check", "(is_archived AND archived_at IS NOT NULL) OR (NOT is_archived AND archived_at IS NULL)");
+
+                            t.HasCheckConstraint("savings_goals_goal_kind_check", "goal_kind IN ('reserve', 'planned_expense')");
+
+                            t.HasCheckConstraint("savings_goals_target_amount_check", "target_amount > 0");
+
+                            t.HasCheckConstraint("savings_goals_version_check", "version > 0");
+                        });
+                });
+
+            modelBuilder.Entity("argus.Server.Data.Entities.SavingsGoalEntry", b =>
+                {
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("customer_id");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("amount");
+
+                    b.Property<Guid>("GoalId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("goal_id");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("kind");
+
+                    b.Property<string>("Note")
+                        .HasColumnType("text")
+                        .HasColumnName("note");
+
+                    b.Property<DateOnly>("OccurredOn")
+                        .HasColumnType("date")
+                        .HasColumnName("occurred_on");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recorded_at");
+
+                    b.Property<bool?>("RefundRetained")
+                        .HasColumnType("boolean")
+                        .HasColumnName("refund_retained");
+
+                    b.Property<Guid?>("ReversesEntryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reverses_entry_id");
+
+                    b.Property<string>("Source")
+                        .HasColumnType("text")
+                        .HasColumnName("source");
+
+                    b.HasKey("CustomerId", "Id")
+                        .HasName("savings_goal_entries_pkey");
+
+                    b.HasIndex("CustomerId", "ReversesEntryId")
+                        .IsUnique()
+                        .HasDatabaseName("savings_goal_entries_reversal_uidx")
+                        .HasFilter("reverses_entry_id IS NOT NULL");
+
+                    b.HasIndex("CustomerId", "GoalId", "OccurredOn", "RecordedAt", "Id")
+                        .HasDatabaseName("savings_goal_entries_goal_timeline_idx");
+
+                    b.ToTable("savings_goal_entries", null, t =>
+                        {
+                            t.HasCheckConstraint("savings_goal_entries_amount_check", "amount > 0");
+
+                            t.HasCheckConstraint("savings_goal_entries_kind_check", "kind IN ('contribution', 'withdrawal', 'paid_cost', 'refund', 'reversal')");
+
+                            t.HasCheckConstraint("savings_goal_entries_refund_check", "(kind = 'refund' AND refund_retained IS NOT NULL) OR (kind <> 'refund' AND refund_retained IS NULL)");
+
+                            t.HasCheckConstraint("savings_goal_entries_reversal_check", "(kind = 'reversal') = (reverses_entry_id IS NOT NULL)");
+
+                            t.HasCheckConstraint("savings_goal_entries_source_check", "(kind = 'paid_cost' AND source IN ('reserve', 'outside')) OR (kind <> 'paid_cost' AND source IS NULL)");
+                        });
+                });
+
             modelBuilder.Entity("argus.Server.Data.Entities.SchemaMigration", b =>
                 {
                     b.Property<string>("Name")
@@ -1644,6 +1782,26 @@ namespace argus.Server.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("salary_cycle_state_customer_id_fkey");
+                });
+
+            modelBuilder.Entity("argus.Server.Data.Entities.SavingsGoal", b =>
+                {
+                    b.HasOne("argus.Server.Data.Entities.Customer", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("savings_goals_customer_id_fkey");
+                });
+
+            modelBuilder.Entity("argus.Server.Data.Entities.SavingsGoalEntry", b =>
+                {
+                    b.HasOne("argus.Server.Data.Entities.SavingsGoal", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId", "GoalId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("savings_goal_entries_customer_goal_fkey");
                 });
 
             modelBuilder.Entity("argus.Server.Data.Entities.Session", b =>

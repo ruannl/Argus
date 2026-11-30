@@ -696,6 +696,90 @@ public sealed class SalaryCycleStateConfiguration : IEntityTypeConfiguration<Sal
     }
 }
 
+public sealed class SavingsGoalConfiguration : IEntityTypeConfiguration<SavingsGoal>
+{
+    public void Configure(EntityTypeBuilder<SavingsGoal> builder)
+    {
+        builder.ToTable("savings_goals", table =>
+        {
+            table.HasCheckConstraint(
+                "savings_goals_goal_kind_check",
+                "goal_kind IN ('reserve', 'planned_expense')");
+            table.HasCheckConstraint("savings_goals_target_amount_check", "target_amount > 0");
+            table.HasCheckConstraint(
+                "savings_goals_archive_check",
+                "(is_archived AND archived_at IS NOT NULL) OR (NOT is_archived AND archived_at IS NULL)");
+            table.HasCheckConstraint("savings_goals_version_check", "version > 0");
+        });
+        builder.HasKey(goal => new { goal.CustomerId, goal.Id }).HasName("savings_goals_pkey");
+        builder.Property(goal => goal.Id).HasColumnType("uuid").ValueGeneratedNever();
+        builder.Property(goal => goal.CustomerId).HasColumnType("uuid").ValueGeneratedNever();
+        builder.Property(goal => goal.GoalKind).HasColumnType("text").IsRequired();
+        builder.Property(goal => goal.Name).HasColumnType("text").IsRequired();
+        builder.Property(goal => goal.TargetAmount).HasColumnType("numeric(18,2)").IsRequired();
+        builder.Property(goal => goal.TargetDate).HasColumnType("date");
+        builder.Property(goal => goal.IsArchived).HasColumnType("boolean").IsRequired();
+        builder.Property(goal => goal.ArchivedAt).HasColumnType("timestamp with time zone");
+        builder.Property(goal => goal.Version).HasColumnType("bigint").IsRequired();
+        builder.Property(goal => goal.CreatedAt).HasColumnType("timestamp with time zone").IsRequired();
+        builder.Property(goal => goal.UpdatedAt).HasColumnType("timestamp with time zone").IsRequired();
+        builder.HasIndex(goal => new { goal.CustomerId, goal.IsArchived, goal.CreatedAt, goal.Id })
+            .HasDatabaseName("savings_goals_customer_status_created_idx");
+        builder.HasOne<Customer>()
+            .WithMany()
+            .HasForeignKey(goal => goal.CustomerId)
+            .HasConstraintName("savings_goals_customer_id_fkey")
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public sealed class SavingsGoalEntryConfiguration : IEntityTypeConfiguration<SavingsGoalEntry>
+{
+    public void Configure(EntityTypeBuilder<SavingsGoalEntry> builder)
+    {
+        builder.ToTable("savings_goal_entries", table =>
+        {
+            table.HasCheckConstraint(
+                "savings_goal_entries_kind_check",
+                "kind IN ('contribution', 'withdrawal', 'paid_cost', 'refund', 'reversal')");
+            table.HasCheckConstraint("savings_goal_entries_amount_check", "amount > 0");
+            table.HasCheckConstraint(
+                "savings_goal_entries_source_check",
+                "(kind = 'paid_cost' AND source IN ('reserve', 'outside')) OR (kind <> 'paid_cost' AND source IS NULL)");
+            table.HasCheckConstraint(
+                "savings_goal_entries_refund_check",
+                "(kind = 'refund' AND refund_retained IS NOT NULL) OR (kind <> 'refund' AND refund_retained IS NULL)");
+            table.HasCheckConstraint(
+                "savings_goal_entries_reversal_check",
+                "(kind = 'reversal') = (reverses_entry_id IS NOT NULL)");
+        });
+        builder.HasKey(entry => new { entry.CustomerId, entry.Id }).HasName("savings_goal_entries_pkey");
+        builder.Property(entry => entry.Id).HasColumnType("uuid").ValueGeneratedNever();
+        builder.Property(entry => entry.CustomerId).HasColumnType("uuid").ValueGeneratedNever();
+        builder.Property(entry => entry.GoalId).HasColumnType("uuid").IsRequired();
+        builder.Property(entry => entry.Kind).HasColumnType("text").IsRequired();
+        builder.Property(entry => entry.Amount).HasColumnType("numeric(18,2)").IsRequired();
+        builder.Property(entry => entry.Source).HasColumnType("text");
+        builder.Property(entry => entry.RefundRetained).HasColumnType("boolean");
+        builder.Property(entry => entry.OccurredOn).HasColumnType("date").IsRequired();
+        builder.Property(entry => entry.Note).HasColumnType("text");
+        builder.Property(entry => entry.ReversesEntryId).HasColumnType("uuid");
+        builder.Property(entry => entry.RecordedAt).HasColumnType("timestamp with time zone").IsRequired();
+        builder.HasIndex(entry => new { entry.CustomerId, entry.GoalId, entry.OccurredOn, entry.RecordedAt, entry.Id })
+            .HasDatabaseName("savings_goal_entries_goal_timeline_idx");
+        builder.HasIndex(entry => new { entry.CustomerId, entry.ReversesEntryId })
+            .HasDatabaseName("savings_goal_entries_reversal_uidx")
+            .IsUnique()
+            .HasFilter("reverses_entry_id IS NOT NULL");
+        builder.HasOne<SavingsGoal>()
+            .WithMany()
+            .HasForeignKey(entry => new { entry.CustomerId, entry.GoalId })
+            .HasPrincipalKey(goal => new { goal.CustomerId, goal.Id })
+            .HasConstraintName("savings_goal_entries_customer_goal_fkey")
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
 public sealed class SalaryCycleStartConfiguration : IEntityTypeConfiguration<SalaryCycleStart>
 {
     public void Configure(EntityTypeBuilder<SalaryCycleStart> builder)

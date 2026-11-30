@@ -18,7 +18,7 @@ const initialState: FormState = {
   email: "",
 };
 
-export default function LoginForm() {
+export default function LoginForm({ returnTo = null }: { returnTo?: string | null }) {
   const router = useRouter();
   const [state, formAction, pending] = useActionState(
     async (_previousState: FormState, formData: FormData) => {
@@ -34,9 +34,9 @@ export default function LoginForm() {
 
   useEffect(() => {
     if (state.status === "success") {
-      router.replace("/home");
+      router.replace(returnTo ?? "/home");
     }
-  }, [router, state.status]);
+  }, [router, returnTo, state.status]);
 
   return (
     <form action={formAction} className="mt-8 space-y-5">
