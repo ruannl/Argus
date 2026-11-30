@@ -64,6 +64,8 @@ public static class SchemaValidator
         ["merchant_aliases"] = 8,
         ["salary_cycle_state"] = 12,
         ["salary_cycle_starts"] = 12,
+        ["savings_goals"] = 13,
+        ["savings_goal_entries"] = 14,
     };
 
     private static readonly Dictionary<string, int> _columnPrefixes = new(StringComparer.Ordinal)
@@ -211,13 +213,13 @@ public static class SchemaValidator
         await ValidateSchemaAsync(context, effectivePrefix, requireLedgers, cancellationToken);
         if (effectivePrefix >= 11)
         {
-            // Prefix 11 is the first forced-RLS gate. Validate it with its own
-            // frozen protected-table inventory; only a prefix-12 catalog may
-            // require the salary tables.
+            // Prefix 11 is the first forced-RLS gate. Validate the exact
+            // supported contract for the effective prefix: 11 keeps its
+            // frozen inventory, 12 adds salary cycles and 13 adds goals.
             await IsolationSchemaValidator.ValidateAsync(
                 context,
                 requireRuntimeLogin: false,
-                contractPrefix: effectivePrefix >= 12 ? 12 : 11,
+                contractPrefix: effectivePrefix,
                 cancellationToken: cancellationToken);
         }
 
@@ -523,6 +525,21 @@ public static class SchemaValidator
         if (catalog.Tables.Contains("__EFMigrationsHistory"))
         {
             tables.Add("__EFMigrationsHistory");
+        }
+
+        // Prefix 13 predates the movement ledger. Its goal table still has the
+        // three total-only columns and amount check; the current model no longer
+        // carries them. Keep that historical shape inspectable so a prefix-13
+        // database can pass validation and then upgrade to prefix 14.
+        if (prefix == 13 && tables.Contains("savings_goals"))
+        {
+            columns.Add(new ExpectedColumn("savings_goals", "set_aside_amount", "numeric(18,2)", false, null, null, false));
+            columns.Add(new ExpectedColumn("savings_goals", "paid_amount", "numeric(18,2)", false, null, null, false));
+            columns.Add(new ExpectedColumn("savings_goals", "amounts_confirmed_at", "timestamptz", false, null, null, false));
+            checks.Add(new ExpectedCheck(
+                "savings_goals_amounts_check",
+                "savings_goals",
+                NormalizeExpression("set_aside_amount >= 0 AND paid_amount >= 0 AND (goal_kind <> 'reserve' OR paid_amount = 0)")!));
         }
 
         return new ExpectedSchema(
@@ -831,9 +848,11 @@ public static class SchemaValidator
         for (int index = 0; index < tokens.Count; index++)
         {
             string token = tokens[index];
-            if (!string.Equals(token, "::", StringComparison.Ordinal) ||
-                result.Count == 0 ||
-                !stringLiterals.Contains(result[^1]))
+            bool stringLiteral = result.Count > 0 && stringLiterals.Contains(result[^1]);
+            bool numericLiteral = result.Count > 0 &&
+                (IsNumericLiteral(result[^1]) ||
+                 (result.Count >= 3 && result[^1] == ")" && result[^3] == "(" && IsNumericLiteral(result[^2])));
+            if (!string.Equals(token, "::", StringComparison.Ordinal) || (!stringLiteral && !numericLiteral))
             {
                 result.Add(token);
                 continue;
@@ -848,7 +867,11 @@ public static class SchemaValidator
 
             string type = tokens[typeIndex].ToLowerInvariant();
             int typeTokens;
-            if (type == "text")
+            if (type == "text" && stringLiteral)
+            {
+                typeTokens = 1;
+            }
+            else if (type == "numeric" && numericLiteral)
             {
                 typeTokens = 1;
             }
@@ -878,6 +901,16 @@ public static class SchemaValidator
 
         return result;
     }
+
+    /// <summary>
+    /// A bare numeric literal, optionally signed or decimal. PostgreSQL adds a
+    /// display-only <c>::numeric</c> cast to such literals in numeric check
+    /// constraints; removing it keeps the semantic comparison stable.
+    /// </summary>
+    private static bool IsNumericLiteral(string token) =>
+        token.Length > 0 &&
+        (char.IsAsciiDigit(token[0]) || token[0] is '-' or '+') &&
+        token.All(character => char.IsAsciiDigit(character) || character is '.' or '-' or '+');
 
     private static string MaskQuotedText(string value,
                                          out Dictionary<string, string> quotedText,
@@ -989,7 +1022,8 @@ public static class SchemaValidator
             int tokenStart = index;
             while (index < value.Length &&
                    !char.IsWhiteSpace(value[index]) &&
-                   value[index] is not '(' and not ')' and not ',' and not '[' and not ']' and not ';' and not '\'')
+                   value[index] is not '(' and not ')' and not ',' and not '[' and not ']' and not ';' and not '\'' &&
+                   !(value[index] == ':' && index + 1 < value.Length && value[index + 1] == ':'))
             {
                 index++;
             }

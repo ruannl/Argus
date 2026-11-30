@@ -1,5 +1,6 @@
 using System.Net;
 using argus.Server.Data;
+using argus.Server.Goals;
 using argus.Server.Imports;
 using argus.Server.Mail;
 using argus.Server.Reporting;
@@ -270,11 +271,13 @@ public sealed class KitFactory : WebApplicationFactory<Program>
 
     internal KitFactory(IImportFaultInjector? faultInjector,
                         ITransactionFaultInjector? transactionFaultInjector,
-                        IReportFaultInjector? reportFaultInjector)
+                        IReportFaultInjector? reportFaultInjector,
+                        IGoalFaultInjector? goalFaultInjector = null)
     {
         FaultInjector = faultInjector;
         TransactionFaultInjector = transactionFaultInjector;
         ReportFaultInjector = reportFaultInjector;
+        GoalFaultInjector = goalFaultInjector;
         TestEnvironment.Configure();
     }
 
@@ -283,6 +286,8 @@ public sealed class KitFactory : WebApplicationFactory<Program>
     public ITransactionFaultInjector? TransactionFaultInjector { get; }
 
     public IReportFaultInjector? ReportFaultInjector { get; }
+
+    public IGoalFaultInjector? GoalFaultInjector { get; }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -297,6 +302,8 @@ public sealed class KitFactory : WebApplicationFactory<Program>
             services.AddSingleton<ITransactionFaultInjector>(TransactionFaultInjector ?? NoopTransactionFaultInjector.Instance);
             services.RemoveAll<IReportFaultInjector>();
             services.AddSingleton<IReportFaultInjector>(ReportFaultInjector ?? NoopReportFaultInjector.Instance);
+            services.RemoveAll<IGoalFaultInjector>();
+            services.AddSingleton<IGoalFaultInjector>(GoalFaultInjector ?? NoopGoalFaultInjector.Instance);
 
             // Background cleanup runs immediately on host start. Sharing one
             // database with parallel resets would let it fight a TRUNCATE, so

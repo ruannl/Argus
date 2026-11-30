@@ -145,6 +145,15 @@ npm run test:e2e
 | POST   | `/v1/finance/salary-cycles/preview`                | Confirm/remove impact preview; no write                                          |
 | POST   | `/v1/finance/salary-cycles`                        | Confirm an eligible receipt date                                                 |
 | DELETE | `/v1/finance/salary-cycles/{id}`                   | Remove one confirmed boundary                                                    |
+| GET    | `/v1/finance/goals`                                | Active or archived goal list with a bounded cursor                               |
+| GET    | `/v1/finance/goals/{id}`                            | One owned goal with derived ledger totals                                         |
+| POST   | `/v1/finance/goals`                                | Create a reserve or planned-expense goal with optional opening movements          |
+| PATCH  | `/v1/finance/goals/{id}`                           | Versioned metadata edit; amounts are never edited directly                        |
+| POST   | `/v1/finance/goals/{id}/archive`                   | Archive a goal without changing its movement times                                |
+| POST   | `/v1/finance/goals/{id}/restore`                   | Restore a goal without reconfirming its ledger                                    |
+| GET    | `/v1/finance/goals/{id}/entries`                   | Bounded immutable movement timeline                                               |
+| POST   | `/v1/finance/goals/{id}/entries`                   | Append a contribution, withdrawal, paid cost or refund                            |
+| POST   | `/v1/finance/goals/{id}/entries/{entryId}/reverse` | Append the one permitted reversal of an original movement                         |
 
 Account routes require the trusted-frontend application-secret header and
 independently validate the acting user's session. Error bodies are

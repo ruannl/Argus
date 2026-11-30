@@ -3,6 +3,7 @@ using System.Text.Json;
 using argus.Server;
 using argus.Server.Configuration;
 using argus.Server.Data;
+using argus.Server.Goals;
 using argus.Server.Http;
 using argus.Server.Mail;
 using argus.Server.Reporting;
@@ -107,6 +108,9 @@ builder.Services.AddSingleton<TransactionStore>();
 builder.Services.AddSingleton<TransactionApi>();
 builder.Services.AddSingleton<SalaryCycleStore>();
 builder.Services.AddSingleton<SalaryCycleApi>();
+builder.Services.AddSingleton<IGoalFaultInjector>(NoopGoalFaultInjector.Instance);
+builder.Services.AddSingleton<GoalStore>();
+builder.Services.AddSingleton<GoalApi>();
 builder.Services.AddSingleton<IReportFaultInjector>(NoopReportFaultInjector.Instance);
 builder.Services.AddSingleton<ReportStore>();
 builder.Services.AddSingleton<ReportApi>();
@@ -130,7 +134,8 @@ app.Use(async (context, next) =>
     if (context.Request.Path.StartsWithSegments("/v1/finance/imports") ||
         context.Request.Path.StartsWithSegments("/v1/finance/transactions") ||
         context.Request.Path.StartsWithSegments("/v1/finance/reports") ||
-        context.Request.Path.StartsWithSegments("/v1/finance/salary-cycles"))
+        context.Request.Path.StartsWithSegments("/v1/finance/salary-cycles") ||
+        context.Request.Path.StartsWithSegments("/v1/finance/goals"))
     {
         context.Response.Headers.CacheControl = "no-store";
     }
@@ -158,6 +163,7 @@ app.Services.GetRequiredService<FinanceApi>().Map(app);
 app.Services.GetRequiredService<StatementImportApi>().Map(app);
 app.Services.GetRequiredService<TransactionApi>().Map(app);
 app.Services.GetRequiredService<SalaryCycleApi>().Map(app);
+app.Services.GetRequiredService<GoalApi>().Map(app);
 app.Services.GetRequiredService<ReportApi>().Map(app);
 
 app.Run();

@@ -29,6 +29,8 @@ public sealed class DatabaseCustomerIsolationTests
         "transaction_operation_items",
         "salary_cycle_state",
         "salary_cycle_starts",
+        "savings_goals",
+        "savings_goal_entries",
     ];
 
     [Fact]
@@ -75,6 +77,7 @@ public sealed class DatabaseCustomerIsolationTests
             ["transaction_operation_items"] = "DELETE FROM transaction_operation_items",
             ["salary_cycle_state"] = "UPDATE salary_cycle_state SET revision = revision + 1",
             ["salary_cycle_starts"] = "DELETE FROM salary_cycle_starts",
+            ["savings_goals"] = "UPDATE savings_goals SET name = 'isolation-probe'",
         };
 
         var beforeA = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -143,6 +146,46 @@ public sealed class DatabaseCustomerIsolationTests
             VALUES ('{Guid.NewGuid()}', '{fixture.CustomerA}', 'cross', 'cross', '{fixture.TagB}', '{fixture.CategoryA}', NOW(), NOW())
             """;
         await AssertRejectedAsync(fixture, fixture.AuthorityA, aliasCrossTag, "23503");
+
+        string goalCrossOwner = $"""
+            INSERT INTO savings_goals (id, customer_id, goal_kind, name, target_amount, target_date, is_archived, version, created_at, updated_at)
+            VALUES ('{Guid.NewGuid()}', '{fixture.CustomerB}', 'reserve', 'forged', 100.00, NULL, FALSE, 1, NOW(), NOW())
+            """;
+        await AssertRejectedAsync(fixture, fixture.AuthorityA, goalCrossOwner, "42501");
+
+        string entryCrossOwner = $"""
+            INSERT INTO savings_goal_entries (id, customer_id, goal_id, kind, amount, occurred_on, recorded_at)
+            VALUES ('{Guid.NewGuid()}', '{fixture.CustomerB}', '{Guid.NewGuid()}', 'contribution', 10.00, DATE '2026-01-01', NOW())
+            """;
+        await AssertRejectedAsync(fixture, fixture.AuthorityA, entryCrossOwner, "42501");
+    }
+
+    [Fact]
+    public async Task GoalLedgerEntriesAreInsertAndReadOnly()
+    {
+        await using IsolationFixture fixture = await IsolationFixture.CreateAsync();
+
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            "UPDATE savings_goal_entries SET amount = amount + 1", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            "DELETE FROM savings_goal_entries", "42501");
+        Assert.Equal(1, await fixture.AdminCountAsync("savings_goal_entries", fixture.CustomerA));
+    }
+
+    [Fact]
+    public async Task GoalIdentityKindCreationTimeAndDeleteAreDenied()
+    {
+        await using IsolationFixture fixture = await IsolationFixture.CreateAsync();
+
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            "UPDATE savings_goals SET goal_kind = 'planned_expense'", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            $"UPDATE savings_goals SET customer_id = '{fixture.CustomerB}'", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            "UPDATE savings_goals SET created_at = clock_timestamp()", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            "DELETE FROM savings_goals", "42501");
+        Assert.Equal(1, await fixture.AdminCountAsync("savings_goals", fixture.CustomerA));
     }
 
     [Fact]
@@ -556,6 +599,15 @@ public sealed class DatabaseCustomerIsolationTests
                 VALUES
                     ('{Guid.NewGuid()}', '{customerA}', DATE '2025-01-05', NOW()),
                     ('{Guid.NewGuid()}', '{customerB}', DATE '2025-01-05', NOW());
+
+                INSERT INTO savings_goals (id, customer_id, goal_kind, name, target_amount, target_date, is_archived, archived_at, version, created_at, updated_at)
+                VALUES
+                    ('{Guid.NewGuid()}', '{customerA}', 'reserve', 'A goal', 10000.00, NULL, FALSE, NULL, 1, NOW(), NOW()),
+                    ('{Guid.NewGuid()}', '{customerB}', 'planned_expense', 'B goal', 10000.00, DATE '2026-12-31', FALSE, NULL, 1, NOW(), NOW());
+
+                INSERT INTO savings_goal_entries (id, customer_id, goal_id, kind, amount, source, refund_retained, occurred_on, note, reverses_entry_id, recorded_at)
+                SELECT gen_random_uuid(), customer_id, id, 'contribution', 1000.00, NULL, NULL, DATE '2026-01-01', NULL, NULL, NOW()
+                FROM savings_goals;
                 """);
 
             string runtimeUrl = DatabaseRoleFixture.RuntimeSchemaUrl(databaseUrl, schema);

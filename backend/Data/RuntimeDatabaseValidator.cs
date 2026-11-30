@@ -26,7 +26,7 @@ public static class RuntimeDatabaseValidator
         await IsolationSchemaValidator.ValidateAsync(
             context,
             requireRuntimeLogin: true,
-            contractPrefix: state.EffectivePrefix >= 12 ? 12 : 11,
+            contractPrefix: state.EffectivePrefix,
             cancellationToken: cancellationToken);
     }
 }

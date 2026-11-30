@@ -370,14 +370,15 @@ describe("transactions workspace", () => {
     expect(within(table).getByText("Groceries (Expense)")).not.toHaveClass("border-dashed");
     const nav = screen.getByRole("navigation", { name: "Workspace" });
     const links = within(nav).getAllByRole("link");
-    expect(links).toHaveLength(4);
+    expect(links).toHaveLength(5);
     expect(links.map((link) => link.textContent)).toEqual([
       "Overview",
       "Transactions",
       "Imports",
+      "Goals",
       "Settings",
     ]);
-    expect(nav.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(4);
+    expect(nav.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(5);
     expect(screen.queryByText("Workspace", { exact: true })).not.toBeInTheDocument();
   });
 

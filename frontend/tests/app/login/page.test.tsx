@@ -76,4 +76,56 @@ describe("login page", () => {
 
     expect(redirect).toHaveBeenCalledWith("/home");
   });
+
+  it("returns an already signed-in customer to a validated goals link", async () => {
+    vi.mocked(auth).mockResolvedValue({
+      expires: "2030-01-01T00:00:00.000Z",
+      authenticated: true,
+      user: { backendToken: "backend-token" },
+    } as never);
+    vi.mocked(getCurrentAccount).mockResolvedValue({
+      id: "account-id",
+      email: "customer@example.test",
+      email_verified: true,
+      subscriber_active: true,
+      subscription_started_at: null,
+      next_billing_at: null,
+      lifetime: false,
+      admin: false,
+    });
+
+    await LoginPage({
+      searchParams: Promise.resolve({
+        returnTo: "/goals?recover=11111111-1111-4111-8111-111111111111&status=archived",
+      }),
+    });
+
+    expect(redirect).toHaveBeenCalledWith(
+      "/goals?recover=11111111-1111-4111-8111-111111111111&status=archived",
+    );
+  });
+
+  it("falls back to home when the return link is external or private", async () => {
+    vi.mocked(auth).mockResolvedValue({
+      expires: "2030-01-01T00:00:00.000Z",
+      authenticated: true,
+      user: { backendToken: "backend-token" },
+    } as never);
+    vi.mocked(getCurrentAccount).mockResolvedValue({
+      id: "account-id",
+      email: "customer@example.test",
+      email_verified: true,
+      subscriber_active: true,
+      subscription_started_at: null,
+      next_billing_at: null,
+      lifetime: false,
+      admin: false,
+    });
+
+    await LoginPage({
+      searchParams: Promise.resolve({ returnTo: "https://evil.test/goals?name=secret" }),
+    });
+
+    expect(redirect).toHaveBeenCalledWith("/home");
+  });
 });

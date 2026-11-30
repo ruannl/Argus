@@ -29,6 +29,16 @@ public static class DatabaseIsolationContract
         "salary_cycle_starts",
     ];
 
+    public static readonly IReadOnlyList<string> SavingsGoalTables =
+    [
+        "savings_goals",
+    ];
+
+    public static readonly IReadOnlyList<string> SavingsGoalLedgerTables =
+    [
+        "savings_goal_entries",
+    ];
+
     /// <summary>
     /// The frozen prefix-11 protected inventory. Migration 0011 and prefix-11
     /// validation keep this exact set so a later table cannot make replay of
@@ -51,15 +61,34 @@ public static class DatabaseIsolationContract
         "transaction_operation_items",
     ];
 
-    /// <summary>The latest protected inventory: prefix 11 plus salary cycles.</summary>
-    public static readonly IReadOnlyList<string> ProtectedTables =
+    /// <summary>The prefix-12 inventory: prefix 11 plus salary cycles.</summary>
+    public static readonly IReadOnlyList<string> ProtectedTablesPrefix12 =
     [
         .. ProtectedTablesPrefix11,
         .. SalaryCycleTables,
     ];
 
-    public static IReadOnlyList<string> ProtectedTablesFor(int prefix) =>
-        prefix >= 12 ? ProtectedTables : ProtectedTablesPrefix11;
+    /// <summary>The prefix-13 inventory: goals only, before the ledger table.</summary>
+    public static readonly IReadOnlyList<string> ProtectedTablesPrefix13 =
+    [
+        .. ProtectedTablesPrefix12,
+        .. SavingsGoalTables,
+    ];
+
+    /// <summary>The latest protected inventory: prefix 13 plus the goal ledger.</summary>
+    public static readonly IReadOnlyList<string> ProtectedTables =
+    [
+        .. ProtectedTablesPrefix13,
+        .. SavingsGoalLedgerTables,
+    ];
+
+    public static IReadOnlyList<string> ProtectedTablesFor(int prefix) => prefix switch
+    {
+        >= 14 => ProtectedTables,
+        13 => ProtectedTablesPrefix13,
+        12 => ProtectedTablesPrefix12,
+        _ => ProtectedTablesPrefix11,
+    };
 
     public static readonly IReadOnlyList<string> ControlPlaneTables =
     [
@@ -74,6 +103,13 @@ public static class DatabaseIsolationContract
         "schema_migrations",
         "data_migrations",
         "__EFMigrationsHistory",
+    ];
+
+    /// <summary>Prefix-13 goal update columns, before the ledger migration.</summary>
+    public static readonly string[] SavingsGoalPrefix13UpdateColumns =
+    [
+        "name", "target_amount", "target_date", "set_aside_amount", "paid_amount",
+        "amounts_confirmed_at", "is_archived", "archived_at", "version", "updated_at",
     ];
 
     /// <summary>
@@ -109,7 +145,16 @@ public static class DatabaseIsolationContract
             ["import_commit_receipts"] = ["state", "result", "deletion_digest", "deletion_expected_count", "updated_at"],
             ["transaction_operations"] = ["status", "applied_at", "terminal_at", "action", "target_stamps", "updated_at"],
             ["salary_cycle_state"] = ["revision", "updated_at"],
+            ["savings_goals"] =
+            [
+                "name", "target_amount", "target_date", "is_archived", "archived_at", "version", "updated_at",
+            ],
         };
+
+    public static string[] RuntimeUpdateColumnsFor(string table, int prefix) =>
+        table == "savings_goals" && prefix <= 13
+            ? SavingsGoalPrefix13UpdateColumns
+            : RuntimeUpdateColumns.TryGetValue(table, out string[]? columns) ? columns : [];
 
     /// <summary>
     /// Tables runtime may delete from. Retained receipts and audit ledgers are
@@ -148,6 +193,8 @@ public static class DatabaseIsolationContract
         "transaction_operation_items",
         "salary_cycle_state",
         "salary_cycle_starts",
+        "savings_goals",
+        "savings_goal_entries",
     ];
 
     public static readonly string[] CustomerInsertColumns =

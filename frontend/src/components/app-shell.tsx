@@ -6,12 +6,13 @@ import { PRODUCT_NAME } from "@/lib/brand";
 import { endSessionAction } from "@/lib/server/account-actions";
 import type { CurrentAccount } from "@/lib/server/backend-client";
 
-export type WorkspaceNav = "overview" | "transactions" | "imports" | "settings";
+export type WorkspaceNav = "overview" | "transactions" | "imports" | "goals" | "settings";
 
 const NAV_ITEMS: ReadonlyArray<{ key: WorkspaceNav; label: string; href: string }> = [
   { key: "overview", label: "Overview", href: "/home" },
   { key: "transactions", label: "Transactions", href: "/transactions" },
   { key: "imports", label: "Imports", href: "/imports" },
+  { key: "goals", label: "Goals", href: "/goals" },
   { key: "settings", label: "Settings", href: "/settings" },
 ];
 
@@ -28,6 +29,7 @@ function NavigationIcon({ destination }: { destination: WorkspaceNav }) {
     overview: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
     transactions: "M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4",
     imports: "M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5",
+    goals: "M4 19V9m5 10V5m5 14v-7m5 7V3",
     settings: "M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6M8 15v6",
   };
   return (

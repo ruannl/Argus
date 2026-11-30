@@ -3,7 +3,8 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./tests/e2e",
   // Authenticated synthetic finance journeys run with their isolated fixture servers.
-  testIgnore: "**/finance/**",
+  // Real-composition walkthroughs run only with playwright.walkthrough.config.ts.
+  testIgnore: ["**/finance/**", "**/walkthrough/**"],
   timeout: 30_000,
   expect: {
     timeout: 10_000,

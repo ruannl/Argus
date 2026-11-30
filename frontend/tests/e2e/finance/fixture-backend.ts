@@ -12,6 +12,7 @@ import type {
   ReportCategoryBreakdown,
   ReportCategoryRank,
 } from "../../../src/lib/server/backend-client";
+import type { Goal, GoalEntry } from "../../../src/lib/goal-contract";
 
 export const ids = {
   account: "11111111-1111-4111-8111-111111111111",
@@ -568,6 +569,73 @@ const report: ReportResponse = {
 if (process.argv[1]?.endsWith("fixture-backend.ts")) {
   let scenario = "ready";
   let operation: Record<string, unknown> | null = null;
+  const goals = new Map<string, Goal>();
+  const ledger = new Map<string, GoalEntry[]>();
+
+  const centsOf = (value: string): bigint => {
+    const match = /^(\d{1,16})(?:\.(\d{1,2}))?$/.exec(value);
+    if (!match) throw new Error("invalid fixture amount");
+    return BigInt(match[1]) * BigInt(100) + BigInt(((match[2] ?? "") + "00").slice(0, 2));
+  };
+  const money = (value: bigint): string =>
+    `${value / BigInt(100)}.${(value % BigInt(100)).toString().padStart(2, "0")}`;
+  const timestamp = () => new Date().toISOString();
+  const entriesOf = (goalId: string): GoalEntry[] => ledger.get(goalId) ?? [];
+  const effect = (entry: GoalEntry) => {
+    const amount = centsOf(entry.amount);
+    if (entry.kind === "contribution") return [amount, BigInt(0)];
+    if (entry.kind === "withdrawal") return [-amount, BigInt(0)];
+    if (entry.kind === "paid_cost")
+      return [entry.source === "reserve" ? -amount : BigInt(0), amount];
+    if (entry.kind === "refund") return [entry.refund_retained ? amount : BigInt(0), -amount];
+    return [BigInt(0), BigInt(0)];
+  };
+  const goalView = (row: Goal): Goal => {
+    const entries = entriesOf(row.id);
+    let setAside = BigInt(0);
+    let paid = BigInt(0);
+    for (const entry of entries.filter((item) => item.kind !== "reversal")) {
+      const [s, p] = effect(entry);
+      setAside += s;
+      paid += p;
+    }
+    for (const entry of entries.filter((item) => item.kind === "reversal")) {
+      const original = entries.find((item) => item.id === entry.reverses_entry_id);
+      if (original) {
+        const [s, p] = effect(original);
+        setAside -= s;
+        paid -= p;
+      }
+    }
+    const target = centsOf(row.target_amount);
+    const progress = setAside + paid;
+    return {
+      ...row,
+      set_aside_amount: money(setAside),
+      paid_amount: money(paid),
+      progress_amount: money(progress),
+      remaining_amount: money(target > progress ? target - progress : BigInt(0)),
+      target_reached: progress >= target,
+      last_recorded_at: entries.length > 0 ? entries[entries.length - 1].recorded_at : null,
+    };
+  };
+  const addEntry = (goalId: string, input: Record<string, unknown>): GoalEntry => {
+    const entry: GoalEntry = {
+      id: String(input.id),
+      kind: input.kind as GoalEntry["kind"],
+      amount: money(centsOf(String(input.amount))),
+      source: (input.source as GoalEntry["source"]) ?? null,
+      refund_retained: (input.refund_retained as boolean | null) ?? null,
+      occurred_on: String(input.occurred_on),
+      note: (input.note as string | null) ?? null,
+      reverses_entry_id: (input.reverses_entry_id as string | null) ?? null,
+      reversed: false,
+      recorded_at: timestamp(),
+    };
+    ledger.set(goalId, [...entriesOf(goalId), entry]);
+    return entry;
+  };
+
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1:3211");
     const send = (value: unknown, status = 200) => {
@@ -581,6 +649,8 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
     if (url.pathname === "/__scenario" && req.method === "POST") {
       scenario = body.scenario;
       operation = null;
+      goals.clear();
+      ledger.clear();
       return send({ scenario });
     }
     if (
@@ -643,6 +713,156 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
           },
         ],
       });
+    if (path === "/v1/finance/goals" && req.method === "GET") {
+      const status = url.searchParams.get("status") === "archived" ? "archived" : "active";
+      const items = [...goals.values()]
+        .map(goalView)
+        .filter((goal) => (status === "archived" ? goal.is_archived : !goal.is_archived));
+      return send({ items, next_cursor: null });
+    }
+    if (path === "/v1/finance/goals" && req.method === "POST") {
+      try {
+        const id = String(body.id);
+        if (!/^[0-9a-f-]{36}$/i.test(id)) return send({ error: "invalid_request" }, 400);
+        if (goals.has(id)) return send({ error: "goal_exists" }, 409);
+        const stamp = timestamp();
+        const target = centsOf(String(body.target_amount));
+        const row: Goal = {
+          id,
+          goal_kind: body.goal_kind as Goal["goal_kind"],
+          name: String(body.name),
+          currency: "ZAR",
+          target_amount: money(target),
+          target_date: (body.target_date as string | null) ?? null,
+          set_aside_amount: "0.00",
+          paid_amount: "0.00",
+          progress_amount: "0.00",
+          remaining_amount: money(target),
+          target_reached: false,
+          last_recorded_at: null,
+          is_archived: false,
+          archived_at: null,
+          version: "1",
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        goals.set(id, row);
+        ledger.set(id, []);
+        const opening = body.opening as Record<string, unknown> | null;
+        if (opening?.set_aside_amount && centsOf(String(opening.set_aside_amount)) > BigInt(0)) {
+          addEntry(id, {
+            id: crypto.randomUUID(),
+            kind: "contribution",
+            amount: opening.set_aside_amount,
+            occurred_on: opening.occurred_on,
+          });
+        }
+        if (opening?.paid_amount && centsOf(String(opening.paid_amount)) > BigInt(0)) {
+          addEntry(id, {
+            id: crypto.randomUUID(),
+            kind: "paid_cost",
+            amount: opening.paid_amount,
+            source: "outside",
+            occurred_on: opening.occurred_on,
+          });
+        }
+        const view = goalView(row);
+        goals.set(id, view);
+        if (scenario === "goal-unknown") {
+          res.destroy();
+          return;
+        }
+        return send(view, 201);
+      } catch {
+        return send({ error: "invalid_request" }, 400);
+      }
+    }
+    if (path.startsWith("/v1/finance/goals/")) {
+      const remainder = path.slice("/v1/finance/goals/".length);
+      const [id, action, entryId, subaction] = remainder.split("/");
+      const row = goals.get(id);
+      if (!row) return send({ error: "not_found" }, 404);
+
+      if (action === "entries" && req.method === "GET") {
+        const items = entriesOf(id).map((entry) => ({
+          ...entry,
+          reversed: entriesOf(id).some((other) => other.reverses_entry_id === entry.id),
+        }));
+        return send({ items, next_cursor: null });
+      }
+      if (action === "entries" && !entryId && req.method === "POST") {
+        if (scenario === "goal-conflict" || row.version !== String(body.expected_version))
+          return send({ error: "version_conflict" }, 409);
+        if (row.is_archived) return send({ error: "goal_archived" }, 409);
+        if (!/^[0-9a-f-]{36}$/i.test(String(body.id)))
+          return send({ error: "invalid_request" }, 400);
+        if (entriesOf(id).some((entry) => entry.id === String(body.id)))
+          return send({ error: "entry_exists" }, 409);
+        const entry = addEntry(id, { ...body, occurred_on: body.occurred_on });
+        const next = {
+          ...row,
+          version: String(BigInt(row.version) + BigInt(1)),
+          updated_at: timestamp(),
+        };
+        goals.set(id, goalView(next));
+        return send({ goal: goalView(next), entry }, 201);
+      }
+      if (action === "entries" && entryId && subaction === "reverse" && req.method === "POST") {
+        if (row.version !== String(body.expected_version))
+          return send({ error: "version_conflict" }, 409);
+        if (row.is_archived) return send({ error: "goal_archived" }, 409);
+        const original = entriesOf(id).find((entry) => entry.id === entryId);
+        if (!original) return send({ error: "not_found" }, 404);
+        if (entriesOf(id).some((entry) => entry.reverses_entry_id === entryId))
+          return send({ error: "entry_already_reversed" }, 409);
+        const entry = addEntry(id, {
+          id: body.id,
+          kind: "reversal",
+          amount: original.amount,
+          occurred_on: body.occurred_on,
+          reverses_entry_id: entryId,
+        });
+        const next = {
+          ...row,
+          version: String(BigInt(row.version) + BigInt(1)),
+          updated_at: timestamp(),
+        };
+        goals.set(id, goalView(next));
+        return send({ goal: goalView(next), entry }, 201);
+      }
+      if (action === "archive" || action === "restore") {
+        if (row.version !== String(body.expected_version))
+          return send({ error: "version_conflict" }, 409);
+        const archived = action === "archive";
+        if (row.is_archived === archived) return send(goalView(row));
+        const next = {
+          ...row,
+          is_archived: archived,
+          archived_at: archived ? timestamp() : null,
+          updated_at: timestamp(),
+          version: String(BigInt(row.version) + BigInt(1)),
+        };
+        goals.set(id, next);
+        return send(goalView(next));
+      }
+
+      if (req.method === "GET") return send(goalView(row));
+      if (req.method === "PATCH") {
+        if (scenario === "goal-conflict" || row.version !== String(body.expected_version))
+          return send({ error: "version_conflict" }, 409);
+        if (row.is_archived) return send({ error: "goal_archived" }, 409);
+        const next = {
+          ...row,
+          name: String(body.name),
+          target_amount: String(body.target_amount),
+          target_date: (body.target_date as string | null) ?? null,
+          updated_at: timestamp(),
+          version: String(BigInt(row.version) + BigInt(1)),
+        } satisfies Goal;
+        goals.set(id, next);
+        return send(goalView(next));
+      }
+    }
     if (path === "/v1/finance/salary-cycles")
       return send({ revision: "0", starts: [], next_before_date: null });
     if (path === "/v1/finance/reports/query") {

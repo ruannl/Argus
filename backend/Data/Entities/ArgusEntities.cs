@@ -323,3 +323,42 @@ public sealed class SalaryCycleStart
     public DateOnly StartDate { get; set; }
     public DateTime CreatedAt { get; set; }
 }
+
+/// <summary>
+/// One customer-owned savings goal. The row is the only source of truth for
+/// customer-confirmed amounts; progress, remaining and target-reached are
+/// derived on read. Reserve goals never carry paid costs.
+/// </summary>
+public sealed class SavingsGoal
+{
+    public Guid Id { get; set; }
+    public Guid CustomerId { get; set; }
+    public string GoalKind { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public decimal TargetAmount { get; set; }
+    public DateOnly? TargetDate { get; set; }
+    public bool IsArchived { get; set; }
+    public DateTime? ArchivedAt { get; set; }
+    public long Version { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>
+/// One immutable customer-confirmed movement in a goal ledger. Corrections are
+/// new reversal rows; the original is never edited or deleted.
+/// </summary>
+public sealed class SavingsGoalEntry
+{
+    public Guid Id { get; set; }
+    public Guid CustomerId { get; set; }
+    public Guid GoalId { get; set; }
+    public string Kind { get; set; } = string.Empty;
+    public decimal Amount { get; set; }
+    public string? Source { get; set; }
+    public bool? RefundRetained { get; set; }
+    public DateOnly OccurredOn { get; set; }
+    public string? Note { get; set; }
+    public Guid? ReversesEntryId { get; set; }
+    public DateTime RecordedAt { get; set; }
+}

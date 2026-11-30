@@ -563,7 +563,14 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   }
   .finance-workspace .finance-navigation {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .finance-workspace .finance-nav-icon {
+    display: none;
+  }
+  .finance-workspace .finance-nav-link {
+    padding-inline: 0.25rem;
+    font-size: 0.75rem;
   }
   .finance-workspace .finance-workspace-marker {
     margin-left: auto;

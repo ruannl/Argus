@@ -134,13 +134,23 @@ test("unauthenticated workspace routes end on the login page", async ({ page }) 
     "/imports",
     "/imports/review/missing",
     "/imports/missing",
+    "/goals",
+    "/goals/missing",
     "/settings",
     "/admin",
   ]) {
     await page.goto(route);
-    await expect(page).toHaveURL(/\/login$/);
+    await expect(page).toHaveURL(/\/login(\?returnTo=.*)?$/);
     await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
   }
+});
+
+test("an absent-session goals visit preserves only the validated return link", async ({ page }) => {
+  await page.goto("/goals?status=archived");
+  await expect(page).toHaveURL(/\/login\?returnTo=%2Fgoals%3Fstatus%3Darchived$/);
+
+  await page.goto("/goals?name=private");
+  await expect(page).toHaveURL(/\/login$/);
 });
 
 test("the register page shows the customer form", async ({ page }) => {

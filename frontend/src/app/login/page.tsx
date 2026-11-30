@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
 import { PRODUCT_NAME } from "@/lib/brand";
+import { parseGoalReturnPath } from "@/lib/goal-return";
 import { getCurrentAccount } from "@/lib/server/backend-client";
 
 import ClearSession from "@/components/clear-session";
@@ -10,7 +11,20 @@ import LoginForm from "./login-form";
 
 export const dynamic = "force-dynamic";
 
-export default async function LoginPage() {
+function returnToFrom(
+  searchParams: Record<string, string | string[] | undefined> | undefined,
+): string | null {
+  const raw = searchParams?.returnTo;
+  return parseGoalReturnPath(Array.isArray(raw) ? raw[0] : raw);
+}
+
+export default async function LoginPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+} = {}) {
+  const params = (await searchParams) ?? {};
+  const returnTo = returnToFrom(params);
   const backendToken = (await auth())?.user?.backendToken;
   if (backendToken) {
     let backendSessionIsValid = false;
@@ -20,7 +34,7 @@ export default async function LoginPage() {
     } catch {}
 
     if (backendSessionIsValid) {
-      redirect("/home");
+      redirect(returnTo ?? "/home");
     }
   }
 
@@ -53,7 +67,7 @@ export default async function LoginPage() {
           <p className="mt-5 max-w-xl text-base leading-7 text-muted sm:text-lg sm:leading-8">
             Use the email and password for your verified account.
           </p>
-          <LoginForm />
+          <LoginForm returnTo={returnTo} />
         </section>
       </div>
     </main>

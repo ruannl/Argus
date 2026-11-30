@@ -7,7 +7,7 @@ ownership filters.
 
 ## Protected tables
 
-Row-level security is enabled and forced on these thirteen relations:
+Row-level security is enabled and forced on these seventeen relations:
 
 - finance reference data: `financial_accounts`, `categories`, `merchant_tags`,
   `merchant_aliases`;
@@ -16,7 +16,10 @@ Row-level security is enabled and forced on these thirteen relations:
 - import lifecycle: `import_quota_locks`, `import_reviews`,
   `import_review_rows`, `import_commit_receipts`;
 - transaction workspace: `transaction_operations`,
-  `transaction_operation_items`.
+  `transaction_operation_items`;
+- salary-cycle reporting dates: `salary_cycle_state`, `salary_cycle_starts`;
+- customer-confirmed savings goals: `savings_goals`;
+- the immutable savings-goal movement ledger: `savings_goal_entries`.
 
 The authoritative owner is each row's `customer_id`. No request field supplies
 database authority. Customers, sessions and verification/reset tokens are the

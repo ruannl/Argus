@@ -182,9 +182,9 @@ public static class IsolationSchemaValidator
                 .Select(item => item.Column)
                 .OrderBy(name => name, StringComparer.Ordinal)
                 .ToArray();
-            string[] expected = DatabaseIsolationContract.RuntimeUpdateColumns.TryGetValue(group.Key, out string[]? columns)
-                ? columns.OrderBy(name => name, StringComparer.Ordinal).ToArray()
-                : [];
+            string[] expected = DatabaseIsolationContract.RuntimeUpdateColumnsFor(group.Key, contractPrefix)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToArray();
             Require(actualUpdates.SequenceEqual(expected, StringComparer.Ordinal),
                 $"isolation drift: runtime UPDATE grants on '{group.Key}' are {string.Join(",", actualUpdates)}; expected {string.Join(",", expected)}");
         }
