@@ -92,7 +92,7 @@ function CategoryRow({
   async function loadImpact() {
     setImpactState("loading");
     setImpactError(null);
-    let result: FinanceActionResult<CategoryBudgetImpact>;
+    let result: FinanceActionResult<CategoryBudgetImpact> | undefined;
     try {
       result = await getCategoryBudgetImpactAction(category.id);
     } catch {
@@ -102,7 +102,7 @@ function CategoryRow({
         message: "The saved plan amount could not be loaded.",
       };
     }
-    if (result.ok && result.value) {
+    if (result?.ok && result.value) {
       setImpact(result.value);
       setImpactState("loaded");
       return;
