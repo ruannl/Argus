@@ -42,7 +42,10 @@ describe("reporting links", () => {
     expect(url.searchParams.get("merchant_tag")).toBe(base.merchant_tag);
     expect(url.searchParams.get("direction")).toBe("out");
     expect(url.searchParams.get("overview_context")).not.toBeNull();
-    expect(decodeOverviewContext(url.searchParams.get("overview_context"))).toEqual(state);
+    expect(decodeOverviewContext(url.searchParams.get("overview_context"))).toEqual({
+      state,
+      surface: "home",
+    });
   });
 
   it("serializes the Other-category exclusion set as one sorted singleton", () => {

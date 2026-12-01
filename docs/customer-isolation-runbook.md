@@ -7,7 +7,7 @@ ownership filters.
 
 ## Protected tables
 
-Row-level security is enabled and forced on these seventeen relations:
+Row-level security is enabled and forced on these nineteen relations:
 
 - finance reference data: `financial_accounts`, `categories`, `merchant_tags`,
   `merchant_aliases`;
@@ -19,7 +19,9 @@ Row-level security is enabled and forced on these seventeen relations:
   `transaction_operation_items`;
 - salary-cycle reporting dates: `salary_cycle_state`, `salary_cycle_starts`;
 - customer-confirmed savings goals: `savings_goals`;
-- the immutable savings-goal movement ledger: `savings_goal_entries`.
+- the immutable savings-goal movement ledger: `savings_goal_entries`;
+- the standing category plan revision: `budget_plan_state`;
+- per-category standing amounts: `category_budget_plans`.
 
 The authoritative owner is each row's `customer_id`. No request field supplies
 database authority. Customers, sessions and verification/reset tokens are the
@@ -124,6 +126,16 @@ also carry customer-inclusive `(customer_id, merchant_tag_id)` and
 `(customer_id, category_id)` foreign keys after a fail-closed ownership
 preflight; the single-column lifecycle actions remain. Category deletion
 explicitly clears owned alias category references in the same transaction.
+
+The prefix-15 standing plan uses a named `(customer_id, id, kind)` unique key on
+`categories` and a non-deferrable, non-cascading `(customer_id, category_id,
+category_kind)` foreign key from `category_budget_plans`. The plan row therefore
+cannot outlive its category, cannot name a non-Expense kind, and blocks a kind
+change or category deletion until the plan row is removed in the same
+transaction. Runtime may update only the revision on `budget_plan_state` and the
+amount/revision on `category_budget_plans`; it may delete a plan row but never
+the revision row. Both new tables are checked for PUBLIC table and column
+grants even when the runtime's effective privileges are unchanged.
 
 Operation manifests, receipts and durable snapshots deliberately keep stale
 identifiers after target deletion; do not add live cascading foreign keys there.
@@ -238,4 +250,8 @@ dotnet build -c Release -warnaserror
 From the repository root, `node scripts/run-backend-tests.mjs` supplies the
 ignored test-maintenance URL to the test process. The database-boundary suite
 must run through the restricted runtime login in the disposable `argus_test`
-database; HTTP or policy-text checks alone are not equivalent evidence.
+database; HTTP or policy-text checks alone are not equivalent evidence. The
+ignored-file fallback is not a target-identity check: before any fixture-backed
+run, positively identify the disposable cluster and bind
+`ARGUS_TEST_DATABASE_URL` explicitly; never use the ordinary development
+database or a shared instance.

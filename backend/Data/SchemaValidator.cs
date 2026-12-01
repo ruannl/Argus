@@ -66,6 +66,8 @@ public static class SchemaValidator
         ["salary_cycle_starts"] = 12,
         ["savings_goals"] = 13,
         ["savings_goal_entries"] = 14,
+        ["budget_plan_state"] = 15,
+        ["category_budget_plans"] = 15,
     };
 
     private static readonly Dictionary<string, int> _columnPrefixes = new(StringComparer.Ordinal)
@@ -154,6 +156,7 @@ public static class SchemaValidator
         ["import_review_rows_review_id_row_id_key"] = 6,
         ["import_reviews_customer_id_id_key"] = 6,
         ["import_commit_receipts_customer_id_operation_id_key"] = 6,
+        ["categories_customer_id_id_kind_key"] = 15,
     };
 
     public static async Task<InitializationState> ValidateAsync(ArgusDbContext context,
@@ -360,6 +363,9 @@ public static class SchemaValidator
                 !string.Equals(actual.PrincipalTable, foreignKey.PrincipalTable, StringComparison.Ordinal) ||
                 !string.Equals(actual.PrincipalColumns, string.Join(',', foreignKey.PrincipalColumns), StringComparison.Ordinal) ||
                 !string.Equals(actual.OnDelete, foreignKey.OnDelete, StringComparison.Ordinal) ||
+                !string.Equals(actual.OnUpdate, foreignKey.OnUpdate, StringComparison.Ordinal) ||
+                actual.IsDeferrable ||
+                actual.IsDeferred ||
                 !actual.IsValidated)
             {
                 throw new InvalidOperationException($"schema drift: foreign key '{foreignKey.Name}' definition changed");
@@ -490,7 +496,10 @@ public static class SchemaValidator
                         catalog.Schema,
                         foreignKey.PrincipalTable.Name,
                         foreignKey.PrincipalColumns.Select(column => column.Name).ToArray(),
-                        ReferentialActionCode(foreignKey.OnDeleteAction)));
+                        ReferentialActionCode(foreignKey.OnDeleteAction),
+                        // EF Core does not model ON UPDATE actions; every
+                        // model-created foreign key is NO ACTION.
+                        "a"));
                 }
             }
 
@@ -671,6 +680,9 @@ public static class SchemaValidator
                     FROM unnest(c.confkey) WITH ORDINALITY k(attnum, ord)
                     JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.attnum) AS "PrincipalColumns",
                    c.confdeltype::text AS "OnDelete",
+                   c.confupdtype::text AS "OnUpdate",
+                   c.condeferrable AS "IsDeferrable",
+                   c.condeferred AS "IsDeferred",
                    c.convalidated AS "IsValidated"
             FROM pg_constraint c
             JOIN pg_class t ON t.oid = c.conrelid
@@ -1268,6 +1280,9 @@ public static class SchemaValidator
         public string PrincipalTable { get; set; } = string.Empty;
         public string PrincipalColumns { get; set; } = string.Empty;
         public string OnDelete { get; set; } = string.Empty;
+        public string OnUpdate { get; set; } = string.Empty;
+        public bool IsDeferrable { get; set; }
+        public bool IsDeferred { get; set; }
         public bool IsValidated { get; set; }
     }
 
@@ -1315,7 +1330,8 @@ public static class SchemaValidator
         string PrincipalSchema,
         string PrincipalTable,
         IReadOnlyList<string> PrincipalColumns,
-        string OnDelete);
+        string OnDelete,
+        string OnUpdate);
 
     private sealed record ExpectedUniqueConstraint(
         string Name,

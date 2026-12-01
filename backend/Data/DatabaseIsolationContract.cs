@@ -39,6 +39,12 @@ public static class DatabaseIsolationContract
         "savings_goal_entries",
     ];
 
+    public static readonly IReadOnlyList<string> BudgetPlanTables =
+    [
+        "budget_plan_state",
+        "category_budget_plans",
+    ];
+
     /// <summary>
     /// The frozen prefix-11 protected inventory. Migration 0011 and prefix-11
     /// validation keep this exact set so a later table cannot make replay of
@@ -75,16 +81,24 @@ public static class DatabaseIsolationContract
         .. SavingsGoalTables,
     ];
 
-    /// <summary>The latest protected inventory: prefix 13 plus the goal ledger.</summary>
-    public static readonly IReadOnlyList<string> ProtectedTables =
+    /// <summary>The frozen prefix-14 inventory: prefix 13 plus the goal ledger.</summary>
+    public static readonly IReadOnlyList<string> ProtectedTablesPrefix14 =
     [
         .. ProtectedTablesPrefix13,
         .. SavingsGoalLedgerTables,
     ];
 
+    /// <summary>The latest protected inventory: prefix 14 plus standing category plans.</summary>
+    public static readonly IReadOnlyList<string> ProtectedTables =
+    [
+        .. ProtectedTablesPrefix14,
+        .. BudgetPlanTables,
+    ];
+
     public static IReadOnlyList<string> ProtectedTablesFor(int prefix) => prefix switch
     {
-        >= 14 => ProtectedTables,
+        >= 15 => ProtectedTables,
+        14 => ProtectedTablesPrefix14,
         13 => ProtectedTablesPrefix13,
         12 => ProtectedTablesPrefix12,
         _ => ProtectedTablesPrefix11,
@@ -149,6 +163,8 @@ public static class DatabaseIsolationContract
             [
                 "name", "target_amount", "target_date", "is_archived", "archived_at", "version", "updated_at",
             ],
+            ["budget_plan_state"] = ["revision"],
+            ["category_budget_plans"] = ["planned_amount", "changed_revision"],
         };
 
     public static string[] RuntimeUpdateColumnsFor(string table, int prefix) =>
@@ -174,6 +190,7 @@ public static class DatabaseIsolationContract
         "import_review_rows",
         "transaction_operation_items",
         "salary_cycle_starts",
+        "category_budget_plans",
     ];
 
     public static readonly IReadOnlyList<string> RuntimeInsertTables =
@@ -195,6 +212,8 @@ public static class DatabaseIsolationContract
         "salary_cycle_starts",
         "savings_goals",
         "savings_goal_entries",
+        "budget_plan_state",
+        "category_budget_plans",
     ];
 
     public static readonly string[] CustomerInsertColumns =

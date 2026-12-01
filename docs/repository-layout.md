@@ -16,9 +16,9 @@ commands with the working directory inside the relevant tree.
 │   ├── Brand.cs              canonical brand/header/env constants
 │   ├── Configuration/        fail-closed prefixed configuration
 │   ├── Data/                 Npgsql connection, migrations, Store, FinanceStore,
-│   │                         StatementImportStore, TransactionStore, ReportStore,
-│   │                         SalaryCycleStore, CustomerDbScope, isolation
-│   │                         contract/validators, cleanup services
+│   │                         BudgetStore, StatementImportStore, TransactionStore,
+│   │                         ReportStore, SalaryCycleStore, CustomerDbScope,
+│   │                         isolation contract/validators, cleanup services
 │   ├── Reporting/            period/comparison/bucket rules, reporting clock,
 │   │                         report DTOs, limits and fault seam
 │   ├── Transactions/         filter/action/limit contracts, fault seam, shared DTOs
@@ -27,8 +27,9 @@ commands with the working directory inside the relevant tree.
 │   │                         Standard Bank PDF profile/guard, identity and
 │   │                         fingerprint code, and the PDF parser/child runner
 │   ├── Security/             argon2id, tokens, policy, rate limiter, HIBP
-│   ├── Http/                 error bodies, trust checks, account, finance, import
-│   │                         and transaction endpoints, bounded bodies
+│   ├── Budgets/              strict plan JSON, amounts, revisions and error codes
+│   ├── Http/                 error bodies, trust checks, account, finance, budget,
+│   │                         import and transaction endpoints, bounded bodies
 │   ├── Mail/                 Resend mailer
 │   ├── Billing/              HMAC webhook verification and event parsing
 │   ├── Seed.cs               idempotent dev-account seeding under an owner context
@@ -106,10 +107,14 @@ npm run test:e2e
 | POST   | `/v1/finance/accounts/{id}/restore`                | Restore an account (idempotent)                                                  |
 | GET    | `/v1/finance/categories`                           | List categories; seeds defaults on first use                                     |
 | POST   | `/v1/finance/categories`                           | Create a custom category                                                         |
-| PATCH  | `/v1/finance/categories/{id}`                      | Rename or change kind (confirmation required)                                    |
+| PATCH  | `/v1/finance/categories/{id}`                      | Rename or change kind; a kind-away plan removal requires the disclosed impact header |
 | POST   | `/v1/finance/categories/{id}/archive`              | Archive a category                                                               |
 | POST   | `/v1/finance/categories/{id}/restore`              | Restore a category                                                               |
-| DELETE | `/v1/finance/categories/{id}`                      | Delete a category and reassign to Uncategorised                                  |
+| DELETE | `/v1/finance/categories/{id}`                      | Delete a category, reassign to Uncategorised and remove a disclosed plan          |
+| GET    | `/v1/finance/categories/{id}/budget-impact`        | Current owned category and plan amount for confirmation                          |
+| GET    | `/v1/finance/budgets`                              | Standing Expense plan roster and workspace revision                              |
+| PATCH  | `/v1/finance/budgets`                              | Versioned atomic set/clear of up to 100 plan amounts                             |
+| POST   | `/v1/finance/budgets/query`                        | One all-account comparison, or an explicit unsupported-period result             |
 | GET    | `/v1/finance/merchant-tags`                        | List merchant tags                                                               |
 | POST   | `/v1/finance/merchant-tags`                        | Create a merchant tag                                                            |
 | PATCH  | `/v1/finance/merchant-tags/{id}`                   | Rename a merchant tag                                                            |

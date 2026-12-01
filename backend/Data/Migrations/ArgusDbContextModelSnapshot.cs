@@ -23,6 +23,25 @@ namespace argus.Server.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("argus.Server.Data.Entities.BudgetPlanState", b =>
+                {
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("customer_id");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("revision");
+
+                    b.HasKey("CustomerId")
+                        .HasName("budget_plan_state_pkey");
+
+                    b.ToTable("budget_plan_state", null, t =>
+                        {
+                            t.HasCheckConstraint("budget_plan_state_revision_check", "revision > 0");
+                        });
+                });
+
             modelBuilder.Entity("argus.Server.Data.Entities.Category", b =>
                 {
                     b.Property<Guid>("Id")
@@ -93,6 +112,9 @@ namespace argus.Server.Data.Migrations
                     b.HasAlternateKey("CustomerId", "NormalizedName")
                         .HasName("categories_customer_id_normalized_name_key");
 
+                    b.HasAlternateKey("CustomerId", "Id", "Kind")
+                        .HasName("categories_customer_id_id_kind_key");
+
                     b.HasIndex(new[] { "CustomerId" }, "categories_customer_id_idx")
                         .HasDatabaseName("categories_customer_id_idx");
 
@@ -104,6 +126,42 @@ namespace argus.Server.Data.Migrations
                     b.ToTable("categories", null, t =>
                         {
                             t.HasCheckConstraint("categories_kind_check", "(is_system = TRUE AND kind = 'Uncategorised' AND is_archived = FALSE) OR (is_system = FALSE AND kind IN ('Income', 'Expense', 'Transfer', 'Excluded'))");
+                        });
+                });
+
+            modelBuilder.Entity("argus.Server.Data.Entities.CategoryBudgetPlan", b =>
+                {
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("customer_id");
+
+                    b.Property<Guid>("CategoryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("category_id");
+
+                    b.Property<string>("CategoryKind")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("category_kind");
+
+                    b.Property<long>("ChangedRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("changed_revision");
+
+                    b.Property<decimal>("PlannedAmount")
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("planned_amount");
+
+                    b.HasKey("CustomerId", "CategoryId")
+                        .HasName("category_budget_plans_pkey");
+
+                    b.ToTable("category_budget_plans", null, t =>
+                        {
+                            t.HasCheckConstraint("category_budget_plans_category_kind_check", "category_kind = 'Expense'");
+
+                            t.HasCheckConstraint("category_budget_plans_changed_revision_check", "changed_revision > 0");
+
+                            t.HasCheckConstraint("category_budget_plans_planned_amount_check", "planned_amount > 0 AND planned_amount <= 9999999999999999.99");
                         });
                 });
 
@@ -1619,6 +1677,16 @@ namespace argus.Server.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("argus.Server.Data.Entities.BudgetPlanState", b =>
+                {
+                    b.HasOne("argus.Server.Data.Entities.Customer", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("budget_plan_state_customer_id_fkey");
+                });
+
             modelBuilder.Entity("argus.Server.Data.Entities.Category", b =>
                 {
                     b.HasOne("argus.Server.Data.Entities.Customer", null)
@@ -1627,6 +1695,24 @@ namespace argus.Server.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("categories_customer_id_fkey");
+                });
+
+            modelBuilder.Entity("argus.Server.Data.Entities.CategoryBudgetPlan", b =>
+                {
+                    b.HasOne("argus.Server.Data.Entities.BudgetPlanState", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("category_budget_plans_customer_state_fkey");
+
+                    b.HasOne("argus.Server.Data.Entities.Category", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId", "CategoryId", "CategoryKind")
+                        .HasPrincipalKey("CustomerId", "Id", "Kind")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("category_budget_plans_category_fkey");
                 });
 
             modelBuilder.Entity("argus.Server.Data.Entities.EmailVerificationToken", b =>

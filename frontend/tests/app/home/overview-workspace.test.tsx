@@ -1,5 +1,10 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/server/budget-actions", () => ({
+  readBudgetPlanAction: vi.fn(),
+  saveBudgetPlanAction: vi.fn(),
+}));
 
 import OverviewWorkspace from "@/app/home/overview-workspace";
 import type { ReportResponse } from "@/lib/server/backend-client";

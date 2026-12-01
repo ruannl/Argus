@@ -32,6 +32,10 @@ public sealed class RateLimiter
     public bool CheckReportRead(Guid customerId) =>
         Check($"report_read:{customerId:N}", 120);
 
+    /// <summary>Budget comparison reads have their own 120-per-customer bucket.</summary>
+    public bool CheckBudgetRead(Guid customerId) =>
+        Check($"budget_read:{customerId:N}", 120);
+
     /// <summary>Salary previews and mutations are 30 requests per customer per window.</summary>
     public bool CheckSalaryMutation(Guid customerId) =>
         Check($"salary_mutation:{customerId:N}", 30);

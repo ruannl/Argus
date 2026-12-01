@@ -1,6 +1,6 @@
 import type { ReportFilterDescriptor } from "@/lib/server/backend-client";
 import { encodeOverviewContext, reportingHref } from "@/lib/reporting-state";
-import type { ReportingState } from "@/lib/reporting-state";
+import type { ReportingState, ReportingSurface } from "@/lib/reporting-state";
 
 /**
  * Builds an allowlisted /transactions link from a backend descriptor. Names,
@@ -9,7 +9,7 @@ import type { ReportingState } from "@/lib/reporting-state";
 export function transactionHref(
   descriptor: ReportFilterDescriptor,
   overviewState: ReportingState | null,
-  options: { includeOverviewContext?: boolean } = {},
+  options: { includeOverviewContext?: boolean; surface?: ReportingSurface } = {},
 ): string {
   const params = new URLSearchParams();
   params.set("start_date", descriptor.start_date);
@@ -42,7 +42,10 @@ export function transactionHref(
   }
   if (options.includeOverviewContext !== false && overviewState) {
     try {
-      params.set("overview_context", encodeOverviewContext(overviewState));
+      params.set(
+        "overview_context",
+        encodeOverviewContext(overviewState, options.surface ?? "home"),
+      );
     } catch {
       // A context too large for the navigation budget is omitted, never truncated
       // into a misleading return state.

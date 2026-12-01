@@ -31,6 +31,8 @@ public sealed class DatabaseCustomerIsolationTests
         "salary_cycle_starts",
         "savings_goals",
         "savings_goal_entries",
+        "budget_plan_state",
+        "category_budget_plans",
     ];
 
     [Fact]
@@ -78,6 +80,8 @@ public sealed class DatabaseCustomerIsolationTests
             ["salary_cycle_state"] = "UPDATE salary_cycle_state SET revision = revision + 1",
             ["salary_cycle_starts"] = "DELETE FROM salary_cycle_starts",
             ["savings_goals"] = "UPDATE savings_goals SET name = 'isolation-probe'",
+            ["budget_plan_state"] = "UPDATE budget_plan_state SET revision = revision + 1",
+            ["category_budget_plans"] = "UPDATE category_budget_plans SET planned_amount = planned_amount + 1",
         };
 
         var beforeA = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -158,6 +162,24 @@ public sealed class DatabaseCustomerIsolationTests
             VALUES ('{Guid.NewGuid()}', '{fixture.CustomerB}', '{Guid.NewGuid()}', 'contribution', 10.00, DATE '2026-01-01', NOW())
             """;
         await AssertRejectedAsync(fixture, fixture.AuthorityA, entryCrossOwner, "42501");
+
+        string budgetStateCrossOwner = $"""
+            INSERT INTO budget_plan_state (customer_id, revision)
+            VALUES ('{fixture.CustomerB}', 1)
+            """;
+        await AssertRejectedAsync(fixture, fixture.AuthorityA, budgetStateCrossOwner, "42501");
+
+        string budgetPlanCrossOwner = $"""
+            INSERT INTO category_budget_plans (customer_id, category_id, category_kind, planned_amount, changed_revision)
+            VALUES ('{fixture.CustomerB}', '{fixture.CategoryB}', 'Expense', 1.00, 1)
+            """;
+        await AssertRejectedAsync(fixture, fixture.AuthorityA, budgetPlanCrossOwner, "42501");
+
+        string budgetPlanCrossCategory = $"""
+            INSERT INTO category_budget_plans (customer_id, category_id, category_kind, planned_amount, changed_revision)
+            VALUES ('{fixture.CustomerA}', '{fixture.CategoryB}', 'Expense', 1.00, 1)
+            """;
+        await AssertRejectedAsync(fixture, fixture.AuthorityA, budgetPlanCrossCategory, "23503");
     }
 
     [Fact]
@@ -186,6 +208,32 @@ public sealed class DatabaseCustomerIsolationTests
         await AssertRejectedAsync(fixture, fixture.AuthorityA,
             "DELETE FROM savings_goals", "42501");
         Assert.Equal(1, await fixture.AdminCountAsync("savings_goals", fixture.CustomerA));
+    }
+
+    [Fact]
+    public async Task BudgetPlanIdentityKindAndStateDeleteAreDenied()
+    {
+        await using IsolationFixture fixture = await IsolationFixture.CreateAsync();
+
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            "UPDATE category_budget_plans SET category_kind = 'Income'", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            $"UPDATE category_budget_plans SET customer_id = '{fixture.CustomerB}'", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            $"UPDATE category_budget_plans SET category_id = '{Guid.NewGuid()}'", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            "UPDATE budget_plan_state SET customer_id = customer_id", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            "DELETE FROM budget_plan_state", "42501");
+
+        Assert.Equal(1, await fixture.RawMutationAsync(fixture.AuthorityA,
+            "UPDATE budget_plan_state SET revision = revision + 1"));
+        Assert.Equal(1, await fixture.RawMutationAsync(fixture.AuthorityA,
+            "UPDATE category_budget_plans SET planned_amount = planned_amount + 1"));
+        Assert.Equal(1, await fixture.RawMutationAsync(fixture.AuthorityA,
+            "DELETE FROM category_budget_plans"));
+        Assert.Equal(0, await fixture.AdminCountAsync("category_budget_plans", fixture.CustomerA));
+        Assert.Equal(1, await fixture.AdminCountAsync("budget_plan_state", fixture.CustomerA));
     }
 
     [Fact]
@@ -608,6 +656,14 @@ public sealed class DatabaseCustomerIsolationTests
                 INSERT INTO savings_goal_entries (id, customer_id, goal_id, kind, amount, source, refund_retained, occurred_on, note, reverses_entry_id, recorded_at)
                 SELECT gen_random_uuid(), customer_id, id, 'contribution', 1000.00, NULL, NULL, DATE '2026-01-01', NULL, NULL, NOW()
                 FROM savings_goals;
+
+                INSERT INTO budget_plan_state (customer_id, revision)
+                VALUES ('{customerA}', 1), ('{customerB}', 1);
+
+                INSERT INTO category_budget_plans (customer_id, category_id, category_kind, planned_amount, changed_revision)
+                VALUES
+                    ('{customerA}', '{categoryA}', 'Expense', 1000.00, 1),
+                    ('{customerB}', '{categoryB}', 'Expense', 2000.00, 1);
                 """);
 
             string runtimeUrl = DatabaseRoleFixture.RuntimeSchemaUrl(databaseUrl, schema);

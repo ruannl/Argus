@@ -1,4 +1,5 @@
 using System.Globalization;
+using argus.Server.Budgets;
 using argus.Server.Data.Entities;
 using argus.Server.Http;
 using argus.Server.Reporting;
@@ -13,7 +14,7 @@ namespace argus.Server.Data;
 /// admitted context, the same owned transaction predicate and one final
 /// authority check before commit.
 /// </summary>
-public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory, TimeProvider timeProvider, IReportFaultInjector faults)
+public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory, TimeProvider timeProvider, IReportFaultInjector faults, IBudgetFaultInjector? budgetFaults = null)
 {
     private const string CoverageSql = """
         SELECT lower(r)::text AS "Start", (upper(r) - 1)::text AS "End"
@@ -1398,6 +1399,408 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             excludedCategoryIds.Length == 0 ? null : excludedCategoryIds,
             categoryConfirmed);
     }
+
+    public async Task<BudgetReportResponse> BudgetQueryAsync(FinanceAuthority authority,
+                                                             BudgetQueryRequest request,
+                                                             CancellationToken cancellationToken = default)
+    {
+        Guid customerId = authority.CustomerId;
+        DateTimeOffset asOf = _timeProvider.GetUtcNow();
+        DateOnly today = ReportingClock.Today(asOf);
+
+        await using var scope = await CustomerDbScope.OpenSnapshotAsync(
+            _contextFactory,
+            authority,
+            cancellationToken);
+        var context = scope.Context;
+        budgetFaults?.ScopeOpened("budget_compare", context);
+
+        BudgetSnapshot plan = await BudgetStore.ReadSnapshotAsync(context, customerId, today, cancellationToken);
+        List<SalaryCycleStartRef> starts = await context.SalaryCycleStarts
+            .AsNoTracking()
+            .Where(start => start.CustomerId == customerId)
+            .OrderBy(start => start.StartDate)
+            .ThenBy(start => start.Id)
+            .Select(start => new SalaryCycleStartRef(start.Id, start.StartDate))
+            .ToListAsync(cancellationToken);
+        Category? systemCategory = await context.Categories
+            .AsNoTracking()
+            .FirstOrDefaultAsync(item => item.CustomerId == customerId && item.IsSystem, cancellationToken);
+
+        ReportPeriodRequest? periodRequest = request.Period;
+        string mode = periodRequest?.Mode ?? "salary_cycle";
+        if (string.Equals(mode, "calendar", StringComparison.Ordinal) &&
+            periodRequest!.Preset is "last_three_months" or "last_six_months")
+        {
+            await scope.CommitAsync(cancellationToken);
+            return BudgetUnsupported("multi_month", plan, asOf, today);
+        }
+
+        PeriodResolution resolution = ReportingPeriods.Resolve(periodRequest, today, starts);
+        if (resolution.NotFound)
+        {
+            throw new ReportStoreException(ReportErrorCodes.NotFound);
+        }
+        if (resolution.InvalidReason is not null)
+        {
+            throw new ReportStoreException(ReportErrorCodes.InvalidRequest);
+        }
+
+        ResolvedPeriod? period = resolution.Period;
+        string matchedLabel;
+        if (period is null)
+        {
+            bool noSalaryBoundaries =
+                string.Equals(mode, "salary_cycle", StringComparison.Ordinal) &&
+                string.Equals(resolution.SetupReason, "no_salary_boundaries", StringComparison.Ordinal);
+            if (!noSalaryBoundaries)
+            {
+                throw new ReportStoreException(ReportErrorCodes.InvalidRequest);
+            }
+
+            PeriodResolution fallback = ReportingPeriods.Resolve(
+                new ReportPeriodRequest("calendar", "month_to_date", null, null, null, null),
+                today,
+                starts);
+            period = fallback.Period ?? throw new ReportStoreException(ReportErrorCodes.InvalidRequest);
+            matchedLabel = period.Label;
+        }
+        else if (string.Equals(period.Mode, "custom", StringComparison.Ordinal))
+        {
+            (ResolvedPeriod Window, string Label)? matched = MatchBudgetCustomPeriod(period, today, starts);
+            if (matched is null)
+            {
+                await scope.CommitAsync(cancellationToken);
+                return BudgetUnsupported("custom_not_single_period", plan, asOf, today);
+            }
+
+            period = new ResolvedPeriod(
+                "custom",
+                null,
+                "Custom dates",
+                period.Start,
+                period.End,
+                matched.Value.Window.IsPartial,
+                matched.Value.Window.IsOpenSalaryCycle,
+                matched.Value.Window.IsFuture,
+                matched.Value.Window.CycleStartId,
+                null);
+            matchedLabel = matched.Value.Label;
+        }
+        else
+        {
+            matchedLabel = period.Label;
+        }
+
+        BudgetPeriodResponse periodResponse = new(
+            period.Mode,
+            period.Preset,
+            matchedLabel,
+            FormatDate(period.Start),
+            FormatDate(period.End),
+            period.IsPartial,
+            period.IsOpenSalaryCycle,
+            period.IsFuture,
+            period.End > today,
+            period.CycleStartId);
+
+        TransactionFilter includedFilter = new(
+            null,
+            period.Start,
+            period.End,
+            null,
+            null,
+            null,
+            null,
+            false,
+            null,
+            null,
+            null,
+            TransactionVisibility.Visible,
+            "included");
+
+        List<BudgetCategoryAggregate> aggregates = await TransactionQuery
+            .Apply(context, customerId, includedFilter, includeVisibility: true)
+            .GroupBy(transaction => new { transaction.CategoryId, transaction.CategoryConfirmed })
+            .Select(grouped => new BudgetCategoryAggregate(
+                grouped.Key.CategoryId,
+                grouped.Key.CategoryConfirmed,
+                grouped.Sum(item => item.Amount > 0m ? item.Amount : 0m),
+                grouped.Sum(item => item.Amount < 0m ? -item.Amount : 0m),
+                grouped.LongCount()))
+            .ToListAsync(cancellationToken);
+
+        long importedRows = await context.Transactions.LongCountAsync(
+            item => item.CustomerId == customerId &&
+                    item.TransactionDate >= period.Start &&
+                    item.TransactionDate <= period.End,
+            cancellationToken);
+        long visibleRows = await TransactionQuery.Apply(
+                context,
+                customerId,
+                new TransactionFilter(
+                    null,
+                    period.Start,
+                    period.End,
+                    null,
+                    null,
+                    null,
+                    null,
+                    false,
+                    null,
+                    null,
+                    null,
+                    TransactionVisibility.Visible),
+                includeVisibility: true)
+            .LongCountAsync(cancellationToken);
+        long includedRows = await TransactionQuery
+            .Apply(context, customerId, includedFilter, includeVisibility: true)
+            .LongCountAsync(cancellationToken);
+
+        List<CoverageRange> coverage = await LoadCoverageAsync(context, customerId, period, null, cancellationToken);
+        ReportCoverageResponse coverageResponse = BuildCoverage(period, coverage, request.CoveragePage);
+
+        Dictionary<Guid, List<BudgetCategoryAggregate>> byCategory = aggregates
+            .GroupBy(item => item.CategoryId)
+            .ToDictionary(group => group.Key, group => group.ToList());
+
+        var plannedRows = new List<BudgetPlannedRowResponse>();
+        decimal plannedTotal = 0m;
+        decimal actualTotal = 0m;
+        long plannedActualCount = 0;
+        decimal plannedActualOut = 0m;
+        decimal plannedActualIn = 0m;
+        foreach (BudgetCategoryPlan category in plan.Categories)
+        {
+            if (category.PlannedAmount is null)
+            {
+                continue;
+            }
+
+            decimal planned = decimal.Parse(category.PlannedAmount, CultureInfo.InvariantCulture);
+            BudgetCategoryAggregate? actual = FindBudgetAggregate(byCategory, category.CategoryId, true);
+            BudgetCategoryAggregate? suggestions = FindBudgetAggregate(byCategory, category.CategoryId, false);
+            decimal actualNet = (actual?.MoneyOut ?? 0m) - (actual?.MoneyIn ?? 0m);
+            plannedTotal += planned;
+            actualTotal += actualNet;
+            plannedActualCount += actual?.Count ?? 0;
+            plannedActualOut += actual?.MoneyOut ?? 0m;
+            plannedActualIn += actual?.MoneyIn ?? 0m;
+            plannedRows.Add(new BudgetPlannedRowResponse(
+                category.CategoryId,
+                BudgetMoney.Format(planned),
+                BudgetFlow(actual),
+                BudgetFlow(suggestions),
+                BudgetMath.Difference(planned, actualNet),
+                BudgetDescriptor(period, category.CategoryId, "Expense", true),
+                BudgetDescriptor(period, category.CategoryId, "Expense", false)));
+        }
+
+        var unplannedRows = new List<BudgetUnplannedRowResponse>();
+        long unplannedActualCount = 0;
+        long unplannedSuggestionCount = 0;
+        decimal unplannedActualOut = 0m;
+        decimal unplannedActualIn = 0m;
+        decimal unplannedSuggestionOut = 0m;
+        decimal unplannedSuggestionIn = 0m;
+        foreach (BudgetCategoryPlan category in plan.Categories)
+        {
+            if (category.PlannedAmount is not null)
+            {
+                continue;
+            }
+
+            BudgetCategoryAggregate? actual = FindBudgetAggregate(byCategory, category.CategoryId, true);
+            BudgetCategoryAggregate? suggestions = FindBudgetAggregate(byCategory, category.CategoryId, false);
+            if ((actual?.Count ?? 0) + (suggestions?.Count ?? 0) == 0)
+            {
+                continue;
+            }
+
+            unplannedActualCount += actual?.Count ?? 0;
+            unplannedActualOut += actual?.MoneyOut ?? 0m;
+            unplannedActualIn += actual?.MoneyIn ?? 0m;
+            unplannedSuggestionCount += suggestions?.Count ?? 0;
+            unplannedSuggestionOut += suggestions?.MoneyOut ?? 0m;
+            unplannedSuggestionIn += suggestions?.MoneyIn ?? 0m;
+            unplannedRows.Add(new BudgetUnplannedRowResponse(
+                category.CategoryId,
+                BudgetFlow(actual),
+                BudgetFlow(suggestions),
+                BudgetDescriptor(period, category.CategoryId, "Expense", true),
+                BudgetDescriptor(period, category.CategoryId, "Expense", false)));
+        }
+
+        BudgetFlowResponse uncategorisedRecorded = BudgetFlowFromAggregates(
+            systemCategory is null
+                ? []
+                : aggregates.Where(item => item.CategoryId == systemCategory.Id));
+        ReportFilterDescriptor? uncategorisedFilter = systemCategory is null
+            ? null
+            : new ReportFilterDescriptor(
+                FormatDate(period.Start),
+                FormatDate(period.End),
+                null,
+                systemCategory.Id,
+                null,
+                "Uncategorised",
+                null,
+                "visible",
+                "included",
+                null,
+                null);
+
+        BudgetComparisonResponse comparison = new(
+            periodResponse,
+            "all_accounts",
+            coverageResponse,
+            BudgetCounts.Format(importedRows),
+            BudgetCounts.Format(visibleRows),
+            BudgetCounts.Format(includedRows),
+            plannedRows.ToArray(),
+            new BudgetPlannedTotalResponse(
+                BudgetMoney.Format(plannedTotal),
+                BudgetMath.Flow(plannedActualCount, plannedActualOut, plannedActualIn),
+                BudgetMath.Difference(plannedTotal, actualTotal)),
+            unplannedRows.ToArray(),
+            new BudgetUnplannedTotalResponse(
+                BudgetMath.Flow(unplannedActualCount, unplannedActualOut, unplannedActualIn),
+                BudgetMath.Flow(unplannedSuggestionCount, unplannedSuggestionOut, unplannedSuggestionIn)),
+            new BudgetUncategorisedResponse(uncategorisedRecorded, uncategorisedFilter));
+
+        budgetFaults?.BeforeCommit("budget_compare", customerId);
+        await scope.CommitAsync(cancellationToken);
+
+        return new BudgetReportResponse(
+            "ready",
+            plan,
+            Timestamps.Format(asOf.UtcDateTime),
+            FormatDate(today),
+            ReportingClock.TimeZoneId,
+            null,
+            comparison);
+    }
+
+    private static BudgetCategoryAggregate? FindBudgetAggregate(Dictionary<Guid, List<BudgetCategoryAggregate>> byCategory,
+                                                                Guid categoryId,
+                                                                bool confirmed) =>
+        byCategory.TryGetValue(categoryId, out List<BudgetCategoryAggregate>? rows)
+            ? rows.FirstOrDefault(row => row.Confirmed == confirmed)
+            : null;
+
+    private static BudgetFlowResponse BudgetFlow(BudgetCategoryAggregate? row) =>
+        row is null
+            ? BudgetMath.Flow(0, 0m, 0m)
+            : BudgetMath.Flow(row.Count, row.MoneyOut, row.MoneyIn);
+
+    private static BudgetFlowResponse BudgetFlowFromAggregates(IEnumerable<BudgetCategoryAggregate> rows)
+    {
+        long count = 0;
+        decimal moneyOut = 0m;
+        decimal moneyIn = 0m;
+        foreach (BudgetCategoryAggregate row in rows)
+        {
+            count += row.Count;
+            moneyOut += row.MoneyOut;
+            moneyIn += row.MoneyIn;
+        }
+
+        return BudgetMath.Flow(count, moneyOut, moneyIn);
+    }
+
+    private static ReportFilterDescriptor BudgetDescriptor(ResolvedPeriod period,
+                                                            Guid categoryId,
+                                                            string kind,
+                                                            bool? confirmed) =>
+        new(
+            FormatDate(period.Start),
+            FormatDate(period.End),
+            null,
+            categoryId,
+            null,
+            kind,
+            null,
+            "visible",
+            "included",
+            null,
+            confirmed);
+
+    private static BudgetReportResponse BudgetUnsupported(string reason,
+                                                          BudgetSnapshot plan,
+                                                          DateTimeOffset asOf,
+                                                          DateOnly today) =>
+        new(
+            "unsupported_period",
+            plan,
+            Timestamps.Format(asOf.UtcDateTime),
+            FormatDate(today),
+            ReportingClock.TimeZoneId,
+            reason,
+            null);
+
+    private static (ResolvedPeriod Window, string Label)? MatchBudgetCustomPeriod(ResolvedPeriod custom,
+                                                                                  DateOnly today,
+                                                                                  IReadOnlyList<SalaryCycleStartRef> starts)
+    {
+        (ResolvedPeriod Window, string Label)? best = null;
+        int bestPriority = int.MaxValue;
+
+        void Consider(PeriodResolution resolution, int priority)
+        {
+            if (resolution.Period is { } period &&
+                period.Start == custom.Start &&
+                period.End == custom.End &&
+                priority < bestPriority)
+            {
+                best = (period, period.Label);
+                bestPriority = priority;
+            }
+        }
+
+        foreach (SalaryCycleStartRef start in starts)
+        {
+            PeriodResolution salary = ReportingPeriods.Resolve(
+                new ReportPeriodRequest("salary_cycle", null, null, null, null, start.Id),
+                today,
+                starts);
+            if (salary.Period is { } salaryPeriod)
+            {
+                Consider(salary, salaryPeriod.IsOpenSalaryCycle ? 0 : 2);
+            }
+        }
+
+        Consider(
+            ReportingPeriods.Resolve(
+                new ReportPeriodRequest("calendar", "month_to_date", null, null, null, null),
+                today,
+                starts),
+            1);
+
+        if (custom.Start == ReportingPeriods.MonthStart(custom.Start) &&
+            custom.End == ReportingPeriods.MonthEnd(custom.Start))
+        {
+            Consider(
+                ReportingPeriods.Resolve(
+                    new ReportPeriodRequest(
+                        "calendar",
+                        "month",
+                        custom.Start.ToString("yyyy-MM", CultureInfo.InvariantCulture),
+                        null,
+                        null,
+                        null),
+                    today,
+                    starts),
+                3);
+        }
+
+        return best;
+    }
+
+    private sealed record BudgetCategoryAggregate(Guid CategoryId,
+                                                  bool Confirmed,
+                                                  decimal MoneyIn,
+                                                  decimal MoneyOut,
+                                                  long Count);
 
     private ReportFilterDescriptor Descriptor(DateOnly start,
                                               DateOnly end,

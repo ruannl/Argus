@@ -16,7 +16,7 @@ public abstract class ApiTestBase(KitFactory factory) : IClassFixture<KitFactory
 
     public async Task InitializeAsync() => await ResetDatabaseAsync();
 
-    public Task DisposeAsync()
+    public virtual Task DisposeAsync()
     {
         Client.Dispose();
 
@@ -33,7 +33,8 @@ public abstract class ApiTestBase(KitFactory factory) : IClassFixture<KitFactory
             "transaction_operation_items, transaction_operations, " +
             "transaction_merchant_tags, transactions, statement_imports, merchant_tags, " +
             "categories, financial_accounts, customers, sessions, email_verification_tokens, " +
-            "password_reset_tokens, salary_cycle_starts, salary_cycle_state, savings_goal_entries, savings_goals CASCADE";
+            "password_reset_tokens, salary_cycle_starts, salary_cycle_state, savings_goal_entries, savings_goals, " +
+            "category_budget_plans, budget_plan_state CASCADE";
         await command.ExecuteNonQueryAsync();
         Factory.Mailer.Clear();
         Factory.LogCapture.Clear();

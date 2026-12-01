@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using argus.Server;
+using argus.Server.Budgets;
 using argus.Server.Configuration;
 using argus.Server.Data;
 using argus.Server.Goals;
@@ -83,7 +84,7 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
     .WithOrigins(settings.FrontendUrl)
     .WithMethods("GET", "POST", "PATCH", "DELETE")
-    .WithHeaders(Brand.ApplicationSecretHeader, Brand.SessionHeader, Brand.FrontendOriginHeader)));
+    .WithHeaders(Brand.ApplicationSecretHeader, Brand.SessionHeader, Brand.FrontendOriginHeader, Brand.BudgetImpactHeader)));
 
 builder.Services.AddSingleton(settings);
 builder.Services.AddSingleton(TimeProvider.System);
@@ -111,6 +112,9 @@ builder.Services.AddSingleton<SalaryCycleApi>();
 builder.Services.AddSingleton<IGoalFaultInjector>(NoopGoalFaultInjector.Instance);
 builder.Services.AddSingleton<GoalStore>();
 builder.Services.AddSingleton<GoalApi>();
+builder.Services.AddSingleton<IBudgetFaultInjector>(NoopBudgetFaultInjector.Instance);
+builder.Services.AddSingleton<BudgetStore>();
+builder.Services.AddSingleton<BudgetApi>();
 builder.Services.AddSingleton<IReportFaultInjector>(NoopReportFaultInjector.Instance);
 builder.Services.AddSingleton<ReportStore>();
 builder.Services.AddSingleton<ReportApi>();
@@ -135,7 +139,9 @@ app.Use(async (context, next) =>
         context.Request.Path.StartsWithSegments("/v1/finance/transactions") ||
         context.Request.Path.StartsWithSegments("/v1/finance/reports") ||
         context.Request.Path.StartsWithSegments("/v1/finance/salary-cycles") ||
-        context.Request.Path.StartsWithSegments("/v1/finance/goals"))
+        context.Request.Path.StartsWithSegments("/v1/finance/goals") ||
+        context.Request.Path.StartsWithSegments("/v1/finance/budgets") ||
+        context.Request.Path.StartsWithSegments("/v1/finance/categories"))
     {
         context.Response.Headers.CacheControl = "no-store";
     }
@@ -164,6 +170,7 @@ app.Services.GetRequiredService<StatementImportApi>().Map(app);
 app.Services.GetRequiredService<TransactionApi>().Map(app);
 app.Services.GetRequiredService<SalaryCycleApi>().Map(app);
 app.Services.GetRequiredService<GoalApi>().Map(app);
+app.Services.GetRequiredService<BudgetApi>().Map(app);
 app.Services.GetRequiredService<ReportApi>().Map(app);
 
 app.Run();

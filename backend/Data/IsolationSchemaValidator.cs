@@ -170,6 +170,10 @@ public static class IsolationSchemaValidator
                 $"isolation drift: runtime DELETE grant on '{table}' differs from the contract");
             Require(!privilege.Truncate && !privilege.References && !privilege.Trigger,
                 $"isolation drift: runtime has a broad grant on '{table}'");
+            if (DatabaseIsolationContract.BudgetPlanTables.Contains(table, StringComparer.Ordinal))
+            {
+                Require(!privilege.PublicGrant, $"isolation drift: '{table}' has a PUBLIC grant");
+            }
         }
 
         ColumnPrivilegeRow[] columnPrivileges = await ReadColumnPrivilegesAsync(context, cancellationToken);
@@ -187,6 +191,10 @@ public static class IsolationSchemaValidator
                 .ToArray();
             Require(actualUpdates.SequenceEqual(expected, StringComparer.Ordinal),
                 $"isolation drift: runtime UPDATE grants on '{group.Key}' are {string.Join(",", actualUpdates)}; expected {string.Join(",", expected)}");
+            if (DatabaseIsolationContract.BudgetPlanTables.Contains(group.Key, StringComparer.Ordinal))
+            {
+                Require(!group.Any(item => item.PublicGrant), $"isolation drift: '{group.Key}' has a PUBLIC column grant");
+            }
         }
 
         ColumnPrivilegeRow[] customerColumns = columnPrivileges
@@ -443,7 +451,8 @@ public static class IsolationSchemaValidator
                    has_table_privilege({0}, c.oid, 'DELETE') AS "Delete",
                    has_table_privilege({0}, c.oid, 'TRUNCATE') AS "Truncate",
                    has_table_privilege({0}, c.oid, 'REFERENCES') AS "References",
-                   has_table_privilege({0}, c.oid, 'TRIGGER') AS "Trigger"
+                   has_table_privilege({0}, c.oid, 'TRIGGER') AS "Trigger",
+                   COALESCE((SELECT bool_or(acl.grantee = 0) FROM aclexplode(c.relacl) acl), false) AS "PublicGrant"
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = current_schema()
@@ -456,7 +465,8 @@ public static class IsolationSchemaValidator
             SELECT c.relname AS "Table",
                    a.attname AS "Column",
                    has_column_privilege({0}, c.oid, a.attnum, 'INSERT') AS "CanInsert",
-                   has_column_privilege({0}, c.oid, a.attnum, 'UPDATE') AS "CanUpdate"
+                   has_column_privilege({0}, c.oid, a.attnum, 'UPDATE') AS "CanUpdate",
+                   COALESCE((SELECT bool_or(acl.grantee = 0) FROM aclexplode(a.attacl) acl), false) AS "PublicGrant"
             FROM pg_attribute a
             JOIN pg_class c ON c.oid = a.attrelid
             JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -562,6 +572,7 @@ public static class IsolationSchemaValidator
         public bool Truncate { get; set; }
         public bool References { get; set; }
         public bool Trigger { get; set; }
+        public bool PublicGrant { get; set; }
     }
 
     private sealed class ColumnPrivilegeRow
@@ -570,5 +581,6 @@ public static class IsolationSchemaValidator
         public string Column { get; set; } = string.Empty;
         public bool CanInsert { get; set; }
         public bool CanUpdate { get; set; }
+        public bool PublicGrant { get; set; }
     }
 }

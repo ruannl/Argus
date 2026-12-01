@@ -5,15 +5,23 @@ import {
   listCategories,
   listFinancialAccounts,
   listMerchantTags,
+  listSalaryCycles,
+  queryBudget,
   queryReport,
 } from "@/lib/server/backend-client";
 import type {
+  BudgetQuery,
+  BudgetReportResponse,
+  BudgetRequestResult,
   Category,
   CurrentAccount,
   FinancialAccount,
   MerchantTag,
+  ReportErrorKind,
+  ReportPeriodInput,
   ReportRequestResult,
   ReportResponse,
+  SalaryCycleBoundary,
 } from "@/lib/server/backend-client";
 import type { ReportingState } from "@/lib/reporting-state";
 
@@ -30,28 +38,35 @@ export type ReportQueryOptions = {
   focus?: ReportFocusRequest;
 };
 
+/**
+ * The URL's period selection as a wire request. Budgets derives only this
+ * member; Overview filters and paging never leak into the budget query.
+ */
+export function reportPeriodForState(state: ReportingState): ReportPeriodInput {
+  return state.mode === "salary_cycle"
+    ? {
+        mode: "salary_cycle" as const,
+        ...(state.cycleStartId ? { cycle_start_id: state.cycleStartId } : {}),
+      }
+    : state.mode === "calendar"
+      ? {
+          mode: "calendar" as const,
+          preset: state.preset,
+          ...(state.preset === "month" && state.month ? { month: state.month } : {}),
+        }
+      : {
+          mode: "custom" as const,
+          start_date: state.start!,
+          end_date: state.end!,
+        };
+}
+
 export function reportQueryForState(
   state: ReportingState,
   options: ReportQueryOptions = {},
 ): import("@/lib/server/backend-client").ReportQuery {
   const view = options.view ?? "overview";
-  const period =
-    state.mode === "salary_cycle"
-      ? {
-          mode: "salary_cycle" as const,
-          ...(state.cycleStartId ? { cycle_start_id: state.cycleStartId } : {}),
-        }
-      : state.mode === "calendar"
-        ? {
-            mode: "calendar" as const,
-            preset: state.preset,
-            ...(state.preset === "month" && state.month ? { month: state.month } : {}),
-          }
-        : {
-            mode: "custom" as const,
-            start_date: state.start!,
-            end_date: state.end!,
-          };
+  const period = reportPeriodForState(state);
 
   const focus = options.focus ?? {};
   const categoryId = focus.categoryId ?? state.category;
@@ -86,6 +101,41 @@ export async function loadReportForState(
   options: ReportQueryOptions = {},
 ): Promise<ReportRequestResult<ReportResponse>> {
   return queryReport(sessionToken, reportQueryForState(state, options));
+}
+
+export function budgetQueryForState(state: ReportingState): BudgetQuery {
+  return {
+    period: reportPeriodForState(state),
+    ...(state.coveragePage ? { coverage_page: state.coveragePage } : {}),
+  };
+}
+
+export function loadBudgetForState(
+  sessionToken: string,
+  state: ReportingState,
+): Promise<BudgetRequestResult<BudgetReportResponse>> {
+  return queryBudget(sessionToken, budgetQueryForState(state));
+}
+
+export type SalaryStartsResult =
+  { ok: true; starts: SalaryCycleBoundary[] } | { ok: false; kind: ReportErrorKind };
+
+export async function loadSalaryStarts(sessionToken: string): Promise<SalaryStartsResult> {
+  let starts: SalaryCycleBoundary[] = [];
+  let beforeDate: string | null = null;
+  for (let page = 0; page < 20; page++) {
+    const salaryList = await listSalaryCycles(sessionToken, beforeDate);
+    if (!salaryList.ok) {
+      return { ok: false, kind: salaryList.kind };
+    }
+    starts = [...starts, ...salaryList.value.starts];
+    beforeDate = salaryList.value.next_before_date;
+    if (!beforeDate) {
+      return { ok: true, starts };
+    }
+  }
+
+  return { ok: true, starts };
 }
 
 export type ReportInventory = {

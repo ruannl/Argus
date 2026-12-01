@@ -58,6 +58,7 @@ type ParsedState = {
   operationId: string | null;
   error: string | null;
   overviewHref: string | null;
+  overviewLabel: string | null;
   overviewContext: string | null;
 };
 
@@ -86,6 +87,7 @@ function invalid(): ParsedState {
     error:
       "Some transaction filters in the address were invalid. Clear them to load the default view.",
     overviewHref: null,
+    overviewLabel: null,
     overviewContext: null,
   };
 }
@@ -94,6 +96,7 @@ function parseState(params: SearchParams): ParsedState {
   const filters: TransactionFilters = { visibility: "visible" };
   let operationId: string | null = null;
   let overviewHref: string | null = null;
+  let overviewLabel: string | null = null;
   let overviewContext: string | null = null;
 
   for (const key of Object.keys(params)) {
@@ -222,7 +225,12 @@ function parseState(params: SearchParams): ParsedState {
       return invalid();
     }
     overviewContext = rawOverviewContext;
-    overviewHref = reportingHref(decoded);
+    overviewHref = reportingHref(
+      decoded.state,
+      {},
+      decoded.surface === "budgets" ? "/budgets" : "/home",
+    );
+    overviewLabel = decoded.surface === "budgets" ? "Back to Budgets" : "Back to Overview";
   }
 
   const sortBy = value("sort_by") ?? "date";
@@ -253,6 +261,7 @@ function parseState(params: SearchParams): ParsedState {
     operationId,
     error: null,
     overviewHref,
+    overviewLabel,
     overviewContext,
   };
 }
@@ -366,6 +375,7 @@ export default async function TransactionsPage({
       inventoryFailed={inventoryFailed}
       overviewContext={parsed.overviewContext}
       overviewHref={parsed.overviewHref}
+      overviewLabel={parsed.overviewLabel}
       tags={tags}
     />
   );

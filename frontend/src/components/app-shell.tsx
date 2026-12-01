@@ -6,13 +6,15 @@ import { PRODUCT_NAME } from "@/lib/brand";
 import { endSessionAction } from "@/lib/server/account-actions";
 import type { CurrentAccount } from "@/lib/server/backend-client";
 
-export type WorkspaceNav = "overview" | "transactions" | "imports" | "goals" | "settings";
+export type WorkspaceNav =
+  "overview" | "transactions" | "imports" | "goals" | "budgets" | "settings";
 
 const NAV_ITEMS: ReadonlyArray<{ key: WorkspaceNav; label: string; href: string }> = [
   { key: "overview", label: "Overview", href: "/home" },
   { key: "transactions", label: "Transactions", href: "/transactions" },
   { key: "imports", label: "Imports", href: "/imports" },
   { key: "goals", label: "Goals", href: "/goals" },
+  { key: "budgets", label: "Budgets", href: "/budgets" },
   { key: "settings", label: "Settings", href: "/settings" },
 ];
 
@@ -21,6 +23,8 @@ type AppShellProps = {
   activeNav: WorkspaceNav;
   title: string;
   description?: string;
+  /** Navigation-only return address for the Overview entry. */
+  overviewHref?: string;
   children: ReactNode;
 };
 
@@ -30,6 +34,7 @@ function NavigationIcon({ destination }: { destination: WorkspaceNav }) {
     transactions: "M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4",
     imports: "M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5",
     goals: "M4 19V9m5 10V5m5 14v-7m5 7V3",
+    budgets: "M4 7h16v11H4zM4 7l3-3h10l3 3M15 12h5",
     settings: "M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6M8 15v6",
   };
   return (
@@ -51,7 +56,7 @@ function NavigationIcon({ destination }: { destination: WorkspaceNav }) {
 
 /**
  * Persistent authenticated workspace frame. The nav wraps onto its own row on
- * narrow screens so the four destinations stay reachable without horizontal
+ * narrow screens so every destination stays reachable without horizontal
  * overflow, and the active destination carries `aria-current="page"`.
  */
 export default function AppShell({
@@ -59,6 +64,7 @@ export default function AppShell({
   activeNav,
   title,
   description,
+  overviewHref = "/home",
   children,
 }: AppShellProps) {
   return (
@@ -83,7 +89,7 @@ export default function AppShell({
                 <Link
                   aria-current={isActive ? "page" : undefined}
                   className="finance-nav-link"
-                  href={item.href}
+                  href={item.key === "overview" ? overviewHref : item.href}
                   key={item.key}
                 >
                   <NavigationIcon destination={item.key} />

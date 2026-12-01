@@ -22,6 +22,7 @@ import type {
 
 import AccountsSection from "./accounts-section";
 import AliasesSection from "./aliases-section";
+import CategoryMutationNotice from "./category-mutation-notice";
 import CategoriesSection from "./categories-section";
 import MerchantTagsSection from "./merchant-tags-section";
 import SectionTabs from "@/components/section-tabs";
@@ -178,6 +179,8 @@ function SettingsWorkspace({
         </p>
       ) : null}
 
+      <CategoryMutationNotice customerId={account.id} />
+
       <SectionTabs
         defaultKey="accounts"
         initialTab={initialTab}
@@ -197,7 +200,7 @@ function SettingsWorkspace({
             key: "categories",
             label: "Categories",
             panel: data.categories ? (
-              <CategoriesSection categories={data.categories} />
+              <CategoriesSection categories={data.categories} customerId={account.id} />
             ) : (
               <SectionUnavailable />
             ),

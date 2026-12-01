@@ -61,6 +61,16 @@ public sealed class CustomerDbScope : IAsyncDisposable
                                                            CancellationToken cancellationToken = default) =>
         OpenAsync(contextFactory, authority, IsolationLevel.ReadCommitted, exclusiveCustomerLock: true, workspaceTimeouts: false, cancellationToken);
 
+    public static Task<CustomerDbScope> OpenSnapshotAsync(IDbContextFactory<ArgusDbContext> contextFactory,
+                                                          FinanceAuthority authority,
+                                                          CancellationToken cancellationToken = default) =>
+        OpenAsync(contextFactory, authority, IsolationLevel.RepeatableRead, exclusiveCustomerLock: false, workspaceTimeouts: true, cancellationToken);
+
+    public static Task<CustomerDbScope> OpenExclusiveBoundedAsync(IDbContextFactory<ArgusDbContext> contextFactory,
+                                                                  FinanceAuthority authority,
+                                                                  CancellationToken cancellationToken = default) =>
+        OpenAsync(contextFactory, authority, IsolationLevel.ReadCommitted, exclusiveCustomerLock: true, workspaceTimeouts: true, cancellationToken);
+
     public static async Task<CustomerDbScope> OpenAsync(IDbContextFactory<ArgusDbContext> contextFactory,
                                                         FinanceAuthority authority,
                                                         IsolationLevel isolationLevel,

@@ -230,6 +230,25 @@ public static class CustomerIsolationSql
         return builder.ToString();
     }
 
+    /// <summary>
+    /// Adds isolation for the standing category plan tables introduced by
+    /// migration 0015. The runtime may read and insert both relations, update
+    /// only the revision or amount columns, and delete only a plan row.
+    /// </summary>
+    public static string BuildCategoryBudgetPlanIsolationSql()
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("-- Anchor every unqualified reference on the controlled application schema.");
+        builder.AppendLine("SELECT set_config('search_path', format('%I, pg_catalog, pg_temp', current_schema()), true);");
+        builder.AppendLine();
+        AppendPolicies(builder, DatabaseIsolationContract.BudgetPlanTables);
+        builder.AppendLine($"GRANT SELECT, INSERT ON TABLE budget_plan_state TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine($"GRANT UPDATE (revision) ON TABLE budget_plan_state TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine($"GRANT SELECT, INSERT, DELETE ON TABLE category_budget_plans TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine($"GRANT UPDATE (planned_amount, changed_revision) ON TABLE category_budget_plans TO {DatabaseIsolationContract.RuntimeRole};");
+        return builder.ToString();
+    }
+
     private static void AppendAliasPreflight(StringBuilder builder)
     {
         builder.AppendLine("""

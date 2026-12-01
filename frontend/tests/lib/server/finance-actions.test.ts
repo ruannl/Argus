@@ -17,6 +17,7 @@ vi.mock("@/lib/server/backend-client", () => ({
   createMerchantTag: vi.fn(),
   deleteCategory: vi.fn(),
   deleteMerchantTag: vi.fn(),
+  getCategoryBudgetImpact: vi.fn(),
   restoreCategory: vi.fn(),
   restoreFinancialAccount: vi.fn(),
   restoreMerchantTag: vi.fn(),
@@ -34,6 +35,7 @@ import {
   createCategoryAction,
   deleteCategoryAction,
   deleteMerchantTagAction,
+  getCategoryBudgetImpactAction,
   renameAccountAction,
   restoreAccountAction,
   updateAccountInstitutionAction,
@@ -45,6 +47,7 @@ import {
   createFinancialAccount,
   deleteCategory,
   deleteMerchantTag,
+  getCategoryBudgetImpact,
   restoreFinancialAccount,
   updateCategory,
   updateFinancialAccount,
@@ -68,6 +71,7 @@ const category = {
   is_system: false,
   is_default: true,
   is_archived: false,
+  removed_planned_amount: null,
   transaction_count: 0,
   created_at: "2026-01-01T00:00:00.0000000Z",
   updated_at: "2026-01-01T00:00:00.0000000Z",
@@ -98,6 +102,7 @@ describe("finance server actions", () => {
     vi.mocked(createFinancialAccount).mockReset();
     vi.mocked(deleteCategory).mockReset();
     vi.mocked(deleteMerchantTag).mockReset();
+    vi.mocked(getCategoryBudgetImpact).mockReset();
     vi.mocked(restoreFinancialAccount).mockReset();
     vi.mocked(updateCategory).mockReset();
     vi.mocked(updateFinancialAccount).mockReset();
@@ -118,6 +123,50 @@ describe("finance server actions", () => {
     expect(revalidatePath).toHaveBeenCalledWith("/home");
     expect(revalidatePath).toHaveBeenCalledWith("/transactions");
     expect(revalidatePath).toHaveBeenCalledWith("/imports");
+  });
+
+  it("keeps a known category success when cache revalidation fails", async () => {
+    signedIn();
+    vi.mocked(updateCategory).mockResolvedValue({
+      ok: true,
+      value: { ...category, removed_planned_amount: null },
+    });
+    vi.mocked(revalidatePath).mockImplementation(() => {
+      throw new Error("cache unavailable");
+    });
+
+    const result = await updateCategoryAction(
+      form({
+        id: category.id,
+        display_name: "Groceries",
+        kind: "Expense",
+        budget_impact: "",
+      }),
+    );
+
+    expect(result).toEqual({ ok: true, message: "Category updated." });
+  });
+
+  it("reports a thrown category write as an unknown outcome", async () => {
+    signedIn();
+    vi.mocked(updateCategory).mockRejectedValue(new Error("connection lost"));
+
+    const result = await updateCategoryAction(
+      form({
+        id: category.id,
+        display_name: "Groceries",
+        kind: "Expense",
+        budget_impact: "",
+      }),
+    );
+
+    expect(result).toEqual({
+      ok: false,
+      message:
+        "We could not confirm whether that change was saved. Reload the current values before trying again.",
+      errorKind: "unknown_outcome",
+    });
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it("omits an empty institution when creating an account", async () => {
@@ -208,7 +257,7 @@ describe("finance server actions", () => {
     expect(result).toEqual({
       ok: false,
       message: "Your session has expired. Please sign in again.",
-      errorKind: "unavailable",
+      errorKind: "unauthorized",
     });
     expect(createFinancialAccount).not.toHaveBeenCalled();
   });
@@ -254,6 +303,102 @@ describe("finance server actions", () => {
     expect(createCategory).not.toHaveBeenCalled();
   });
 
+  it("loads the category plan impact without revalidating", async () => {
+    signedIn();
+    const categoryId = "11111111-1111-4111-8111-111111111111";
+    vi.mocked(getCategoryBudgetImpact).mockResolvedValue({
+      ok: true,
+      value: { category, planned_amount: "5000.00", confirmation: `${categoryId}:1` },
+    });
+
+    const result = await getCategoryBudgetImpactAction(categoryId);
+
+    expect(getCategoryBudgetImpact).toHaveBeenCalledWith("backend-token", categoryId);
+    expect(result).toEqual({
+      ok: true,
+      message: "Plan amount loaded.",
+      value: { category, planned_amount: "5000.00", confirmation: `${categoryId}:1` },
+    });
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("passes the removal confirmation and announces the removed amount", async () => {
+    signedIn();
+    vi.mocked(updateCategory).mockResolvedValue({
+      ok: true,
+      value: { ...category, removed_planned_amount: "5000.00" },
+    });
+
+    const result = await updateCategoryAction(
+      form({
+        id: "category-id",
+        display_name: "Groceries",
+        kind: "Income",
+        confirm_kind_change: "true",
+        budget_impact: "category-id:1",
+      }),
+    );
+
+    expect(updateCategory).toHaveBeenCalledWith(
+      "backend-token",
+      "category-id",
+      {
+        display_name: "Groceries",
+        kind: "Income",
+        confirm_kind_change: true,
+      },
+      "category-id:1",
+    );
+    expect(result).toEqual({
+      ok: true,
+      message: "Category updated. R 5 000.00 planned amount removed.",
+    });
+  });
+
+  it("keeps a changed impact as a failure and does not revalidate", async () => {
+    signedIn();
+    vi.mocked(updateCategory).mockResolvedValue({
+      ok: false,
+      kind: "budget_impact_changed",
+    });
+
+    const result = await updateCategoryAction(
+      form({
+        id: "category-id",
+        display_name: "Groceries",
+        kind: "Income",
+        confirm_kind_change: "true",
+        budget_impact: "category-id:1",
+      }),
+    );
+
+    expect(result).toEqual({
+      ok: false,
+      message:
+        "The planned amount changed after you reviewed it. Load the current amount and confirm again.",
+      errorKind: "budget_impact_changed",
+    });
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("reports an unavailable plan preview without revalidating", async () => {
+    signedIn();
+    const categoryId = "11111111-1111-4111-8111-111111111111";
+    vi.mocked(getCategoryBudgetImpact).mockResolvedValue({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    const result = await getCategoryBudgetImpactAction(categoryId);
+
+    expect(result).toEqual({
+      ok: false,
+      message: "Something went wrong. Please try again later.",
+      errorKind: "unavailable",
+    });
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
   it("reports how many transactions a category delete reassigns", async () => {
     signedIn();
     vi.mocked(deleteCategory).mockResolvedValue({
@@ -262,6 +407,7 @@ describe("finance server actions", () => {
         deleted: true,
         reassigned_transaction_count: 2,
         uncategorised_category_id: "uncategorised-id",
+        removed_planned_amount: null,
       },
     });
 

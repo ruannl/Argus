@@ -4,13 +4,15 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import AppShell from "@/components/app-shell";
 import WorkspaceExpired from "@/components/workspace-expired";
-import { getCurrentAccount, listSalaryCycles } from "@/lib/server/backend-client";
-import type { SalaryCycleBoundary } from "@/lib/server/backend-client";
+import { getCurrentAccount } from "@/lib/server/backend-client";
+import type { BudgetRequestErrorKind } from "@/lib/server/backend-client";
 import { parseReportingState, reportingHref } from "@/lib/reporting-state";
-import { loadReportPage } from "@/lib/server/reporting";
+import { loadBudgetForState, loadReportPage, loadSalaryStarts } from "@/lib/server/reporting";
 import AccountReadUnavailable from "@/app/transactions/account-read-unavailable";
 
+import BudgetSummaryCard from "./budget-summary-card";
 import OverviewWorkspace from "./overview-workspace";
+import PeriodControls from "./period-controls";
 
 export const dynamic = "force-dynamic";
 
@@ -92,82 +94,103 @@ export default async function HomePage({
     );
   }
 
-  const data = await loadReportPage(backendToken, account, parsed.state);
-  if (!data.ok) {
-    if (data.kind === "unauthorized") {
-      return <WorkspaceExpired />;
-    }
+  const startsPromise = loadSalaryStarts(backendToken);
+  const reportResult = await loadReportPage(backendToken, account, parsed.state);
+  if (!reportResult.ok && reportResult.kind === "unauthorized") {
+    return <WorkspaceExpired />;
+  }
+
+  // Inventory initialization runs before the budget read so a first visit
+  // sees the seeded Expense categories as the plan inventory.
+  const budgetResult = await loadBudgetForState(backendToken, parsed.state);
+  if (!budgetResult.ok && budgetResult.kind === "unauthorized") {
+    return <WorkspaceExpired />;
+  }
+
+  const startsResult = await startsPromise;
+  if (!startsResult.ok && startsResult.kind === "unauthorized") {
+    return <WorkspaceExpired />;
+  }
+
+  const starts = startsResult.ok ? startsResult.starts : [];
+  const startsError = startsResult.ok
+    ? null
+    : startsResult.kind === "rate_limited"
+      ? "Salary-cycle choices could not be refreshed because of rate limiting. The report below is still the selected snapshot."
+      : "Confirmed salary-cycle choices could not be loaded. This is not an empty sequence; retry the cycle page.";
+
+  const budget = budgetResult.ok ? budgetResult.value : null;
+  const budgetErrorKind: BudgetRequestErrorKind | null = budgetResult.ok ? null : budgetResult.kind;
+
+  if (reportResult.ok) {
     return (
       <AppShell
-        account={account}
+        account={reportResult.account}
         activeNav="overview"
-        description="Summary and charts built from your imported statements."
+        description="Summary and charts built from your imported statements, with a path to every matching transaction."
         title="Overview"
       >
-        <section className="mt-8 rounded-[2rem] border border-warning-line bg-warning-soft p-6">
-          <h2 className="text-xl font-semibold text-warning-ink">Overview unavailable</h2>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-warning-ink" role="alert">
-            {REPORT_ERROR_MESSAGES[data.kind]}
-          </p>
-          <p className="mt-1 max-w-2xl text-sm leading-6 text-warning-ink">
-            The selected period and filters are retained. Missing report or inventory data is never
-            shown as zero.
-          </p>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Link
-              className="rounded-full border border-warning-line bg-surface px-4 py-2 text-sm font-bold text-warning-ink"
-              href={reportingHref(parsed.state)}
-            >
-              Retry the same view
-            </Link>
-            <Link
-              className="rounded-full border border-line bg-surface px-4 py-2 text-sm font-bold text-ink"
-              href="/imports"
-            >
-              Open Imports
-            </Link>
-          </div>
-        </section>
+        <OverviewWorkspace
+          accounts={reportResult.inventory.accounts}
+          budget={budget}
+          budgetErrorKind={budgetErrorKind}
+          categories={reportResult.inventory.categories}
+          error={null}
+          report={reportResult.report}
+          starts={starts}
+          startsError={startsError}
+          state={parsed.state}
+          tags={reportResult.inventory.tags}
+        />
       </AppShell>
     );
   }
 
-  let starts: SalaryCycleBoundary[] = [];
-  let startsError: string | null = null;
-  let beforeDate: string | null = null;
-  for (let page = 0; page < 20; page++) {
-    const salaryList = await listSalaryCycles(backendToken, beforeDate);
-    if (!salaryList.ok) {
-      startsError =
-        salaryList.kind === "rate_limited"
-          ? "Salary-cycle choices could not be refreshed because of rate limiting. The report below is still the selected snapshot."
-          : "Confirmed salary-cycle choices could not be loaded. This is not an empty sequence; retry the cycle page.";
-      break;
-    }
-    starts = [...starts, ...salaryList.value.starts];
-    beforeDate = salaryList.value.next_before_date;
-    if (!beforeDate) {
-      break;
-    }
-  }
-
   return (
     <AppShell
-      account={data.account}
+      account={account}
       activeNav="overview"
-      description="Summary and charts built from your imported statements, with a path to every matching transaction."
+      description="Summary and charts built from your imported statements."
       title="Overview"
     >
-      <OverviewWorkspace
-        accounts={data.inventory.accounts}
-        categories={data.inventory.categories}
-        error={null}
-        report={data.report}
-        starts={starts}
-        startsError={startsError}
-        state={parsed.state}
-        tags={data.inventory.tags}
-      />
+      <section className="mt-8 rounded-[2rem] border border-warning-line bg-warning-soft p-6">
+        <h2 className="text-xl font-semibold text-warning-ink">Overview unavailable</h2>
+        <p className="mt-2 max-w-2xl text-sm leading-6 text-warning-ink" role="alert">
+          {REPORT_ERROR_MESSAGES[reportResult.kind]}
+        </p>
+        <p className="mt-1 max-w-2xl text-sm leading-6 text-warning-ink">
+          The selected period and filters are retained. Missing report or inventory data is never
+          shown as zero.
+        </p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Link
+            className="rounded-full border border-warning-line bg-surface px-4 py-2 text-sm font-bold text-warning-ink"
+            href={reportingHref(parsed.state)}
+          >
+            Retry the same view
+          </Link>
+          <Link
+            className="rounded-full border border-line bg-surface px-4 py-2 text-sm font-bold text-ink"
+            href="/imports"
+          >
+            Open Imports
+          </Link>
+        </div>
+      </section>
+
+      {budget ? (
+        <PeriodControls
+          accounts={[]}
+          categories={[]}
+          report={null}
+          starts={starts}
+          state={parsed.state}
+          tags={[]}
+          today={budget.today}
+        />
+      ) : null}
+
+      <BudgetSummaryCard budget={budget} errorKind={budgetErrorKind} state={parsed.state} />
     </AppShell>
   );
 }

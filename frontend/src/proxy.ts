@@ -23,6 +23,8 @@ export const config = {
     "/imports/:path*",
     "/goals",
     "/goals/:path*",
+    "/budgets",
+    "/budgets/:path*",
     "/settings",
     "/settings/:path*",
     "/admin",

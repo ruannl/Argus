@@ -163,6 +163,7 @@ public sealed class CategoryConfiguration : IEntityTypeConfiguration<Category>
         builder.Property(category => category.CreatedAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.Property(category => category.UpdatedAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.HasAlternateKey(category => new { category.CustomerId, category.Id }).HasName("categories_customer_id_id_key");
+        builder.HasAlternateKey(category => new { category.CustomerId, category.Id, category.Kind }).HasName("categories_customer_id_id_kind_key");
         builder.HasAlternateKey(category => new { category.CustomerId, category.NormalizedName }).HasName("categories_customer_id_normalized_name_key");
         builder.HasIndex(category => category.CustomerId, "categories_customer_id_idx")
             .HasDatabaseName("categories_customer_id_idx");
@@ -777,6 +778,55 @@ public sealed class SavingsGoalEntryConfiguration : IEntityTypeConfiguration<Sav
             .HasPrincipalKey(goal => new { goal.CustomerId, goal.Id })
             .HasConstraintName("savings_goal_entries_customer_goal_fkey")
             .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public sealed class BudgetPlanStateConfiguration : IEntityTypeConfiguration<BudgetPlanState>
+{
+    public void Configure(EntityTypeBuilder<BudgetPlanState> builder)
+    {
+        builder.ToTable("budget_plan_state", table =>
+            table.HasCheckConstraint("budget_plan_state_revision_check", "revision > 0"));
+        builder.HasKey(state => state.CustomerId).HasName("budget_plan_state_pkey");
+        builder.Property(state => state.CustomerId).HasColumnType("uuid").ValueGeneratedNever();
+        builder.Property(state => state.Revision).HasColumnType("bigint").IsRequired();
+        builder.HasOne<Customer>()
+            .WithMany()
+            .HasForeignKey(state => state.CustomerId)
+            .HasConstraintName("budget_plan_state_customer_id_fkey")
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public sealed class CategoryBudgetPlanConfiguration : IEntityTypeConfiguration<CategoryBudgetPlan>
+{
+    public void Configure(EntityTypeBuilder<CategoryBudgetPlan> builder)
+    {
+        builder.ToTable("category_budget_plans", table =>
+        {
+            table.HasCheckConstraint("category_budget_plans_category_kind_check", "category_kind = 'Expense'");
+            table.HasCheckConstraint(
+                "category_budget_plans_planned_amount_check",
+                "planned_amount > 0 AND planned_amount <= 9999999999999999.99");
+            table.HasCheckConstraint("category_budget_plans_changed_revision_check", "changed_revision > 0");
+        });
+        builder.HasKey(plan => new { plan.CustomerId, plan.CategoryId }).HasName("category_budget_plans_pkey");
+        builder.Property(plan => plan.CustomerId).HasColumnType("uuid").ValueGeneratedNever();
+        builder.Property(plan => plan.CategoryId).HasColumnType("uuid").ValueGeneratedNever();
+        builder.Property(plan => plan.CategoryKind).HasColumnType("text").IsRequired();
+        builder.Property(plan => plan.PlannedAmount).HasColumnType("numeric(18,2)").IsRequired();
+        builder.Property(plan => plan.ChangedRevision).HasColumnType("bigint").IsRequired();
+        builder.HasOne<BudgetPlanState>()
+            .WithMany()
+            .HasForeignKey(plan => plan.CustomerId)
+            .HasConstraintName("category_budget_plans_customer_state_fkey")
+            .OnDelete(DeleteBehavior.Cascade);
+        builder.HasOne<Category>()
+            .WithMany()
+            .HasForeignKey(plan => new { plan.CustomerId, plan.CategoryId, plan.CategoryKind })
+            .HasPrincipalKey(category => new { category.CustomerId, category.Id, category.Kind })
+            .HasConstraintName("category_budget_plans_category_fkey")
+            .OnDelete(DeleteBehavior.NoAction);
     }
 }
 

@@ -323,18 +323,31 @@ export function reportingFilters(state: ReportingState): Record<string, string> 
 
 const OVERVIEW_CONTEXT_MAX_BYTES = 2048;
 
+/** The allowlisted planning/reporting surface a transaction link returns to. */
+export type ReportingSurface = "home" | "budgets";
+
 type OverviewContext = {
   v: 1;
+  surface?: ReportingSurface;
   state: ReportingState;
+};
+
+export type DecodedOverviewContext = {
+  state: ReportingState;
+  surface: ReportingSurface;
 };
 
 /**
  * Encodes only allowlisted Overview navigation state for a transaction return
  * link. It is not a filter authority, an operation identity or a URL.
  */
-export function encodeOverviewContext(state: ReportingState): string {
+export function encodeOverviewContext(
+  state: ReportingState,
+  surface: ReportingSurface = "home",
+): string {
   const payload: OverviewContext = {
     v: 1,
+    ...(surface === "budgets" ? { surface } : {}),
     state: {
       view: state.view,
       mode: state.mode,
@@ -361,7 +374,9 @@ export function encodeOverviewContext(state: ReportingState): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-export function decodeOverviewContext(value: string | undefined | null): ReportingState | null {
+export function decodeOverviewContext(
+  value: string | undefined | null,
+): DecodedOverviewContext | null {
   if (!value || value.length > OVERVIEW_CONTEXT_MAX_BYTES) {
     return null;
   }
@@ -375,10 +390,18 @@ export function decodeOverviewContext(value: string | undefined | null): Reporti
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       return null;
     }
-    const context = parsed as { v?: unknown; state?: unknown };
+    const context = parsed as { v?: unknown; surface?: unknown; state?: unknown };
     if (context.v !== 1 || typeof context.state !== "object" || context.state === null) {
       return null;
     }
+    if (
+      context.surface !== undefined &&
+      context.surface !== "home" &&
+      context.surface !== "budgets"
+    ) {
+      return null;
+    }
+    const surface: ReportingSurface = context.surface === "budgets" ? "budgets" : "home";
     const raw = context.state as Record<string, unknown>;
     const params: Record<string, string> = {};
     const mapping: Record<string, string> = {
@@ -401,7 +424,7 @@ export function decodeOverviewContext(value: string | undefined | null): Reporti
       }
     }
     const decoded = parseReportingState(params);
-    return decoded.error === null ? decoded.state : null;
+    return decoded.error === null ? { state: decoded.state, surface } : null;
   } catch {
     return null;
   }
