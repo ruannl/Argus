@@ -13,11 +13,16 @@ import type { ReportingState } from "@/lib/reporting-state";
 
 type PeriodControlsProps = {
   state: ReportingState;
-  report: ReportResponse;
+  report: ReportResponse | null;
+  today: string;
   accounts: FinancialAccount[];
   categories: Category[];
   tags: MerchantTag[];
   starts: SalaryCycleBoundary[];
+  basePath?: string;
+  showFilters?: boolean;
+  /** Extra validated navigation-only address parameters to carry on choices. */
+  preserve?: Record<string, string>;
 };
 
 function HiddenPeriod({
@@ -62,6 +67,31 @@ function HiddenPeriod({
   );
 }
 
+function withPreserve(href: string, preserve?: Record<string, string>): string {
+  if (!preserve || Object.keys(preserve).length === 0) {
+    return href;
+  }
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(preserve)) {
+    params.set(key, value);
+  }
+  const separator = href.includes("?") ? "&" : "?";
+  return `${href}${separator}${params.toString()}`;
+}
+
+function PreservedInputs({ preserve }: { preserve?: Record<string, string> }) {
+  if (!preserve) {
+    return null;
+  }
+  return (
+    <>
+      {Object.entries(preserve).map(([name, value]) => (
+        <input key={name} name={name} type="hidden" value={value} />
+      ))}
+    </>
+  );
+}
+
 const PRESETS = [
   ["month_to_date", "Month to date"],
   ["previous_month", "Previous month"],
@@ -72,10 +102,14 @@ const PRESETS = [
 export default function PeriodControls({
   state,
   report,
+  today,
   accounts,
   categories,
   tags,
   starts,
+  basePath = "/home",
+  showFilters = true,
+  preserve,
 }: PeriodControlsProps) {
   const activeAccount = accounts.find((account) => account.id === state.account);
   const activeCategory = categories.find((category) => category.id === state.category);
@@ -97,14 +131,21 @@ export default function PeriodControls({
                 ? "rounded-full bg-ink px-4 py-2 text-sm font-semibold text-page"
                 : "rounded-full border border-line px-4 py-2 text-sm font-semibold text-ink transition hover:bg-elevated"
             }
-            href={reportingHref({
-              ...state,
-              mode: "salary_cycle",
-              preset: undefined,
-              month: undefined,
-              start: undefined,
-              end: undefined,
-            })}
+            href={withPreserve(
+              reportingHref(
+                {
+                  ...state,
+                  mode: "salary_cycle",
+                  preset: undefined,
+                  month: undefined,
+                  start: undefined,
+                  end: undefined,
+                },
+                {},
+                basePath,
+              ),
+              preserve,
+            )}
           >
             Salary cycle
           </Link>
@@ -118,23 +159,31 @@ export default function PeriodControls({
                   ? "rounded-full bg-ink px-4 py-2 text-sm font-semibold text-page"
                   : "rounded-full border border-line px-4 py-2 text-sm font-semibold text-ink transition hover:bg-elevated"
               }
-              href={reportingHref({
-                ...state,
-                mode: "calendar",
-                preset,
-                month: undefined,
-                start: undefined,
-                end: undefined,
-                cycleStartId: undefined,
-              })}
+              href={withPreserve(
+                reportingHref(
+                  {
+                    ...state,
+                    mode: "calendar",
+                    preset,
+                    month: undefined,
+                    start: undefined,
+                    end: undefined,
+                    cycleStartId: undefined,
+                  },
+                  {},
+                  basePath,
+                ),
+                preserve,
+              )}
               key={preset}
             >
               {label}
             </Link>
           ))}
         </div>
-        <form action="/home" className="mt-3 flex flex-wrap items-end gap-2" method="get">
+        <form action={basePath} className="mt-3 flex flex-wrap items-end gap-2" method="get">
           <HiddenPeriod includePeriod={false} state={state} />
+          <PreservedInputs preserve={preserve} />
           <input name="mode" type="hidden" value="calendar" />
           <input name="preset" type="hidden" value="month" />
           <label className="text-sm font-semibold text-ink" htmlFor="calendar-month-select">
@@ -145,7 +194,7 @@ export default function PeriodControls({
             defaultValue={
               state.mode === "calendar" && state.preset === "month"
                 ? state.month
-                : report.today.slice(0, 7)
+                : today.slice(0, 7)
             }
             id="calendar-month-select"
             name="month"
@@ -160,8 +209,9 @@ export default function PeriodControls({
         </form>
 
         {state.mode === "salary_cycle" && starts.length > 0 ? (
-          <form action="/home" className="mt-3 flex flex-wrap items-end gap-2" method="get">
+          <form action={basePath} className="mt-3 flex flex-wrap items-end gap-2" method="get">
             <HiddenPeriod includeCycleStart={false} state={state} />
+            <PreservedInputs preserve={preserve} />
             <label className="text-sm font-semibold text-ink" htmlFor="cycle-start-select">
               Confirmed start
             </label>
@@ -188,15 +238,16 @@ export default function PeriodControls({
         ) : null}
 
         {state.mode === "custom" || state.mode === "calendar" ? (
-          <form action="/home" className="mt-3 flex flex-wrap items-end gap-2" method="get">
+          <form action={basePath} className="mt-3 flex flex-wrap items-end gap-2" method="get">
             <HiddenPeriod includePeriod={false} state={state} />
+            <PreservedInputs preserve={preserve} />
             <input name="mode" type="hidden" value="custom" />
             <label className="text-sm font-semibold text-ink" htmlFor="custom-start">
               Start
             </label>
             <input
               className="min-h-10 rounded-xl border border-line bg-page px-3 text-sm text-ink"
-              defaultValue={state.start ?? report.period?.start_date ?? report.today}
+              defaultValue={state.start ?? report?.period?.start_date ?? today}
               id="custom-start"
               name="start_date"
               type="date"
@@ -206,7 +257,7 @@ export default function PeriodControls({
             </label>
             <input
               className="min-h-10 rounded-xl border border-line bg-page px-3 text-sm text-ink"
-              defaultValue={state.end ?? report.period?.end_date ?? report.today}
+              defaultValue={state.end ?? report?.period?.end_date ?? today}
               id="custom-end"
               name="end_date"
               type="date"
@@ -221,13 +272,18 @@ export default function PeriodControls({
         ) : null}
       </div>
 
-      <FilterForm accounts={accounts} categories={categories} state={state} tags={tags} />
+      {showFilters && report ? (
+        <FilterForm accounts={accounts} categories={categories} state={state} tags={tags} />
+      ) : null}
 
       <div className="flex flex-wrap gap-2" aria-label="Active filters">
         {activeAccount ? (
           <Link
             className="rounded-full border border-accent-soft-line bg-accent-soft px-3 py-1 text-xs font-semibold text-accent-soft-ink"
-            href={reportingHref({ ...state, account: undefined })}
+            href={withPreserve(
+              reportingHref({ ...state, account: undefined }, {}, basePath),
+              preserve,
+            )}
           >
             Account: {activeAccount.display_name} ×
           </Link>
@@ -235,7 +291,10 @@ export default function PeriodControls({
         {activeCategory ? (
           <Link
             className="rounded-full border border-accent-soft-line bg-accent-soft px-3 py-1 text-xs font-semibold text-accent-soft-ink"
-            href={reportingHref({ ...state, category: undefined })}
+            href={withPreserve(
+              reportingHref({ ...state, category: undefined }, {}, basePath),
+              preserve,
+            )}
           >
             Category: {activeCategory.display_name} ×
           </Link>
@@ -243,7 +302,10 @@ export default function PeriodControls({
         {state.merchantTag ? (
           <Link
             className="rounded-full border border-accent-soft-line bg-accent-soft px-3 py-1 text-xs font-semibold text-accent-soft-ink"
-            href={reportingHref({ ...state, merchantTag: undefined })}
+            href={withPreserve(
+              reportingHref({ ...state, merchantTag: undefined }, {}, basePath),
+              preserve,
+            )}
           >
             Tag: {activeTag?.display_name ?? "Untagged"} ×
           </Link>
@@ -251,7 +313,10 @@ export default function PeriodControls({
         {state.direction ? (
           <Link
             className="rounded-full border border-accent-soft-line bg-accent-soft px-3 py-1 text-xs font-semibold text-accent-soft-ink"
-            href={reportingHref({ ...state, direction: undefined })}
+            href={withPreserve(
+              reportingHref({ ...state, direction: undefined }, {}, basePath),
+              preserve,
+            )}
           >
             Direction: {state.direction} ×
           </Link>

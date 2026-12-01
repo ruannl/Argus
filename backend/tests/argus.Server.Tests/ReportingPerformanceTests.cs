@@ -204,6 +204,81 @@ public sealed class ReportingPerformanceTests(KitFactory factory, ITestOutputHel
         Assert.True(
             overallP95 < 2000,
             $"Overview p95 {overallP95:F1} ms missed the 2000 ms target; record the measurement and correct the query plan.");
+
+        // Give Budgets a supported open cycle spanning the full 20,000-row
+        // fixture and a representative five-category standing plan.
+        Guid planned1 = await CreateCategoryAsync(session, "Performance planned 1", "Expense");
+        Guid planned2 = await CreateCategoryAsync(session, "Performance planned 2", "Expense");
+        Guid planned3 = await CreateCategoryAsync(session, "Performance planned 3", "Expense");
+        Guid planned4 = await CreateCategoryAsync(session, "Performance planned 4", "Expense");
+        Guid[] plannedCategories = [expenseId, planned1, planned2, planned3, planned4];
+        await ExecuteSqlAsync($"""
+            DELETE FROM salary_cycle_starts WHERE customer_id = '{customerId}';
+            INSERT INTO salary_cycle_starts (id, customer_id, start_date, created_at)
+            VALUES (gen_random_uuid(), '{customerId}', DATE '2022-01-01', NOW());
+            UPDATE salary_cycle_state SET revision = 3, updated_at = NOW() WHERE customer_id = '{customerId}';
+            """);
+        HttpResponseMessage planResponse = await SendAsync(Patch(
+            "/v1/finance/budgets",
+            Json(new
+            {
+                expected_revision = "0",
+                changes = plannedCategories.Select(categoryId => new
+                {
+                    category_id = categoryId,
+                    planned_amount = "5000.00",
+                }),
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, planResponse.StatusCode);
+
+        var budgetBody = new { period = new { mode = "salary_cycle" } };
+        for (int warmup = 0; warmup < 2; warmup++)
+        {
+            HttpResponseMessage response = await SendAsync(Post(
+                "/v1/finance/budgets/query",
+                Json(budgetBody),
+                session: session));
+            Assert.True(
+                response.StatusCode == HttpStatusCode.OK,
+                $"budget warmup returned {(int)response.StatusCode}: {await response.Content.ReadAsStringAsync()}");
+        }
+
+        var budgetMeasurements = new List<(double Milliseconds, long Bytes)>();
+        for (int sample = 0; sample < 5; sample++)
+        {
+            var watch = Stopwatch.StartNew();
+            HttpResponseMessage response = await SendAsync(Post(
+                "/v1/finance/budgets/query",
+                Json(budgetBody),
+                session: session));
+            string payload = await response.Content.ReadAsStringAsync();
+            watch.Stop();
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using JsonDocument document = JsonDocument.Parse(payload);
+            JsonElement root = document.RootElement;
+            Assert.Equal("ready", root.GetProperty("status").GetString());
+            JsonElement comparison = root.GetProperty("comparison");
+            Assert.Equal("all_accounts", comparison.GetProperty("scope").GetString());
+            Assert.Equal($"{Rows}", comparison.GetProperty("imported_row_count").GetString());
+            Assert.Equal(plannedCategories.Length, comparison.GetProperty("planned_rows").GetArrayLength());
+            Assert.False(root.TryGetProperty("transactions", out _));
+            budgetMeasurements.Add((watch.Elapsed.TotalMilliseconds, payload.Length));
+        }
+
+        double[] budgetSorted = budgetMeasurements
+            .Select(item => item.Milliseconds)
+            .Order()
+            .ToArray();
+        double budgetP50 = Percentile(budgetSorted, 0.50);
+        double budgetP95 = Percentile(budgetSorted, 0.95);
+        _output.WriteLine(
+            $"BUDGET_PERF fixture_rows={Rows} planned_categories={plannedCategories.Length} " +
+            $"samples={budgetSorted.Length} p50_ms={budgetP50:F1} p95_ms={budgetP95:F1} " +
+            $"max_ms={budgetSorted[^1]:F1} avg_bytes={budgetMeasurements.Average(item => item.Bytes):F0}");
+        Assert.True(
+            budgetP95 < 2000,
+            $"Budget comparison p95 {budgetP95:F1} ms missed the 2000 ms target; record the measurement and correct the query plan.");
     }
 
     private async Task<Guid> CreateCategoryAsync(string session, string name, string kind)

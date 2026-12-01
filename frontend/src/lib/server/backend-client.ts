@@ -1,6 +1,6 @@
 import "server-only";
 
-import { PRODUCT_TOKEN } from "@/lib/brand";
+import { BUDGET_IMPACT_HEADER, PRODUCT_TOKEN } from "@/lib/brand";
 import {
   isGoalEntryPage,
   isGoalEntryRow,
@@ -153,10 +153,133 @@ export type MerchantAliasInput = {
   category_id: string | null;
 };
 
+export type CategoryBudgetImpact = {
+  category: Category;
+  planned_amount: string | null;
+  confirmation: string;
+};
+
+export type BudgetCategoryPlan = {
+  category_id: string;
+  display_name: string;
+  is_archived: boolean;
+  planned_amount: string | null;
+  suggested_amount: string | null;
+};
+
+export type BudgetSnapshot = {
+  currency: "ZAR";
+  revision: string;
+  categories: BudgetCategoryPlan[];
+};
+
+export type BudgetFlow = {
+  count: string;
+  money_out: string;
+  money_in: string;
+  net_spending: string;
+};
+
+export type BudgetPeriod = {
+  mode: "salary_cycle" | "calendar" | "custom";
+  preset: string | null;
+  matched_period_label: string;
+  start_date: string;
+  end_date: string;
+  is_partial: boolean;
+  is_open_salary_cycle: boolean;
+  is_future: boolean;
+  extends_beyond_today: boolean;
+  cycle_start_id: string | null;
+};
+
+export type BudgetPlannedRow = {
+  category_id: string;
+  planned_amount: string;
+  actual: BudgetFlow;
+  suggestions: BudgetFlow;
+  difference: string;
+  actual_filter: ReportFilterDescriptor;
+  suggestion_filter: ReportFilterDescriptor;
+};
+
+export type BudgetPlannedTotal = {
+  planned_amount: string;
+  actual: BudgetFlow;
+  difference: string;
+};
+
+export type BudgetUnplannedRow = {
+  category_id: string;
+  actual: BudgetFlow;
+  suggestions: BudgetFlow;
+  actual_filter: ReportFilterDescriptor;
+  suggestion_filter: ReportFilterDescriptor;
+};
+
+export type BudgetUnplannedTotal = {
+  actual: BudgetFlow;
+  suggestions: BudgetFlow;
+};
+
+export type BudgetUncategorised = {
+  recorded: BudgetFlow;
+  filter: ReportFilterDescriptor | null;
+};
+
+export type BudgetComparison = {
+  period: BudgetPeriod;
+  scope: "all_accounts";
+  coverage: ReportCoverage;
+  imported_row_count: string;
+  visible_row_count: string;
+  included_row_count: string;
+  planned_rows: BudgetPlannedRow[];
+  planned_total: BudgetPlannedTotal;
+  unplanned_expense_rows: BudgetUnplannedRow[];
+  unplanned_expense_total: BudgetUnplannedTotal;
+  uncategorised: BudgetUncategorised;
+};
+
+export type BudgetReportResponse = {
+  status: "ready" | "unsupported_period";
+  plan: BudgetSnapshot;
+  as_of: string;
+  today: string;
+  time_zone: string;
+  rejection_reason: "multi_month" | "custom_not_single_period" | null;
+  comparison: BudgetComparison | null;
+};
+
+export type BudgetQuery = {
+  period?: ReportPeriodInput;
+  coverage_page?: number;
+};
+
+export type BudgetRequestErrorKind =
+  | "invalid_request"
+  | "not_found"
+  | "request_too_large"
+  | "unauthorized"
+  | "rate_limited"
+  | "budget_version_conflict"
+  | "budget_category_ineligible"
+  | "budget_busy"
+  | "unavailable"
+  | "unknown_outcome";
+
+export type BudgetRequestResult<T> =
+  { ok: true; value: T } | { ok: false; kind: BudgetRequestErrorKind };
+
+export type CategoryMutationResult = Category & {
+  removed_planned_amount: string | null;
+};
+
 export type DeleteCategoryResult = {
   deleted: boolean;
   reassigned_transaction_count: number;
   uncategorised_category_id: string;
+  removed_planned_amount: string | null;
 };
 
 export type DeleteMerchantTagResult = {
@@ -166,11 +289,19 @@ export type DeleteMerchantTagResult = {
 
 export type FinanceRequestErrorKind =
   | "invalid_request"
+  | "unauthorized"
   | "duplicate_name"
   | "system_category_immutable"
   | "kind_change_confirmation_required"
   | "not_found"
   | "rate_limited"
+  | "request_too_large"
+  | "budget_version_conflict"
+  | "budget_category_ineligible"
+  | "budget_impact_confirmation_required"
+  | "budget_impact_changed"
+  | "budget_busy"
+  | "unknown_outcome"
   | "unavailable";
 
 export type FinanceRequestResult<T> =
@@ -418,8 +549,22 @@ function financeHeaders(sessionToken: string, hasBody: boolean): Record<string, 
 }
 
 async function classifyFinanceFailure(response: Response): Promise<FinanceRequestErrorKind> {
+  if (response.status === 401) {
+    try {
+      const body: unknown = await response.json();
+      if (isRecord(body) && body.error === "unauthorized") {
+        return "unauthorized";
+      }
+    } catch {
+      // An unreadable 401 cannot be proven to be this product's authority denial.
+    }
+    return "unavailable";
+  }
   if (response.status === 429) {
     return "rate_limited";
+  }
+  if (response.status === 413) {
+    return "request_too_large";
   }
   if (response.status === 404) {
     return "not_found";
@@ -433,8 +578,25 @@ async function classifyFinanceFailure(response: Response): Promise<FinanceReques
     const body: unknown = await response.json();
     if (typeof body === "object" && body !== null && "error" in body) {
       const error = (body as { error?: unknown }).error;
-      if (response.status === 409 && error === "duplicate_name") {
-        return "duplicate_name";
+      if (response.status === 409) {
+        if (error === "duplicate_name") {
+          return "duplicate_name";
+        }
+        if (error === "budget_version_conflict") {
+          return "budget_version_conflict";
+        }
+        if (error === "budget_category_ineligible") {
+          return "budget_category_ineligible";
+        }
+        if (error === "budget_impact_confirmation_required") {
+          return "budget_impact_confirmation_required";
+        }
+        if (error === "budget_impact_changed") {
+          return "budget_impact_changed";
+        }
+        if (error === "budget_busy") {
+          return "budget_busy";
+        }
       }
       if (response.status === 400) {
         if (error === "invalid_request") {
@@ -460,15 +622,23 @@ async function financeRequest<T>(
   method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
   body?: Record<string, unknown>,
+  budgetImpact?: string | null,
+  validate?: (value: unknown) => value is T,
 ): Promise<FinanceRequestResult<T>> {
   if (!sessionToken) {
     return { ok: false, kind: "unavailable" };
   }
 
+  const write = method !== "GET";
   try {
+    const headers = financeHeaders(sessionToken, body !== undefined);
+    if (budgetImpact) {
+      headers[BUDGET_IMPACT_HEADER] = budgetImpact;
+    }
+
     const init: RequestInit = {
       method,
-      headers: financeHeaders(sessionToken, body !== undefined),
+      headers,
       cache: "no-store",
     };
     if (body !== undefined) {
@@ -477,12 +647,84 @@ async function financeRequest<T>(
 
     const response = await fetch(`${backendUrl()}${path}`, init);
     if (!response.ok) {
-      return { ok: false, kind: await classifyFinanceFailure(response) };
+      const kind = await classifyFinanceFailure(response);
+      return {
+        ok: false,
+        kind: write && kind === "unavailable" ? "unknown_outcome" : kind,
+      };
     }
-    return { ok: true, value: (await response.json()) as T };
+
+    let value: unknown;
+    try {
+      value = await response.json();
+    } catch {
+      return { ok: false, kind: write ? "unknown_outcome" : "unavailable" };
+    }
+    if (validate && !validate(value)) {
+      return { ok: false, kind: write ? "unknown_outcome" : "unavailable" };
+    }
+    return { ok: true, value: value as T };
   } catch {
-    return { ok: false, kind: "unavailable" };
+    return { ok: false, kind: write ? "unknown_outcome" : "unavailable" };
   }
+}
+
+function isCategory(value: unknown): value is Category {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    typeof value.display_name === "string" &&
+    (value.kind === "Expense" ||
+      value.kind === "Income" ||
+      value.kind === "Transfer" ||
+      value.kind === "Excluded" ||
+      value.kind === "Uncategorised") &&
+    typeof value.is_system === "boolean" &&
+    typeof value.is_default === "boolean" &&
+    typeof value.is_archived === "boolean" &&
+    Number.isInteger(value.transaction_count)
+  );
+}
+
+function isCategoryMutationResult(value: unknown): value is CategoryMutationResult {
+  return (
+    isCategory(value) &&
+    "removed_planned_amount" in value &&
+    (value.removed_planned_amount === null ||
+      (typeof value.removed_planned_amount === "string" &&
+        /^\d+\.\d{2}$/.test(value.removed_planned_amount)))
+  );
+}
+
+function isDeleteCategoryResult(value: unknown): value is DeleteCategoryResult {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.deleted === "boolean" &&
+    Number.isInteger(value.reassigned_transaction_count) &&
+    typeof value.uncategorised_category_id === "string" &&
+    value.uncategorised_category_id.length > 0 &&
+    (value.removed_planned_amount === null ||
+      (typeof value.removed_planned_amount === "string" &&
+        /^\d+\.\d{2}$/.test(value.removed_planned_amount)))
+  );
+}
+
+function isCategoryBudgetImpact(value: unknown): value is CategoryBudgetImpact {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isCategory(value.category) &&
+    (value.planned_amount === null ||
+      (typeof value.planned_amount === "string" && /^\d+\.\d{2}$/.test(value.planned_amount))) &&
+    typeof value.confirmation === "string" &&
+    value.confirmation.length > 0
+  );
 }
 
 export async function listFinancialAccounts(
@@ -548,24 +790,51 @@ export async function restoreFinancialAccount(
 export async function listCategories(
   sessionToken: string,
 ): Promise<FinanceRequestResult<{ categories: Category[] }>> {
-  return financeRequest<{ categories: Category[] }>(sessionToken, "GET", "/v1/finance/categories");
+  return financeRequest<{ categories: Category[] }>(
+    sessionToken,
+    "GET",
+    "/v1/finance/categories",
+    undefined,
+    undefined,
+    (value): value is { categories: Category[] } =>
+      isRecord(value) && Array.isArray(value.categories) && value.categories.every(isCategory),
+  );
 }
 
 export async function createCategory(
   sessionToken: string,
   input: CategoryInput,
 ): Promise<FinanceRequestResult<Category>> {
-  return financeRequest<Category>(sessionToken, "POST", "/v1/finance/categories", {
-    display_name: input.display_name,
-    kind: input.kind,
-  });
+  return financeRequest<Category>(
+    sessionToken,
+    "POST",
+    "/v1/finance/categories",
+    { display_name: input.display_name, kind: input.kind },
+    undefined,
+    isCategory,
+  );
+}
+
+export async function getCategoryBudgetImpact(
+  sessionToken: string,
+  id: string,
+): Promise<FinanceRequestResult<CategoryBudgetImpact>> {
+  return financeRequest<CategoryBudgetImpact>(
+    sessionToken,
+    "GET",
+    `/v1/finance/categories/${encodeURIComponent(id)}/budget-impact`,
+    undefined,
+    undefined,
+    isCategoryBudgetImpact,
+  );
 }
 
 export async function updateCategory(
   sessionToken: string,
   id: string,
   input: CategoryUpdateInput,
-): Promise<FinanceRequestResult<Category>> {
+  budgetImpact?: string | null,
+): Promise<FinanceRequestResult<CategoryMutationResult>> {
   const body: Record<string, unknown> = {
     display_name: input.display_name,
     kind: input.kind,
@@ -573,11 +842,13 @@ export async function updateCategory(
   if (input.confirm_kind_change !== undefined) {
     body.confirm_kind_change = input.confirm_kind_change;
   }
-  return financeRequest<Category>(
+  return financeRequest<CategoryMutationResult>(
     sessionToken,
     "PATCH",
     `/v1/finance/categories/${encodeURIComponent(id)}`,
     body,
+    budgetImpact,
+    isCategoryMutationResult,
   );
 }
 
@@ -589,6 +860,9 @@ export async function archiveCategory(
     sessionToken,
     "POST",
     `/v1/finance/categories/${encodeURIComponent(id)}/archive`,
+    undefined,
+    undefined,
+    isCategory,
   );
 }
 
@@ -600,17 +874,473 @@ export async function restoreCategory(
     sessionToken,
     "POST",
     `/v1/finance/categories/${encodeURIComponent(id)}/restore`,
+    undefined,
+    undefined,
+    isCategory,
   );
 }
 
 export async function deleteCategory(
   sessionToken: string,
   id: string,
+  budgetImpact?: string | null,
 ): Promise<FinanceRequestResult<DeleteCategoryResult>> {
   return financeRequest<DeleteCategoryResult>(
     sessionToken,
     "DELETE",
     `/v1/finance/categories/${encodeURIComponent(id)}`,
+    undefined,
+    budgetImpact,
+    isDeleteCategoryResult,
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const MAX_SIGNED_BIGINT = BigInt("9223372036854775807");
+
+function isBudgetFlow(value: unknown): value is BudgetFlow {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isCountString(value.count) &&
+    isDerivedAmountString(value.money_out) &&
+    !(value.money_out as string).startsWith("-") &&
+    isDerivedAmountString(value.money_in) &&
+    !(value.money_in as string).startsWith("-") &&
+    isDerivedAmountString(value.net_spending)
+  );
+}
+
+function isBudgetCoverage(value: unknown): value is ReportCoverage {
+  if (!isRecord(value) || !isRecord(value.gaps)) {
+    return false;
+  }
+  const gaps = value.gaps;
+  return (
+    Number.isInteger(value.total_days) &&
+    (value.total_days as number) >= 0 &&
+    Number.isInteger(value.covered_days) &&
+    (value.covered_days as number) >= 0 &&
+    (value.covered_percentage === null || typeof value.covered_percentage === "string") &&
+    typeof value.partial === "boolean" &&
+    Array.isArray(gaps.items) &&
+    gaps.items.every(
+      (gap) =>
+        isRecord(gap) &&
+        isCanonicalDate(gap.start_date) &&
+        isCanonicalDate(gap.end_date) &&
+        (gap.start_date as string) <= (gap.end_date as string) &&
+        Number.isInteger(gap.days) &&
+        (gap.days as number) >= 0,
+    ) &&
+    Number.isInteger(gaps.page) &&
+    Number.isInteger(gaps.page_size) &&
+    typeof gaps.has_more === "boolean" &&
+    (gaps.next_page === null || Number.isInteger(gaps.next_page)) &&
+    Number.isInteger(gaps.gap_days)
+  );
+}
+
+type DescriptorExpectation = {
+  categoryId?: string;
+  confirmed?: boolean | null;
+  kind?: "Expense" | "Uncategorised";
+  start?: string;
+  end?: string;
+};
+
+function isBudgetDescriptor(
+  value: unknown,
+  expected: DescriptorExpectation = {},
+): value is ReportFilterDescriptor {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isCanonicalDate(value.start_date) &&
+    isCanonicalDate(value.end_date) &&
+    (value.start_date as string) <= (value.end_date as string) &&
+    (expected.start === undefined || value.start_date === expected.start) &&
+    (expected.end === undefined || value.end_date === expected.end) &&
+    value.financial_account_id === null &&
+    isCanonicalUuid(value.category_id) &&
+    (expected.categoryId === undefined || value.category_id === expected.categoryId) &&
+    value.merchant_tag === null &&
+    (value.category_kind === "Expense" || value.category_kind === "Uncategorised") &&
+    (expected.kind === undefined || value.category_kind === expected.kind) &&
+    value.direction === null &&
+    value.visibility === "visible" &&
+    value.calculation_scope === "included" &&
+    value.excluded_category_ids === null &&
+    (value.category_confirmed === null || typeof value.category_confirmed === "boolean") &&
+    (expected.confirmed === undefined || value.category_confirmed === expected.confirmed)
+  );
+}
+
+/** Stored plan amounts are bounded by the 16-whole-digit input rule. */
+function isInputAmountString(value: unknown): value is string {
+  return (
+    typeof value === "string" && /^-?(?:0|[1-9]\d{0,15})\.\d{2}$/.test(value) && value !== "-0.00"
+  );
+}
+
+/** Derived totals widen beyond the per-input bound but stay exact cents. */
+function isDerivedAmountString(value: unknown): value is string {
+  return (
+    typeof value === "string" && /^-?(?:0|[1-9]\d{0,25})\.\d{2}$/.test(value) && value !== "-0.00"
+  );
+}
+
+function isCanonicalDate(value: unknown): value is string {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) {
+    return false;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+  );
+}
+
+function isCanonicalUuid(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
+  );
+}
+
+function isCountString(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^(0|[1-9]\d{0,18})$/.test(value) &&
+    BigInt(value) <= MAX_SIGNED_BIGINT
+  );
+}
+
+function isRevisionString(value: unknown): value is string {
+  return isCountString(value);
+}
+
+function isBudgetSnapshot(value: unknown): value is BudgetSnapshot {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (value.currency !== "ZAR" || !isRevisionString(value.revision)) {
+    return false;
+  }
+  if (!Array.isArray(value.categories)) {
+    return false;
+  }
+  return value.categories.every(
+    (row) =>
+      isRecord(row) &&
+      isCanonicalUuid(row.category_id) &&
+      typeof row.display_name === "string" &&
+      typeof row.is_archived === "boolean" &&
+      (row.planned_amount === null || isInputAmountString(row.planned_amount)) &&
+      (row.suggested_amount === null || isDerivedAmountString(row.suggested_amount)),
+  );
+}
+
+function isBudgetPeriod(value: unknown): value is BudgetPeriod {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    (value.mode === "salary_cycle" || value.mode === "calendar" || value.mode === "custom") &&
+    (value.preset === null ||
+      value.preset === "month_to_date" ||
+      value.preset === "previous_month" ||
+      value.preset === "last_three_months" ||
+      value.preset === "last_six_months" ||
+      value.preset === "month") &&
+    typeof value.matched_period_label === "string" &&
+    value.matched_period_label.length > 0 &&
+    isCanonicalDate(value.start_date) &&
+    isCanonicalDate(value.end_date) &&
+    (value.start_date as string) <= (value.end_date as string) &&
+    typeof value.is_partial === "boolean" &&
+    typeof value.is_open_salary_cycle === "boolean" &&
+    typeof value.is_future === "boolean" &&
+    typeof value.extends_beyond_today === "boolean" &&
+    (value.cycle_start_id === null || isCanonicalUuid(value.cycle_start_id))
+  );
+}
+
+function isBudgetComparison(value: unknown): value is BudgetComparison {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (
+    !isBudgetPeriod(value.period) ||
+    value.scope !== "all_accounts" ||
+    !isBudgetCoverage(value.coverage) ||
+    !Array.isArray(value.planned_rows) ||
+    !Array.isArray(value.unplanned_expense_rows) ||
+    !isCountString(value.imported_row_count) ||
+    !isCountString(value.visible_row_count) ||
+    !isCountString(value.included_row_count) ||
+    !isRecord(value.planned_total) ||
+    !isRecord(value.unplanned_expense_total) ||
+    !isRecord(value.uncategorised)
+  ) {
+    return false;
+  }
+  const start = value.period.start_date as string;
+  const end = value.period.end_date as string;
+  const plannedTotal = value.planned_total;
+  if (
+    !isDerivedAmountString(plannedTotal.planned_amount) ||
+    !isBudgetFlow(plannedTotal.actual) ||
+    !isDerivedAmountString(plannedTotal.difference)
+  ) {
+    return false;
+  }
+  const unplannedTotal = value.unplanned_expense_total;
+  if (!isBudgetFlow(unplannedTotal.actual) || !isBudgetFlow(unplannedTotal.suggestions)) {
+    return false;
+  }
+  const uncategorised = value.uncategorised;
+  if (
+    !isBudgetFlow(uncategorised.recorded) ||
+    (uncategorised.filter !== null &&
+      !isBudgetDescriptor(uncategorised.filter, {
+        confirmed: null,
+        kind: "Uncategorised",
+        start,
+        end,
+      }))
+  ) {
+    return false;
+  }
+  return (
+    value.planned_rows.every(
+      (row) =>
+        isRecord(row) &&
+        isCanonicalUuid(row.category_id) &&
+        isInputAmountString(row.planned_amount) &&
+        isBudgetFlow(row.actual) &&
+        isBudgetFlow(row.suggestions) &&
+        isDerivedAmountString(row.difference) &&
+        isBudgetDescriptor(row.actual_filter, {
+          categoryId: row.category_id as string,
+          confirmed: true,
+          kind: "Expense",
+          start,
+          end,
+        }) &&
+        isBudgetDescriptor(row.suggestion_filter, {
+          categoryId: row.category_id as string,
+          confirmed: false,
+          kind: "Expense",
+          start,
+          end,
+        }),
+    ) &&
+    value.unplanned_expense_rows.every(
+      (row) =>
+        isRecord(row) &&
+        isCanonicalUuid(row.category_id) &&
+        isBudgetFlow(row.actual) &&
+        isBudgetFlow(row.suggestions) &&
+        isBudgetDescriptor(row.actual_filter, {
+          categoryId: row.category_id as string,
+          confirmed: true,
+          kind: "Expense",
+          start,
+          end,
+        }) &&
+        isBudgetDescriptor(row.suggestion_filter, {
+          categoryId: row.category_id as string,
+          confirmed: false,
+          kind: "Expense",
+          start,
+          end,
+        }),
+    )
+  );
+}
+
+function isBudgetReportResponse(value: unknown): value is BudgetReportResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (value.status !== "ready" && value.status !== "unsupported_period") {
+    return false;
+  }
+  if (
+    !isBudgetSnapshot(value.plan) ||
+    typeof value.as_of !== "string" ||
+    Number.isNaN(Date.parse(value.as_of)) ||
+    !isCanonicalDate(value.today) ||
+    value.time_zone !== "Africa/Johannesburg" ||
+    !(
+      value.rejection_reason === null ||
+      value.rejection_reason === "multi_month" ||
+      value.rejection_reason === "custom_not_single_period"
+    )
+  ) {
+    return false;
+  }
+  if (value.status === "ready") {
+    return value.rejection_reason === null && isBudgetComparison(value.comparison);
+  }
+  return value.comparison === null && value.rejection_reason !== null;
+}
+
+async function classifyBudgetFailure(
+  response: Response,
+  write: boolean,
+): Promise<BudgetRequestErrorKind> {
+  let error: unknown = null;
+  try {
+    const body: unknown = await response.json();
+    if (isRecord(body)) {
+      error = body.error;
+    }
+  } catch {
+    // An unreadable failure body cannot establish a safe retry.
+  }
+
+  if (response.status === 401 && error === "unauthorized") {
+    return "unauthorized";
+  }
+  if (response.status === 429) {
+    return "rate_limited";
+  }
+  if (response.status === 413) {
+    return "request_too_large";
+  }
+  if (response.status === 404) {
+    return "not_found";
+  }
+  if (response.status === 400 && error === "invalid_request") {
+    return "invalid_request";
+  }
+  if (response.status === 409) {
+    if (error === "budget_version_conflict") {
+      return "budget_version_conflict";
+    }
+    if (error === "budget_category_ineligible") {
+      return "budget_category_ineligible";
+    }
+    if (error === "budget_busy") {
+      return "budget_busy";
+    }
+  }
+
+  return write ? "unknown_outcome" : "unavailable";
+}
+
+async function budgetReadRequest<T>(
+  sessionToken: string,
+  method: "GET" | "POST",
+  path: string,
+  body: Record<string, unknown> | undefined,
+  validate: (value: unknown) => value is T,
+): Promise<BudgetRequestResult<T>> {
+  if (!sessionToken) {
+    return { ok: false, kind: "unauthorized" };
+  }
+
+  try {
+    const response = await fetch(`${backendUrl()}${path}`, {
+      method,
+      headers: financeHeaders(sessionToken, body !== undefined),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      cache: "no-store",
+    });
+    if (response.ok) {
+      try {
+        const value: unknown = await response.json();
+        return validate(value) ? { ok: true, value } : { ok: false, kind: "unavailable" };
+      } catch {
+        return { ok: false, kind: "unavailable" };
+      }
+    }
+
+    return { ok: false, kind: await classifyBudgetFailure(response, false) };
+  } catch {
+    return { ok: false, kind: "unavailable" };
+  }
+}
+
+async function budgetWriteRequest<T>(
+  sessionToken: string,
+  path: string,
+  body: Record<string, unknown>,
+  validate: (value: unknown) => value is T,
+): Promise<BudgetRequestResult<T>> {
+  if (!sessionToken) {
+    return { ok: false, kind: "unauthorized" };
+  }
+
+  try {
+    const response = await fetch(`${backendUrl()}${path}`, {
+      method: "PATCH",
+      headers: financeHeaders(sessionToken, true),
+      body: JSON.stringify(body),
+      cache: "no-store",
+    });
+    if (response.ok) {
+      try {
+        const value: unknown = await response.json();
+        return validate(value) ? { ok: true, value } : { ok: false, kind: "unknown_outcome" };
+      } catch {
+        return { ok: false, kind: "unknown_outcome" };
+      }
+    }
+
+    return { ok: false, kind: await classifyBudgetFailure(response, true) };
+  } catch {
+    // The request may have reached the backend before the connection failed.
+    return { ok: false, kind: "unknown_outcome" };
+  }
+}
+
+export function getBudgetPlan(sessionToken: string): Promise<BudgetRequestResult<BudgetSnapshot>> {
+  return budgetReadRequest<BudgetSnapshot>(
+    sessionToken,
+    "GET",
+    "/v1/finance/budgets",
+    undefined,
+    isBudgetSnapshot,
+  );
+}
+
+export function saveBudgetPlan(
+  sessionToken: string,
+  expectedRevision: string,
+  changes: { category_id: string; planned_amount: string | null }[],
+): Promise<BudgetRequestResult<BudgetSnapshot>> {
+  return budgetWriteRequest<BudgetSnapshot>(
+    sessionToken,
+    "/v1/finance/budgets",
+    { expected_revision: expectedRevision, changes },
+    isBudgetSnapshot,
+  );
+}
+
+export function queryBudget(
+  sessionToken: string,
+  query: BudgetQuery = {},
+): Promise<BudgetRequestResult<BudgetReportResponse>> {
+  return budgetReadRequest<BudgetReportResponse>(
+    sessionToken,
+    "POST",
+    "/v1/finance/budgets/query",
+    { ...query },
+    isBudgetReportResponse,
   );
 }
 

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { PRODUCT_TOKEN } from "@/lib/brand";
+import { BUDGET_IMPACT_HEADER, PRODUCT_TOKEN } from "@/lib/brand";
+import type { BudgetReportResponse } from "@/lib/server/backend-client";
 import {
   abandonTransactionOperation,
   applyTransactionOperation,
@@ -18,6 +19,8 @@ import {
   inspectImportFile,
   deleteMerchantTag,
   getBackendHealth,
+  getBudgetPlan,
+  getCategoryBudgetImpact,
   getCurrentAccount,
   getTransaction,
   getTransactionOperation,
@@ -31,6 +34,7 @@ import {
   patchTransaction,
   prepareImportReview,
   prepareTransactionOperation,
+  queryBudget,
   queryReport,
   queryTransactions,
   requestPasswordReset,
@@ -40,6 +44,7 @@ import {
   restoreCategory,
   restoreFinancialAccount,
   restoreMerchantTag,
+  saveBudgetPlan,
   updateCategory,
   updateFinancialAccount,
   updateMerchantTag,
@@ -582,6 +587,20 @@ describe("server finance client", () => {
     return init;
   }
 
+  function impactWriteInit(method: string, body: unknown, impact: string) {
+    const init = writeInit(method, body) as { headers: Record<string, unknown> };
+    return { ...init, headers: { ...init.headers, [BUDGET_IMPACT_HEADER]: impact } };
+  }
+
+  function impactDeleteInit(impact: string) {
+    const init = postNoBodyInit() as { headers: Record<string, unknown> };
+    return {
+      ...init,
+      method: "DELETE",
+      headers: { ...init.headers, [BUDGET_IMPACT_HEADER]: impact },
+    };
+  }
+
   beforeEach(() => {
     vi.stubEnv("ARGUS_BACKEND_URL", "http://backend.test/");
     vi.stubEnv("ARGUS_API_SECRET", "application-secret");
@@ -719,6 +738,7 @@ describe("server finance client", () => {
           deleted: true,
           reassigned_transaction_count: 2,
           uncategorised_category_id: "00000000-0000-0000-0000-0000000000dd",
+          removed_planned_amount: null,
         }),
         { status: 200 },
       ),
@@ -729,6 +749,7 @@ describe("server finance client", () => {
         deleted: true,
         reassigned_transaction_count: 2,
         uncategorised_category_id: "00000000-0000-0000-0000-0000000000dd",
+        removed_planned_amount: null,
       },
     });
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -862,7 +883,7 @@ describe("server finance client", () => {
     );
     await expect(listFinancialAccounts("opaque-session-token")).resolves.toEqual({
       ok: false,
-      kind: "unavailable",
+      kind: "unauthorized",
     });
 
     fetchMock.mockResolvedValueOnce(
@@ -871,6 +892,125 @@ describe("server finance client", () => {
     await expect(listCategories("opaque-session-token")).resolves.toEqual({
       ok: false,
       kind: "unavailable",
+    });
+  });
+
+  it("reads the category plan impact and sends the removal confirmation header", async () => {
+    const impact = {
+      category,
+      planned_amount: "5000.00",
+      confirmation: `${category.id}:1`,
+    };
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(impact), { status: 200 }));
+    await expect(getCategoryBudgetImpact("opaque-session-token", category.id)).resolves.toEqual({
+      ok: true,
+      value: impact,
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `http://backend.test/v1/finance/categories/${category.id}/budget-impact`,
+      getInit(),
+    );
+
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ ...category, removed_planned_amount: "5000.00" }), {
+        status: 200,
+      }),
+    );
+    await updateCategory(
+      "opaque-session-token",
+      category.id,
+      { display_name: "Groceries", kind: "Income", confirm_kind_change: true },
+      impact.confirmation,
+    );
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `http://backend.test/v1/finance/categories/${category.id}`,
+      impactWriteInit(
+        "PATCH",
+        {
+          display_name: "Groceries",
+          kind: "Income",
+          confirm_kind_change: true,
+        },
+        impact.confirmation,
+      ),
+    );
+
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          deleted: true,
+          reassigned_transaction_count: 0,
+          uncategorised_category_id: "00000000-0000-0000-0000-0000000000dd",
+          removed_planned_amount: null,
+        }),
+        { status: 200 },
+      ),
+    );
+    await deleteCategory("opaque-session-token", category.id, impact.confirmation);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `http://backend.test/v1/finance/categories/${category.id}`,
+      impactDeleteInit(impact.confirmation),
+    );
+  });
+
+  it("classifies budget conflict and size failures", async () => {
+    const failures: Array<[number, string, string]> = [
+      [409, "budget_version_conflict", "budget_version_conflict"],
+      [409, "budget_category_ineligible", "budget_category_ineligible"],
+      [409, "budget_impact_confirmation_required", "budget_impact_confirmation_required"],
+      [409, "budget_impact_changed", "budget_impact_changed"],
+      [409, "budget_busy", "budget_busy"],
+      [413, "request_too_large", "request_too_large"],
+    ];
+
+    for (const [status, error, kind] of failures) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error }), { status }));
+      await expect(
+        updateCategory("opaque-session-token", category.id, {
+          display_name: "Groceries",
+          kind: "Income",
+        }),
+      ).resolves.toEqual({ ok: false, kind });
+    }
+  });
+
+  it("treats malformed, lost and failed impact responses as unavailable", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("not json", { status: 200 }));
+    await expect(getCategoryBudgetImpact("opaque-session-token", category.id)).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    fetchMock.mockRejectedValueOnce(new Error("lost response"));
+    await expect(getCategoryBudgetImpact("opaque-session-token", category.id)).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "sensitive backend detail" }), { status: 500 }),
+    );
+    await expect(
+      updateCategory("opaque-session-token", category.id, {
+        display_name: "Groceries",
+        kind: "Income",
+      }),
+    ).resolves.toEqual({ ok: false, kind: "unknown_outcome" });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: category.id }), { status: 200 }),
+    );
+    await expect(
+      updateCategory("opaque-session-token", category.id, {
+        display_name: "Groceries",
+        kind: "Income",
+      }),
+    ).resolves.toEqual({ ok: false, kind: "unknown_outcome" });
+
+    fetchMock.mockRejectedValueOnce(new Error("lost write response"));
+    await expect(deleteCategory("opaque-session-token", category.id)).resolves.toEqual({
+      ok: false,
+      kind: "unknown_outcome",
     });
   });
 
@@ -1305,6 +1445,347 @@ describe("server transaction client", () => {
     await expect(queryReport("backend-token", { view: "overview" })).resolves.toEqual({
       ok: false,
       kind: "unauthorized",
+    });
+  });
+});
+
+describe("server budget client", () => {
+  beforeEach(() => {
+    vi.stubEnv("ARGUS_BACKEND_URL", "http://backend.test/");
+    vi.stubEnv("ARGUS_API_SECRET", "application-secret");
+    vi.stubEnv("ARGUS_FRONTEND_URL", "http://frontend.test");
+    fetchMock.mockReset();
+    globalThis.fetch = fetchMock;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.unstubAllEnvs();
+  });
+
+  const plan = {
+    currency: "ZAR",
+    revision: "4",
+    categories: [
+      {
+        category_id: "22222222-2222-4222-8222-222222222222",
+        display_name: "Groceries",
+        is_archived: false,
+        planned_amount: "5000.00",
+        suggested_amount: null,
+      },
+    ],
+  };
+  const flow = { count: "0", money_out: "0.00", money_in: "0.00", net_spending: "0.00" };
+  const report = {
+    status: "ready",
+    plan,
+    as_of: "2026-11-20T10:00:00Z",
+    today: "2026-11-20",
+    time_zone: "Africa/Johannesburg",
+    rejection_reason: null,
+    comparison: {
+      period: {
+        mode: "calendar",
+        preset: "month_to_date",
+        matched_period_label: "Month to date",
+        start_date: "2026-11-01",
+        end_date: "2026-11-20",
+        is_partial: true,
+        is_open_salary_cycle: false,
+        is_future: false,
+        extends_beyond_today: false,
+        cycle_start_id: null,
+      },
+      scope: "all_accounts",
+      coverage: {
+        total_days: 20,
+        covered_days: 20,
+        covered_percentage: "100.0",
+        partial: false,
+        gaps: {
+          items: [],
+          total: 0,
+          page: 1,
+          page_size: 25,
+          has_more: false,
+          next_page: null,
+          gap_days: 0,
+        },
+      },
+      imported_row_count: "3",
+      visible_row_count: "3",
+      included_row_count: "2",
+      planned_rows: [],
+      planned_total: { planned_amount: "5000.00", actual: flow, difference: "5000.00" },
+      unplanned_expense_rows: [],
+      unplanned_expense_total: { actual: flow, suggestions: flow },
+      uncategorised: { recorded: flow, filter: null },
+    },
+  };
+
+  it("reads the canonical plan and rejects a malformed snapshot", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(plan), { status: 200 }));
+
+    await expect(getBudgetPlan("backend-token")).resolves.toEqual({ ok: true, value: plan });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://backend.test/v1/finance/budgets",
+      expect.objectContaining({
+        method: "GET",
+        cache: "no-store",
+        headers: expect.objectContaining({
+          [APPLICATION_SECRET_HEADER]: "application-secret",
+          [SESSION_HEADER]: "backend-token",
+          [FRONTEND_ORIGIN_HEADER]: "http://frontend.test",
+          [REQUEST_ID_HEADER]: expect.any(String),
+        }),
+      }),
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ...plan, revision: "four" }), { status: 200 }),
+    );
+    await expect(getBudgetPlan("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+  });
+
+  it("posts only the period and coverage page for the comparison", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(report), { status: 200 }));
+
+    await expect(
+      queryBudget("backend-token", {
+        period: { mode: "custom", start_date: "2026-11-01", end_date: "2026-11-20" },
+        coverage_page: 2,
+      }),
+    ).resolves.toEqual({ ok: true, value: report });
+
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.method).toBe("POST");
+    expect(init.body).toBe(
+      JSON.stringify({
+        period: { mode: "custom", start_date: "2026-11-01", end_date: "2026-11-20" },
+        coverage_page: 2,
+      }),
+    );
+    expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
+  });
+
+  it("rejects non-canonical counts and incomplete budget descriptors", async () => {
+    const numericCounts = JSON.parse(JSON.stringify(report)) as typeof report;
+    numericCounts.comparison!.imported_row_count = 3 as unknown as string;
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(numericCounts), { status: 200 }));
+    await expect(queryBudget("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    const numericFlow = JSON.parse(JSON.stringify(report)) as typeof report;
+    numericFlow.comparison!.planned_total.actual.count = 1 as unknown as string;
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(numericFlow), { status: 200 }));
+    await expect(queryBudget("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    const narrowDescriptor = JSON.parse(JSON.stringify(report)) as {
+      comparison: { uncategorised: { filter: unknown } };
+    };
+    narrowDescriptor.comparison.uncategorised.filter = {
+      start_date: "2026-11-01",
+      end_date: "2026-11-20",
+      financial_account_id: null,
+      category_id: "00000000-0000-4000-8000-0000000000dd",
+      merchant_tag: null,
+      category_kind: "Uncategorised",
+      direction: null,
+      visibility: "hidden",
+      calculation_scope: "included",
+      excluded_category_ids: null,
+      category_confirmed: null,
+    };
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(narrowDescriptor), { status: 200 }),
+    );
+    await expect(queryBudget("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    const missingSuggestion = JSON.parse(JSON.stringify(plan)) as typeof plan;
+    delete (missingSuggestion.categories[0] as { suggested_amount?: string | null })
+      .suggested_amount;
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(missingSuggestion), { status: 200 }),
+    );
+    await expect(getBudgetPlan("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+  });
+
+  it("accepts exact derived totals beyond the input bound but rejects malformed shapes", async () => {
+    const wideHint = JSON.parse(JSON.stringify(plan));
+    wideHint.categories[0].suggested_amount = "12345678901234567890.00";
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(wideHint), { status: 200 }));
+    const hintResult = await getBudgetPlan("backend-token");
+    expect(hintResult.ok, "wide hint").toBe(true);
+
+    const wide = JSON.parse(JSON.stringify(report)) as BudgetReportResponse;
+    wide.comparison!.planned_total.planned_amount = "123456789012345678901234.00";
+    wide.comparison!.planned_total.difference = "123456789012345678901234.00";
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(wide), { status: 200 }));
+    const wideResult = await queryBudget("backend-token");
+    expect(wideResult.ok, "wide comparison").toBe(true);
+
+    const impossible = JSON.parse(JSON.stringify(report)) as BudgetReportResponse;
+    impossible.comparison!.period.start_date = "2026-02-31";
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(impossible), { status: 200 }));
+    await expect(queryBudget("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    const mismatched = JSON.parse(JSON.stringify(report)) as BudgetReportResponse;
+    mismatched.comparison!.planned_rows = [
+      {
+        category_id: "22222222-2222-4222-8222-222222222222",
+        planned_amount: "5000.00",
+        actual: {
+          count: "1",
+          money_out: "100.00",
+          money_in: "0.00",
+          net_spending: "100.00",
+        },
+        suggestions: {
+          count: "0",
+          money_out: "0.00",
+          money_in: "0.00",
+          net_spending: "0.00",
+        },
+        difference: "4900.00",
+        actual_filter: {
+          start_date: "2026-11-01",
+          end_date: "2026-11-20",
+          financial_account_id: null,
+          category_id: "33333333-3333-4333-8333-333333333333",
+          merchant_tag: null,
+          category_kind: "Expense",
+          direction: null,
+          visibility: "visible",
+          calculation_scope: "included",
+          excluded_category_ids: null,
+          category_confirmed: true,
+        },
+        suggestion_filter: {
+          start_date: "2026-11-01",
+          end_date: "2026-11-20",
+          financial_account_id: null,
+          category_id: "22222222-2222-4222-8222-222222222222",
+          merchant_tag: null,
+          category_kind: "Expense",
+          direction: null,
+          visibility: "visible",
+          calculation_scope: "included",
+          excluded_category_ids: null,
+          category_confirmed: false,
+        },
+      },
+    ];
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(mismatched), { status: 200 }));
+    await expect(queryBudget("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+  });
+
+  it("treats a ready envelope without a comparison as unavailable", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ...report, comparison: null }), { status: 200 }),
+    );
+    await expect(queryBudget("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ...report, status: "unsupported_period" }), {
+        status: 200,
+      }),
+    );
+    await expect(queryBudget("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+  });
+
+  it("sends one atomic change set and classifies stale and uncertain writes", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(plan), { status: 200 }));
+    await expect(
+      saveBudgetPlan("backend-token", "3", [
+        { category_id: plan.categories[0].category_id, planned_amount: "5000.00" },
+      ]),
+    ).resolves.toEqual({ ok: true, value: plan });
+
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.method).toBe("PATCH");
+    expect(init.body).toBe(
+      JSON.stringify({
+        expected_revision: "3",
+        changes: [{ category_id: plan.categories[0].category_id, planned_amount: "5000.00" }],
+      }),
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "budget_version_conflict" }), { status: 409 }),
+    );
+    await expect(
+      saveBudgetPlan("backend-token", "3", [
+        { category_id: plan.categories[0].category_id, planned_amount: "1.00" },
+      ]),
+    ).resolves.toEqual({ ok: false, kind: "budget_version_conflict" });
+
+    fetchMock.mockRejectedValueOnce(new TypeError("socket closed"));
+    await expect(
+      saveBudgetPlan("backend-token", "3", [
+        { category_id: plan.categories[0].category_id, planned_amount: "1.00" },
+      ]),
+    ).resolves.toEqual({ ok: false, kind: "unknown_outcome" });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "internal_server_error" }), { status: 500 }),
+    );
+    await expect(
+      saveBudgetPlan("backend-token", "3", [
+        { category_id: plan.categories[0].category_id, planned_amount: "1.00" },
+      ]),
+    ).resolves.toEqual({ ok: false, kind: "unknown_outcome" });
+  });
+
+  it("keeps the comparison read and plan write outside the ordinary report allowance", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "rate_limited" }), { status: 429 }),
+    );
+    await expect(queryBudget("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "rate_limited",
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 }),
+    );
+    await expect(queryBudget("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "unauthorized",
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "upstream_gateway" }), { status: 401 }),
+    );
+    await expect(queryBudget("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
     });
   });
 });

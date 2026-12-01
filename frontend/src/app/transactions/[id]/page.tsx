@@ -175,8 +175,16 @@ export default async function TransactionDetailPage({
   }
 
   const rawContext = (await searchParams)?.overview_context;
-  const overviewState = typeof rawContext === "string" ? decodeOverviewContext(rawContext) : null;
-  const overviewHref = overviewState ? reportingHref(overviewState) : null;
+  const decodedContext = typeof rawContext === "string" ? decodeOverviewContext(rawContext) : null;
+  const overviewHref = decodedContext
+    ? reportingHref(
+        decodedContext.state,
+        {},
+        decodedContext.surface === "budgets" ? "/budgets" : "/home",
+      )
+    : null;
+  const overviewLabel =
+    decodedContext?.surface === "budgets" ? "Back to Budgets" : "Back to Overview";
 
   return (
     <AppShell
@@ -190,7 +198,7 @@ export default async function TransactionDetailPage({
           className="mt-4 inline-flex text-sm font-semibold text-accent-text underline underline-offset-4"
           href={overviewHref}
         >
-          Back to Overview
+          {overviewLabel}
         </Link>
       ) : null}
       {inventoryFailed ? (

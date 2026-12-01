@@ -67,6 +67,7 @@ type TransactionsWorkspaceProps = {
   initialError: string | null;
   initialOperationId: string | null;
   overviewHref?: string | null;
+  overviewLabel?: string | null;
   overviewContext?: string | null;
 };
 
@@ -147,6 +148,7 @@ export default function TransactionsWorkspace({
   initialError,
   initialOperationId,
   overviewHref = null,
+  overviewLabel = null,
   overviewContext = null,
 }: TransactionsWorkspaceProps) {
   const router = useRouter();
@@ -1264,7 +1266,7 @@ export default function TransactionsWorkspace({
           className="mt-4 inline-flex text-sm font-semibold text-accent-text underline underline-offset-4"
           href={overviewHref}
         >
-          Back to Overview
+          {overviewLabel ?? "Back to Overview"}
         </Link>
       ) : null}
       {data ? (

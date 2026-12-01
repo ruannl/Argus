@@ -5,6 +5,8 @@
  */
 import { createServer } from "node:http";
 import type {
+  BudgetReportResponse,
+  BudgetSnapshot,
   TransactionPage,
   ImportReviewDetail,
   ReportResponse,
@@ -35,6 +37,10 @@ const category = {
   transaction_count: 2,
   ...times,
 };
+let categoryState = { ...category, kind: category.kind as string };
+let categoryDeleted = false;
+let budgetAmount: string | null = "5000.00";
+let budgetRevision = 1;
 const tag = {
   id: ids.tag,
   display_name: "Synthetic corner shop",
@@ -566,6 +572,128 @@ const report: ReportResponse = {
   policy_labels: [],
 };
 
+const fullCoverage = {
+  total_days: 21,
+  covered_days: 21,
+  covered_percentage: "100.0",
+  partial: false,
+  gaps: {
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 25,
+    has_more: false,
+    next_page: null,
+    gap_days: 0,
+  },
+};
+
+const zeroFlow = { count: "0", money_out: "0.00", money_in: "0.00", net_spending: "0.00" };
+
+function budgetSnapshot(): BudgetSnapshot {
+  const eligible = !categoryDeleted && categoryState.kind === "Expense";
+  return {
+    currency: "ZAR",
+    revision: String(budgetRevision),
+    categories: eligible
+      ? [
+          {
+            category_id: category.id,
+            display_name: categoryState.display_name,
+            is_archived: false,
+            planned_amount: budgetAmount,
+            suggested_amount: "1200.00",
+          },
+        ]
+      : [],
+  };
+}
+
+function exactDifference(amount: string, recorded: string): string {
+  const toCents = (value: string) => {
+    const [whole, fraction = ""] = value.split(".");
+    return BigInt(whole) * BigInt(100) + BigInt((fraction + "00").slice(0, 2));
+  };
+  const cents = toCents(amount) - toCents(recorded);
+  const negative = cents < BigInt(0);
+  const magnitude = negative ? -cents : cents;
+  const whole = magnitude / BigInt(100);
+  const fraction = (magnitude % BigInt(100)).toString().padStart(2, "0");
+  return `${negative ? "-" : ""}${whole}.${fraction}`;
+}
+
+function budgetComparison(): BudgetReportResponse["comparison"] {
+  const plan = budgetSnapshot();
+  const planned = plan.categories[0];
+  const actual = planned
+    ? { count: "2", money_out: "1000.00", money_in: "0.00", net_spending: "1000.00" }
+    : zeroFlow;
+  const difference = planned && budgetAmount ? exactDifference(budgetAmount, "1000.00") : "0.00";
+
+  return {
+    period: {
+      mode: "calendar",
+      preset: "month_to_date",
+      matched_period_label: "Month to date",
+      start_date: "2026-11-01",
+      end_date: "2026-11-21",
+      is_partial: true,
+      is_open_salary_cycle: false,
+      is_future: false,
+      extends_beyond_today: false,
+      cycle_start_id: null,
+    },
+    scope: "all_accounts",
+    coverage: fullCoverage,
+    imported_row_count: "2",
+    visible_row_count: "2",
+    included_row_count: "2",
+    planned_rows: planned
+      ? [
+          {
+            category_id: planned.category_id,
+            planned_amount: planned.planned_amount ?? "0.00",
+            actual,
+            suggestions: zeroFlow,
+            difference,
+            actual_filter: {
+              ...descriptor,
+              category_id: planned.category_id,
+              category_kind: "Expense",
+              category_confirmed: true,
+            },
+            suggestion_filter: {
+              ...descriptor,
+              category_id: planned.category_id,
+              category_kind: "Expense",
+              category_confirmed: false,
+            },
+          },
+        ]
+      : [],
+    planned_total: {
+      planned_amount: planned?.planned_amount ?? "0.00",
+      actual: planned ? actual : zeroFlow,
+      difference: planned ? difference : "0.00",
+    },
+    unplanned_expense_rows: [],
+    unplanned_expense_total: { actual: zeroFlow, suggestions: zeroFlow },
+    uncategorised: { recorded: zeroFlow, filter: null },
+  };
+}
+
+function budgetReport(): BudgetReportResponse {
+  return {
+    status: "ready",
+    plan: budgetSnapshot(),
+    as_of: date,
+    today: "2026-11-21",
+    time_zone: "Africa/Johannesburg",
+    rejection_reason: null,
+    comparison: budgetComparison(),
+  };
+}
+
 if (process.argv[1]?.endsWith("fixture-backend.ts")) {
   let scenario = "ready";
   let operation: Record<string, unknown> | null = null;
@@ -651,6 +779,10 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
       operation = null;
       goals.clear();
       ledger.clear();
+      categoryState = { ...category, kind: category.kind as string };
+      categoryDeleted = false;
+      budgetAmount = "5000.00";
+      budgetRevision = 1;
       return send({ scenario });
     }
     if (
@@ -697,7 +829,41 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
     if (path === "/v1/finance/categories")
       return scenario === "partial"
         ? send({ error: "unavailable" }, 503)
-        : send({ categories: [category] });
+        : send({ categories: categoryDeleted ? [] : [categoryState] });
+    if (path === `/v1/finance/categories/${ids.category}/budget-impact`) {
+      if (categoryDeleted) return send({ error: "not_found" }, 404);
+      return send({
+        category: categoryState,
+        planned_amount: budgetAmount,
+        confirmation: `${ids.category}:${budgetAmount ? budgetRevision : "none"}`,
+      });
+    }
+    if (path === `/v1/finance/categories/${ids.category}` && req.method === "PATCH") {
+      const kind = String(body.kind);
+      const removed = categoryState.kind === "Expense" && kind !== "Expense" ? budgetAmount : null;
+      if (removed) {
+        budgetAmount = null;
+        budgetRevision += 1;
+      }
+      categoryState = {
+        ...categoryState,
+        display_name: String(body.display_name),
+        kind,
+        updated_at: timestamp(),
+      };
+      return send({ ...categoryState, removed_planned_amount: removed });
+    }
+    if (path === `/v1/finance/categories/${ids.category}` && req.method === "DELETE") {
+      const removed = budgetAmount;
+      budgetAmount = null;
+      categoryDeleted = true;
+      return send({
+        deleted: true,
+        reassigned_transaction_count: category.transaction_count,
+        uncategorised_category_id: "00000000-0000-4000-8000-0000000000dd",
+        removed_planned_amount: removed,
+      });
+    }
     if (path === "/v1/finance/merchant-tags") return send({ merchant_tags: [tag] });
     if (path === "/v1/finance/merchant-aliases")
       return send({
@@ -862,6 +1028,41 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
         goals.set(id, next);
         return send(goalView(next));
       }
+    }
+    if (path === "/v1/finance/budgets" && req.method === "GET") {
+      if (scenario === "budget-read-error") return send({ error: "unavailable" }, 503);
+      return send(budgetSnapshot());
+    }
+    if (path === "/v1/finance/budgets" && req.method === "PATCH") {
+      if (scenario === "budget-conflict") return send({ error: "budget_version_conflict" }, 409);
+      if (scenario === "budget-unknown") return send({ error: "internal_server_error" }, 500);
+      if (String(body.expected_revision) !== String(budgetRevision))
+        return send({ error: "budget_version_conflict" }, 409);
+      const changes = Array.isArray(body.changes) ? body.changes : [];
+      for (const change of changes) {
+        if (!change || typeof change !== "object") return send({ error: "invalid_request" }, 400);
+        const amount = (change as { planned_amount?: unknown }).planned_amount;
+        if (amount === null) {
+          budgetAmount = null;
+        } else if (typeof amount === "string" && /^\d+(?:\.\d{1,2})?$/.test(amount)) {
+          budgetAmount = Number(amount).toFixed(2);
+        } else {
+          return send({ error: "invalid_request" }, 400);
+        }
+      }
+      if (changes.length > 0) budgetRevision += 1;
+      return send(budgetSnapshot());
+    }
+    if (path === "/v1/finance/budgets/query" && req.method === "POST") {
+      if (scenario === "budget-error") return send({ error: "unavailable" }, 503);
+      if (scenario === "budget-unsupported")
+        return send({
+          ...budgetReport(),
+          status: "unsupported_period",
+          rejection_reason: "custom_not_single_period",
+          comparison: null,
+        });
+      return send(budgetReport());
     }
     if (path === "/v1/finance/salary-cycles")
       return send({ revision: "0", starts: [], next_before_date: null });

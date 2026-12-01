@@ -17,7 +17,10 @@ import {
 } from "./reporting-links";
 import TrendPanel from "./trend-panel";
 import { TrendRangeProvider } from "./trend-range";
+import BudgetSummaryCard from "./budget-summary-card";
 import type {
+  BudgetReportResponse,
+  BudgetRequestErrorKind,
   Category,
   FinancialAccount,
   MerchantTag,
@@ -32,6 +35,8 @@ type OverviewWorkspaceProps = {
   tags: MerchantTag[];
   starts: SalaryCycleBoundary[];
   startsError?: string | null;
+  budget?: BudgetReportResponse | null;
+  budgetErrorKind?: BudgetRequestErrorKind | null;
   error: string | null;
 };
 
@@ -984,6 +989,8 @@ export default function OverviewWorkspace({
   tags,
   starts,
   startsError = null,
+  budget = null,
+  budgetErrorKind = null,
   error,
 }: OverviewWorkspaceProps) {
   return (
@@ -1009,7 +1016,9 @@ export default function OverviewWorkspace({
           starts={starts}
           state={state}
           tags={tags}
+          today={report.today}
         />
+        <BudgetSummaryCard budget={budget} errorKind={budgetErrorKind} state={state} />
         {report.status === "ready" && report.current ? (
           <>
             <PeriodHeading report={report} />

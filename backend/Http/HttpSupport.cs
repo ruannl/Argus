@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using argus.Server.Configuration;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace argus.Server.Http;
 
@@ -18,6 +19,8 @@ public static class Errors
     public static IResult InvalidToken() => Results.Json(new { error = "invalid_token" }, statusCode: 400);
 
     public static IResult RateLimited() => Results.Json(new { error = "rate_limited" }, statusCode: 429);
+
+    public static IResult RequestTooLarge() => Results.Json(new { error = "request_too_large" }, statusCode: 413);
 
     public static IResult Internal() => Results.Json(new { error = "internal_server_error" }, statusCode: 500);
 
@@ -104,6 +107,21 @@ public sealed record UpdateMerchantTagRequest(string? DisplayName);
 public sealed record CreateMerchantAliasRequest(string? DisplayAlias, Guid? MerchantTagId, Guid? CategoryId);
 
 public sealed record UpdateMerchantAliasRequest(string? DisplayAlias, Guid? MerchantTagId, Guid? CategoryId);
+
+/// <summary>
+/// Input the REST contract forbids: a body on a bodyless route, or a query
+/// string on a route that defines none. A declared length and chunked framing
+/// both count as a body, so an empty chunked request cannot slip through.
+/// </summary>
+public static class RequestInput
+{
+    public static bool HasBody(HttpRequest request) =>
+        request.HttpContext.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true ||
+        request.ContentLength is > 0 ||
+        request.Headers.TransferEncoding.Count > 0;
+
+    public static bool HasQuery(HttpRequest request) => request.Query.Count > 0;
+}
 
 public static class JsonBody
 {

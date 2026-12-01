@@ -28,11 +28,22 @@ const SESSION_EXPIRED_MESSAGE = "Your session has expired. Please sign in again.
 
 const ERROR_MESSAGES: Record<FinanceRequestErrorKind, string> = {
   invalid_request: "That alias could not be accepted. Choose a name and an active tag.",
+  unauthorized: SESSION_EXPIRED_MESSAGE,
   duplicate_name: "An alias with that name already exists.",
   system_category_immutable: "The Uncategorised system bucket cannot be changed.",
   kind_change_confirmation_required: "Confirm the category kind change before saving.",
   not_found: "That alias, tag, or category no longer exists. Refresh the page and try again.",
   rate_limited: "Too many requests. Please try again in a few minutes.",
+  request_too_large: "That request was too large to accept.",
+  budget_version_conflict: "This plan changed in another tab. Reload the current amounts.",
+  budget_category_ineligible: "That category can no longer carry a planned amount.",
+  budget_impact_confirmation_required:
+    "Review the current planned amount before changing this category.",
+  budget_impact_changed:
+    "The planned amount changed after you reviewed it. Load it and confirm again.",
+  budget_busy: "The plan is busy. Please try again.",
+  unknown_outcome:
+    "We could not confirm whether that change was saved. Reload the current values before trying again.",
   unavailable: "Something went wrong. Please try again later.",
 };
 

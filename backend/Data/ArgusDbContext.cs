@@ -30,6 +30,8 @@ public sealed class ArgusDbContext(DbContextOptions<ArgusDbContext> options) : D
     public DbSet<SalaryCycleStart> SalaryCycleStarts => Set<SalaryCycleStart>();
     public DbSet<SavingsGoal> SavingsGoals => Set<SavingsGoal>();
     public DbSet<SavingsGoalEntry> SavingsGoalEntries => Set<SavingsGoalEntry>();
+    public DbSet<BudgetPlanState> BudgetPlanStates => Set<BudgetPlanState>();
+    public DbSet<CategoryBudgetPlan> CategoryBudgetPlans => Set<CategoryBudgetPlan>();
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {

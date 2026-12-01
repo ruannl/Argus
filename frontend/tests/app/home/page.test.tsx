@@ -20,7 +20,9 @@ vi.mock("@/lib/server/backend-client", () => ({
 }));
 
 vi.mock("@/lib/server/reporting", () => ({
+  loadBudgetForState: vi.fn(),
   loadReportPage: vi.fn(),
+  loadSalaryStarts: vi.fn(),
 }));
 
 vi.mock("@/lib/server/account-actions", () => ({
@@ -31,14 +33,14 @@ import { redirect } from "next/navigation";
 
 import HomePage from "@/app/home/page";
 import { auth } from "@/auth";
-import { AccountReadError, getCurrentAccount, listSalaryCycles } from "@/lib/server/backend-client";
+import { AccountReadError, getCurrentAccount } from "@/lib/server/backend-client";
 import type {
   ReportCategoryTrendChange,
   ReportCategoryTrendMonth,
   ReportFilterDescriptor,
   ReportResponse,
 } from "@/lib/server/backend-client";
-import { loadReportPage } from "@/lib/server/reporting";
+import { loadBudgetForState, loadReportPage, loadSalaryStarts } from "@/lib/server/reporting";
 import { endSessionAction } from "@/lib/server/account-actions";
 
 const account = {
@@ -59,10 +61,8 @@ function signedIn(admin = false) {
     user: { backendToken: "backend-token" },
   } as never);
   vi.mocked(getCurrentAccount).mockResolvedValue({ ...account, admin });
-  vi.mocked(listSalaryCycles).mockResolvedValue({
-    ok: true,
-    value: { revision: "0", starts: [], next_before_date: null },
-  });
+  vi.mocked(loadSalaryStarts).mockResolvedValue({ ok: true, starts: [] });
+  vi.mocked(loadBudgetForState).mockResolvedValue({ ok: false, kind: "unavailable" });
 }
 
 function descriptor(overrides: Partial<ReportFilterDescriptor> = {}): ReportFilterDescriptor {
@@ -521,6 +521,88 @@ function readyReport(overrides: Partial<ReportResponse> = {}): ReportResponse {
   };
 }
 
+function readyBudget() {
+  const flow = { count: "0", money_out: "0.00", money_in: "0.00", net_spending: "0.00" };
+  return {
+    status: "ready" as const,
+    plan: {
+      currency: "ZAR" as const,
+      revision: "4",
+      categories: [
+        {
+          category_id: "44444444-4444-4444-4444-444444444444",
+          display_name: "Groceries",
+          is_archived: false,
+          planned_amount: "5000.00",
+          suggested_amount: null,
+        },
+      ],
+    },
+    as_of: "2026-11-15T10:00:00Z",
+    today: "2026-11-15",
+    time_zone: "Africa/Johannesburg",
+    rejection_reason: null,
+    comparison: {
+      period: {
+        mode: "calendar" as const,
+        preset: "month_to_date",
+        matched_period_label: "Month to date",
+        start_date: "2026-11-01",
+        end_date: "2026-11-15",
+        is_partial: true,
+        is_open_salary_cycle: false,
+        is_future: false,
+        extends_beyond_today: false,
+        cycle_start_id: null,
+      },
+      scope: "all_accounts" as const,
+      coverage: {
+        total_days: 15,
+        covered_days: 15,
+        covered_percentage: "100.0",
+        partial: false,
+        gaps: {
+          items: [],
+          total: 0,
+          page: 1,
+          page_size: 25,
+          has_more: false,
+          next_page: null,
+          gap_days: 0,
+        },
+      },
+      imported_row_count: "1",
+      visible_row_count: "1",
+      included_row_count: "1",
+      planned_rows: [
+        {
+          category_id: "44444444-4444-4444-4444-444444444444",
+          planned_amount: "5000.00",
+          actual: { count: "1", money_out: "175.00", money_in: "0.00", net_spending: "175.00" },
+          suggestions: flow,
+          difference: "4825.00",
+          actual_filter: descriptor({
+            category_id: "44444444-4444-4444-4444-444444444444",
+            category_confirmed: true,
+          }),
+          suggestion_filter: descriptor({
+            category_id: "44444444-4444-4444-4444-444444444444",
+            category_confirmed: false,
+          }),
+        },
+      ],
+      planned_total: {
+        planned_amount: "5000.00",
+        actual: { count: "1", money_out: "175.00", money_in: "0.00", net_spending: "175.00" },
+        difference: "4825.00",
+      },
+      unplanned_expense_rows: [],
+      unplanned_expense_total: { actual: flow, suggestions: flow },
+      uncategorised: { recorded: flow, filter: null },
+    },
+  };
+}
+
 function setupReport(): ReportResponse {
   return readyReport({
     status: "setup_required",
@@ -546,7 +628,8 @@ describe("home page", () => {
   beforeEach(() => {
     vi.mocked(auth).mockReset();
     vi.mocked(getCurrentAccount).mockReset();
-    vi.mocked(listSalaryCycles).mockReset();
+    vi.mocked(loadBudgetForState).mockReset();
+    vi.mocked(loadSalaryStarts).mockReset();
     vi.mocked(loadReportPage).mockReset();
     vi.mocked(endSessionAction).mockReset();
     vi.mocked(redirect).mockReset();
@@ -844,6 +927,86 @@ describe("home page", () => {
     });
   });
 
+  it("renders a successful Budgets comparison when the ordinary report fails", async () => {
+    signedIn();
+    vi.mocked(loadReportPage).mockResolvedValue({ ok: false, kind: "unavailable" });
+    vi.mocked(loadBudgetForState).mockResolvedValue({ ok: true, value: readyBudget() });
+
+    render(await HomePage());
+
+    expect(screen.getByText("Overview unavailable")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Budgets" })).toBeInTheDocument();
+    expect(screen.getAllByText("R 5 000.00").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/R 175\.00/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("link", { name: "Open Budgets" })).toHaveAttribute(
+      "href",
+      expect.stringMatching(/^\/budgets\?mode=/),
+    );
+    expect(screen.getByRole("link", { name: "Month to date" })).toHaveAttribute(
+      "href",
+      "/home?mode=calendar&preset=month_to_date",
+    );
+    expect(loadBudgetForState).toHaveBeenCalledWith("backend-token", {
+      view: "summary",
+      mode: "salary_cycle",
+    });
+  });
+
+  it("keeps a working Overview when only Budgets is unavailable", async () => {
+    signedIn();
+    vi.mocked(loadReportPage).mockResolvedValue({
+      ok: true,
+      account,
+      inventory: { accounts: [], categories: [], tags: [] },
+      report: readyReport(),
+    });
+    vi.mocked(loadBudgetForState).mockResolvedValue({ ok: false, kind: "rate_limited" });
+
+    render(await HomePage());
+
+    expect(screen.getAllByText("Money in").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("R 1 000.00").length).toBeGreaterThan(0);
+    expect(
+      screen.getByText(/Budget amounts could not be refreshed because of rate limiting/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open Budgets" })).toHaveAttribute("href", "/budgets");
+  });
+
+  it("suppresses finance data when the salary-cycle read proves the session expired", async () => {
+    signedIn();
+    vi.mocked(loadReportPage).mockResolvedValue({
+      ok: true,
+      account,
+      inventory: { accounts: [], categories: [], tags: [] },
+      report: readyReport(),
+    });
+    vi.mocked(loadBudgetForState).mockResolvedValue({ ok: true, value: readyBudget() });
+    vi.mocked(loadSalaryStarts).mockResolvedValue({ ok: false, kind: "unauthorized" });
+
+    render(await HomePage());
+
+    expect(screen.getByText("Your session has expired. Please sign in again.")).toBeInTheDocument();
+    expect(screen.queryByText("Money in")).not.toBeInTheDocument();
+    expect(screen.queryByText("Budgets")).not.toBeInTheDocument();
+  });
+
+  it("suppresses both surfaces when the budget read proves the session expired", async () => {
+    signedIn();
+    vi.mocked(loadReportPage).mockResolvedValue({
+      ok: true,
+      account,
+      inventory: { accounts: [], categories: [], tags: [] },
+      report: readyReport(),
+    });
+    vi.mocked(loadBudgetForState).mockResolvedValue({ ok: false, kind: "unauthorized" });
+
+    render(await HomePage());
+
+    expect(screen.getByText("Your session has expired. Please sign in again.")).toBeInTheDocument();
+    expect(screen.queryByText("Money in")).not.toBeInTheDocument();
+    expect(screen.queryByText("Budgets")).not.toBeInTheDocument();
+  });
+
   it("shows the expired-session child only for a confirmed unauthorized account read", async () => {
     vi.mocked(auth).mockResolvedValue({
       expires: "2030-01-01T00:00:00.000Z",
@@ -881,6 +1044,7 @@ describe("home page", () => {
 
     expect(screen.getByText("Overview options are invalid")).toBeInTheDocument();
     expect(loadReportPage).not.toHaveBeenCalled();
+    expect(loadBudgetForState).not.toHaveBeenCalled();
   });
 
   it("redirects to login when no backend session exists", async () => {

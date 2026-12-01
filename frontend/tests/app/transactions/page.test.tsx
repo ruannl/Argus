@@ -246,6 +246,23 @@ describe("transactions page", () => {
     expect(queryTransactions).not.toHaveBeenCalled();
   });
 
+  it("returns to the Budgets page when the context names that surface", async () => {
+    signedIn();
+    const context = encodeOverviewContext(
+      { view: "summary", mode: "calendar", preset: "previous_month" },
+      "budgets",
+    );
+    vi.mocked(queryTransactions).mockResolvedValue({ ok: true, value: emptyPage });
+
+    render(await renderPage({ overview_context: context }));
+
+    expect(screen.getByRole("link", { name: "Back to Budgets" })).toHaveAttribute(
+      "href",
+      "/budgets?mode=calendar&preset=previous_month",
+    );
+    expect(screen.queryByRole("link", { name: "Back to Overview" })).not.toBeInTheDocument();
+  });
+
   it("passes included scope, sorted exclusions and a bounded Overview return context", async () => {
     signedIn();
     const context = encodeOverviewContext({

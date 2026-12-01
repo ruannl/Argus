@@ -181,6 +181,35 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   border-radius: 9999px;
   background: var(--accent);
 }
+.finance-workspace .budget-bar-track {
+  position: relative;
+  height: 0.75rem;
+  border-radius: 9999px;
+  background: var(--surface-elevated);
+}
+.finance-workspace .budget-bar-planned {
+  height: 100%;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--faint);
+}
+.finance-workspace .budget-bar-actual {
+  height: 100%;
+  border-radius: 9999px;
+}
+.finance-workspace .budget-bar-actual-under {
+  background: var(--chart-in);
+}
+.finance-workspace .budget-bar-actual-match {
+  background: var(--chart-match);
+}
+.finance-workspace .budget-bar-over {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  border-radius: 0 9999px 9999px 0;
+  background: var(--chart-out);
+}
 .finance-workspace :is(.border-suggestion-line, span.text-suggestion-ink) {
   border-style: dashed;
 }

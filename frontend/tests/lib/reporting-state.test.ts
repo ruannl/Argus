@@ -114,9 +114,20 @@ describe("reporting URL state", () => {
     const encoded = encodeOverviewContext(state);
     const decoded = decodeOverviewContext(encoded);
 
-    expect(decoded).toEqual(state);
+    expect(decoded).toEqual({ state, surface: "home" });
     expect(encoded).not.toContain("search");
     expect(decodeOverviewContext("not-base64!")).toBeNull();
+  });
+
+  it("round-trips the Budgets surface and rejects an unknown surface", () => {
+    const state: ReportingState = { view: "summary", mode: "calendar", preset: "previous_month" };
+    const encoded = encodeOverviewContext(state, "budgets");
+
+    expect(decodeOverviewContext(encoded)).toEqual({ state, surface: "budgets" });
+    expect(decodeOverviewContext(encoded)?.surface).toBe("budgets");
+    expect(
+      decodeOverviewContext(btoa(JSON.stringify({ v: 1, surface: "admin", state: {} }))),
+    ).toBeNull();
   });
 
   it("builds a query parameter record with the same canonical keys", () => {

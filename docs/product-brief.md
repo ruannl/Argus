@@ -129,6 +129,42 @@
 > drill-down requirements remain in force. The operator-directed decision and
 > implementation evidence are recorded in Plan 4's operator-directed display
 > change.
+>
+> **Planning-surface amendment (2026-11-30, operator-approved):** Two narrow
+> planning aids are approved beyond the insight-only baseline. Savings goals
+> (Thread #13) record customer-confirmed reserves and planned expenses with an
+> immutable movement ledger, and never read transactions. A category spending
+> plan (Thread #15) compares one standing planned amount per Expense category
+> with recorded spending for one supported reporting period on the Overview; it
+> stores no amounts per period, enforces no limit and changes no transaction,
+> category or report total. Both are planning aids, not a budgeting system:
+> envelopes, rollover, per-period or per-account plans, income or transfer
+> budgets, alerts, spending limits, automatic adjustment, financial advice,
+> multi-currency and forecasts remain excluded. Thread #13's Requirement version
+> 2 and Thread #15's Requirement version 2 are the accepted authority for these
+> two surfaces. This amendment reconciles the earlier insight-only statements and
+> the 2026-10-30 MVP record; it does not rewrite that record, and every clause
+> not named here remains in force.
+>
+> **Plan suggestion amendment (2026-12-01, operator-approved):** The category
+> spending plan's editor may offer, per Expense category and without applying
+> it, the average recorded spending of the three complete calendar months before
+> the current month. The figure uses the comparison's recorded-spending rule and
+> is a hint the operator must explicitly apply to one category at a time; it
+> never fills, saves or adjusts a plan by itself. It does not change the
+> comparison, the standing-plan contract or the exclusions above, including
+> automatic adjustment.
+>
+> **Budgets surface amendment (2026-12-01, operator-approved):** The category
+> spending plan has its own page at `/budgets` and a sixth persistent
+> destination, after Goals. The Overview keeps a compact card that shows the
+> planned total, the recorded net and the difference for the selected period
+> with a link to the page; the plan editor and the full comparison live on the
+> page. The page carries only the period and salary-cycle choices, because the
+> comparison never uses Overview account, tag or direction filters. This
+> replaces the words "on the Overview" in the planning-surface amendment above;
+> the plan's behaviour, its comparison rules and every exclusion there remain in
+> force.
 
 ## 1. Executive summary
 
@@ -146,7 +182,9 @@ ZAR is the confirmed initial currency. Multi-currency and foreign exchange are f
 
 Two real FNB CSV exports and two Standard Bank PDF statements were supplied after the first draft. They confirm the intended first two automatic import presets—FNB CSV (ZIP or bare CSV) and text-based Standard Bank PDF—alongside generic CSV column mapping and format disambiguation in the initial release. Standard Bank PDF is currently deferred by the scope amendment above; FNB CSV and generic mapped CSV remain active.
 
-The product stops at insight. It does not budget, advise, aggregate bank feeds, track investments, or chat with the user.
+The product stops at insight plus the two approved planning aids, savings goals
+and a non-enforcing category spending plan. It does not enforce spending limits,
+advise, aggregate bank feeds, track investments, or chat with the user.
 
 **Tagline:** See where your money goes.
 
@@ -167,10 +205,10 @@ The product stops at insight. It does not budget, advise, aggregate bank feeds, 
 > - **Privacy and logging:** Financial descriptions, amounts, statement contents, user-defined category and tag names, statement preamble metadata, and raw filenames never appear in logs, audit events, or analytics (`SEC-4`), and raw uploaded files are discarded after commit or abandoned review (`SET-6`).
 > - **Immutability and lifecycle:** Source transaction `date`, `description`, and `amount` are immutable both in pre-commit review and after commit; invalid rows in review must be marked to be skipped (`IMP-5`). Post-commit transaction edits may change only `category`, `merchant tags`, and `hidden` state (`TXN-4`). A confirmed salary-cycle date is separate reporting metadata, not an edit of its source transaction, and survives source hiding/deletion under Section 7.3. Individual transactions are never deleted (hide and restore only), whereas a committed statement import may be hidden, restored, or permanently deleted with its transactions (`IMP-9`). Hiding and restoring a statement preserves individual transaction hide flags.
 > - **Exact arithmetic and reconciliation:** All monetary values are stored and aggregated as exact ZAR amounts without pre-aggregation rounding. Headline metrics use gross directional flows (`Money in`, `Money out`, and `Net`), excluding `Transfer`, `Excluded`, and `Hidden` transactions. Category breakdowns are mutually exclusive and sum to `Money in` and `Money out`; merchant-tag totals overlap when a transaction carries multiple tags and are never summed to headline totals (`OVR-11`).
-> - **Idempotency and scope boundaries:** Imports are atomic (`IMP-7`) and occurrence-aware idempotent per financial account (`DUP-12`), including hidden transactions unless their parent import was deleted. The MVP excludes OCR for scanned PDFs, multi-currency conversion, balance importing or reconciliation, automatic categorisation or auto-applied merchant tags, split transactions, budgets, financial advice, bank feeds, and whole-customer account deletion.
+> - **Idempotency and scope boundaries:** Imports are atomic (`IMP-7`) and occurrence-aware idempotent per financial account (`DUP-12`), including hidden transactions unless their parent import was deleted. The MVP excludes OCR for scanned PDFs, multi-currency conversion, balance importing or reconciliation, automatic categorisation or auto-applied merchant tags, split transactions, enforced budgets, financial advice, bank feeds, and whole-customer account deletion. The two non-enforcing planning aids in the 2026-11-30 amendment are the bounded exception to "budgets".
 >
 > **Here is observable success.**  
-> - **Positive behaviour:** A verified subscriber can create ZAR financial accounts, import the FNB CSV/ZIP and generic mapped CSV structures after confirming ZAR and statement start/end dates (Standard Bank PDF is deferred per the scope amendment), bulk-assign categories and multiple merchant tags across pages (`AC-CAT-2`), explicitly confirm salary-cycle starts without editing source transactions, and view Overview summary cards, bar-first charts, period comparisons, and coverage warnings that reconcile to the filtered transaction list and drill down with shared filters in salary-cycle, calendar and custom-date modes.
+> - **Positive behaviour:** A verified subscriber can create ZAR financial accounts, import the FNB CSV/ZIP and generic mapped CSV structures after confirming ZAR and statement start/end dates (Standard Bank PDF is deferred per the scope amendment), bulk-assign categories and multiple merchant tags across pages (`AC-CAT-2`), explicitly confirm salary-cycle starts without editing source transactions, view Overview summary cards, bar-first charts, period comparisons, and coverage warnings that reconcile to the filtered transaction list and drill down with shared filters in salary-cycle, calendar and custom-date modes, and record savings goals with a confirmed movement ledger. Under the 2026-11-30 amendment, comparing a standing per-category spending plan with recorded spending for one supported period is approved scope, not yet delivered.
 > - **Negative and failure behaviour:** Archive uploads with zero or multiple CSVs, nested archives, encrypted archives, path traversal, or oversized payloads, as well as scanned, password-protected, or unrecognized-layout PDFs, are rejected before commit with plain-language reasons and zero persisted records (`AC-IMP-10`, `AC-IMP-15`, `AC-IMP-20`). Invalid rows block commit until marked skipped (`AC-IMP-2`). Overlapping imports and retried commits create zero duplicate transactions (`AC-IMP-21`, `AC-IMP-23`). Stale concurrent edits are rejected without silent overwrite, and deleting a committed import removes only that statement's transactions and restores clean re-import eligibility.
 
 ## 2. Product vision and principles
@@ -200,7 +238,7 @@ The product should feel like a modern insights tool. It should not feel like acc
 
 ### Non-goals
 
-Argus is not a budgeting app, an accounting system, a tax tool, a financial adviser, an investment tracker, a bill-payment service, a credit-score product, or a bank aggregator. Direct bank connections, AI chat, and financial recommendations are outside the initial product. Adding any of them requires explicit product evidence that the insight workflow cannot succeed without it.
+Argus is not a budgeting app, an accounting system, a tax tool, a financial adviser, an investment tracker, a bill-payment service, a credit-score product, or a bank aggregator. Direct bank connections, AI chat, and financial recommendations are outside the initial product. Adding any of them requires explicit product evidence that the insight workflow cannot succeed without it. The two planning aids approved in the 2026-11-30 amendment do not make it a budgeting app: they record what the customer intends and compare it with recorded spending, and they enforce nothing.
 
 ## 3. Target users and problems
 
@@ -928,7 +966,7 @@ These are product-coherence corrections, not finance features:
 | Combined tag filters and tag merge | One-tag filtering and manual tags are enough for the first release; combined filters and merging add UI and reconciliation complexity. | Users have many overlapping tags and routinely need AND/OR filters or duplicate-tag cleanup. |
 | Line and area chart variants | Bar charts are the default and first priority; line charts add a second chart language and interaction model. | Bar charts prove insufficient for trend or distribution questions. |
 | Recurring transaction detection | Requires a defensible definition and several periods of data; false positives damage trust. | Users have enough history and repeatedly ask for subscription/recurring views. |
-| Budgets and envelopes | A different product model; the vision is insight, not enforcement. | Explicit user demand and a deliberate product strategy change. |
+| Envelopes and enforced budgets | A different product model; the vision is insight, not enforcement. The non-enforcing category spending plan approved on 2026-11-30 is the bounded exception. | Explicit user demand and a deliberate product strategy change. |
 | Multi-currency and FX | Requires exchange-rate sourcing, policy, and rounding decisions. | The target user regularly imports statements in more than one currency. |
 | Shared or household workspaces | Adds roles, permissions, and attribution. | A validated household use case. |
 | Split transactions | One transaction across multiple categories adds splitting and reconciliation complexity. | Users frequently report mixed-purpose transactions. |
@@ -944,7 +982,7 @@ These are product-coherence corrections, not finance features:
 
 ### 8.5 Explicit non-goals for the initial release
 
-- No budgets, envelopes, savings goals, or spending limits.
+- No envelopes, spending limits, rollover or enforced budgets. Savings goals and the non-enforcing category spending plan are the two approved narrow planning aids described in the 2026-11-30 amendment.
 - No investment, pension, crypto, or net-worth tracking.
 - No financial advice or personalised recommendations.
 - No direct bank integrations or account aggregation.
@@ -1306,7 +1344,7 @@ Fixed decisions:
 - Default salary-cycle reporting from explicitly confirmed workspace-wide receipt dates, calendar/custom alternatives, retained dates and explicit correction under Section 7.3. The same-date receipt question is resolved as one boundary per date with already-confirmed/no-change behaviour; no automatic salary/fixed-payday rules are implied.
 - A · Compact dashboard is the selected Overview direction; the broader refresh remains separate Thread #11. Every category and tag is listed individually, without an Other grouping, summed Other-tag amount or combined-tag filter.
 - Tagline: "See where your money goes".
-- Excluded from MVP: OCR for scanned PDFs, budgets, investments, financial advice, bank feeds, AI chat, split transactions, auto-categorisation, auto-applied merchant tags, combined tag filters, and whole-customer account deletion.
+- Excluded from MVP: OCR for scanned PDFs, enforced budgets and envelopes, investments, financial advice, bank feeds, AI chat, split transactions, auto-categorisation, auto-applied merchant tags, combined tag filters, and whole-customer account deletion. The savings goals and non-enforcing category spending plan approved in the 2026-11-30 amendment are later additions, not MVP scope.
 
 Working defaults for the plan: file and page limits (10 MB, 20,000 rows, 200 PDF pages), refund and transfer representation, default seeded categories and empty initial tags, admin restriction, credit-card sign handling, concurrency warnings on stale metadata edits, the landing-page rewrite, single-tag filter scope, additive/subtractive bulk tag behaviour, and Chart view placement as a tab within Overview. Section 12.4 records each default; period modes, date ranges/comparisons and the Overview direction are explicit operator decisions under the 2026-11-14 amendment, not unselected planning defaults.
 

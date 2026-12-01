@@ -362,3 +362,27 @@ public sealed class SavingsGoalEntry
     public Guid? ReversesEntryId { get; set; }
     public DateTime RecordedAt { get; set; }
 }
+
+/// <summary>
+/// One customer-level revision for the standing category plan. The row remains
+/// after every amount is cleared so an old save revision can never become
+/// current again.
+/// </summary>
+public sealed class BudgetPlanState
+{
+    public Guid CustomerId { get; set; }
+    public long Revision { get; set; }
+}
+
+/// <summary>
+/// One standing planned amount for an owned Expense category. Absence of the
+/// row means no plan; the amount is not stored per account or period.
+/// </summary>
+public sealed class CategoryBudgetPlan
+{
+    public Guid CustomerId { get; set; }
+    public Guid CategoryId { get; set; }
+    public string CategoryKind { get; set; } = string.Empty;
+    public decimal PlannedAmount { get; set; }
+    public long ChangedRevision { get; set; }
+}

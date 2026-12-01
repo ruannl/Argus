@@ -10,9 +10,10 @@ public static class ReportingClock
 {
     public const string TimeZoneId = "Africa/Johannesburg";
 
-    public static DateOnly Today(TimeProvider timeProvider)
+    public static DateOnly Today(TimeProvider timeProvider) => Today(timeProvider.GetUtcNow());
+
+    public static DateOnly Today(DateTimeOffset utcNow)
     {
-        DateTimeOffset utcNow = timeProvider.GetUtcNow();
         TimeZoneInfo zone;
         try
         {

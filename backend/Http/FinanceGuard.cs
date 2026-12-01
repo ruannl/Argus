@@ -80,7 +80,7 @@ public sealed class FinanceGuard(AppSettings settings, Store store, RateLimiter 
         }
         catch (Exception exception)
         {
-            logger.LogError(exception, "finance_operation_failed operation={Operation} error_class={ErrorClass}", operation, exception.GetType().Name);
+            logger.LogError("finance_operation_failed operation={Operation} error_class={ErrorClass}", operation, exception.GetType().Name);
             return Errors.Internal();
         }
     }

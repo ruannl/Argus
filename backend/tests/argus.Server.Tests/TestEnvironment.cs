@@ -1,4 +1,5 @@
 using System.Net;
+using argus.Server.Budgets;
 using argus.Server.Data;
 using argus.Server.Goals;
 using argus.Server.Imports;
@@ -272,12 +273,14 @@ public sealed class KitFactory : WebApplicationFactory<Program>
     internal KitFactory(IImportFaultInjector? faultInjector,
                         ITransactionFaultInjector? transactionFaultInjector,
                         IReportFaultInjector? reportFaultInjector,
-                        IGoalFaultInjector? goalFaultInjector = null)
+                        IGoalFaultInjector? goalFaultInjector = null,
+                        IBudgetFaultInjector? budgetFaultInjector = null)
     {
         FaultInjector = faultInjector;
         TransactionFaultInjector = transactionFaultInjector;
         ReportFaultInjector = reportFaultInjector;
         GoalFaultInjector = goalFaultInjector;
+        BudgetFaultInjector = budgetFaultInjector;
         TestEnvironment.Configure();
     }
 
@@ -288,6 +291,8 @@ public sealed class KitFactory : WebApplicationFactory<Program>
     public IReportFaultInjector? ReportFaultInjector { get; }
 
     public IGoalFaultInjector? GoalFaultInjector { get; }
+
+    public IBudgetFaultInjector? BudgetFaultInjector { get; }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -304,6 +309,8 @@ public sealed class KitFactory : WebApplicationFactory<Program>
             services.AddSingleton<IReportFaultInjector>(ReportFaultInjector ?? NoopReportFaultInjector.Instance);
             services.RemoveAll<IGoalFaultInjector>();
             services.AddSingleton<IGoalFaultInjector>(GoalFaultInjector ?? NoopGoalFaultInjector.Instance);
+            services.RemoveAll<IBudgetFaultInjector>();
+            services.AddSingleton<IBudgetFaultInjector>(BudgetFaultInjector ?? NoopBudgetFaultInjector.Instance);
 
             // Background cleanup runs immediately on host start. Sharing one
             // database with parallel resets would let it fight a TRUNCATE, so

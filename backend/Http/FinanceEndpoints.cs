@@ -1,3 +1,4 @@
+using argus.Server.Budgets;
 using argus.Server.Data;
 
 namespace argus.Server.Http;
@@ -218,16 +219,33 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
             {
                 return Errors.NotFound();
             }
-
-            var parsed = await JsonBody.ReadAsync<UpdateCategoryRequest>(context.Request, cancellationToken);
-            if (!parsed.Parsed)
+            if (RequestInput.HasQuery(context.Request))
             {
                 return Errors.InvalidRequest();
             }
 
-            var outcome = await financeStore.UpdateCategoryAsync(authority!, id.Value, parsed.Value!.DisplayName, parsed.Value.Kind, parsed.Value.ConfirmKindChange ?? false, cancellationToken);
+            (byte[]? body, bool tooLarge) = await BudgetJson.ReadBoundedBodyAsync(context.Request, cancellationToken);
+            if (tooLarge)
+            {
+                return Errors.RequestTooLarge();
+            }
+            if (body is null ||
+                !BudgetJson.TryParseCategoryPatch(body, out CategoryPatchRequest? parsed, out _) ||
+                !BudgetJson.TryParseImpactHeader(context.Request.Headers[Brand.BudgetImpactHeader], id.Value, out BudgetImpactRequest impact, out _))
+            {
+                return Errors.InvalidRequest();
+            }
 
-            return CategoryResult(outcome, authority!.CustomerId, "audit.finance_category_updated", created: false);
+            var outcome = await financeStore.UpdateCategoryAsync(
+                authority!,
+                id.Value,
+                parsed!.DisplayName,
+                parsed.Kind,
+                parsed.ConfirmKindChange,
+                impact,
+                cancellationToken);
+
+            return CategoryResult(outcome, authority!.CustomerId, "audit.finance_category_updated", created: false, includeRemovedAmount: true);
         }, "categories_update");
 
     private Task<IResult> ArchiveCategoryAsync(HttpContext context, CancellationToken cancellationToken) =>
@@ -270,16 +288,40 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
             {
                 return Errors.NotFound();
             }
+            if (RequestInput.HasQuery(context.Request) || RequestInput.HasBody(context.Request))
+            {
+                return Errors.InvalidRequest();
+            }
 
-            var outcome = await financeStore.DeleteCategoryAsync(authority!, id.Value, cancellationToken);
+            if (!BudgetJson.TryParseImpactHeader(context.Request.Headers[Brand.BudgetImpactHeader], id.Value, out BudgetImpactRequest impact, out _))
+            {
+                return Errors.InvalidRequest();
+            }
+
+            var outcome = await financeStore.DeleteCategoryAsync(authority!, id.Value, impact, cancellationToken);
 
             switch (outcome)
             {
                 case CategoryDeleteOutcome.Success success:
-                    _audit.LogInformation("audit.finance_category_deleted customer_id={CustomerId} category_id={CategoryId} reassigned_count={ReassignedCount}", authority!.CustomerId, id.Value, success.ReassignedTransactionCount);
-                    return Results.Json(new { deleted = true, reassigned_transaction_count = success.ReassignedTransactionCount, uncategorised_category_id = success.UncategorisedCategoryId, });
+                    _audit.LogInformation(
+                        "audit.finance_category_deleted customer_id={CustomerId} category_id={CategoryId} reassigned_count={ReassignedCount} budget_plan_removed={BudgetPlanRemoved}",
+                        authority!.CustomerId,
+                        id.Value,
+                        success.ReassignedTransactionCount,
+                        success.RemovedPlannedAmount is not null);
+                    return Results.Json(new
+                    {
+                        deleted = true,
+                        reassigned_transaction_count = success.ReassignedTransactionCount,
+                        uncategorised_category_id = success.UncategorisedCategoryId,
+                        removed_planned_amount = success.RemovedPlannedAmount is { } amount ? BudgetMoney.Format(amount) : null,
+                    });
                 case CategoryDeleteOutcome.SystemCategoryImmutable:
                     return Errors.SystemCategoryImmutable();
+                case CategoryDeleteOutcome.BudgetImpactConfirmationRequired:
+                    return BudgetError(BudgetErrorCodes.ImpactConfirmationRequired);
+                case CategoryDeleteOutcome.BudgetImpactChanged:
+                    return BudgetError(BudgetErrorCodes.ImpactChanged);
                 case CategoryDeleteOutcome.NotFound:
                     return Errors.NotFound();
                 default:
@@ -290,12 +332,35 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
     private IResult CategoryResult(CategoryOutcome outcome,
                                    Guid customerId,
                                    string auditEvent,
-                                   bool created)
+                                   bool created,
+                                   bool includeRemovedAmount = false)
     {
         switch (outcome)
         {
             case CategoryOutcome.Success success:
-                _audit.LogInformation("{AuditEvent} customer_id={CustomerId} category_id={CategoryId} kind={Kind}", auditEvent, customerId, success.Category.Id, success.Category.Kind);
+                _audit.LogInformation(
+                    "{AuditEvent} customer_id={CustomerId} category_id={CategoryId} kind={Kind} budget_plan_removed={BudgetPlanRemoved}",
+                    auditEvent,
+                    customerId,
+                    success.Category.Id,
+                    success.Category.Kind,
+                    success.RemovedPlannedAmount is not null);
+                if (includeRemovedAmount)
+                {
+                    return Results.Json(new
+                    {
+                        success.Category.Id,
+                        success.Category.DisplayName,
+                        success.Category.Kind,
+                        success.Category.IsSystem,
+                        success.Category.IsDefault,
+                        success.Category.IsArchived,
+                        success.Category.TransactionCount,
+                        CreatedAt = Timestamps.Format(success.Category.CreatedAt),
+                        UpdatedAt = Timestamps.Format(success.Category.UpdatedAt),
+                        RemovedPlannedAmount = success.RemovedPlannedAmount is { } amount ? BudgetMoney.Format(amount) : null,
+                    }, statusCode: created ? 201 : 200);
+                }
                 return Results.Json(FinanceCategoryResponse.From(success.Category), statusCode: created ? 201 : 200);
             case CategoryOutcome.InvalidName:
             case CategoryOutcome.InvalidKind:
@@ -306,12 +371,19 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
                 return Errors.SystemCategoryImmutable();
             case CategoryOutcome.KindChangeConfirmationRequired:
                 return Errors.KindChangeConfirmationRequired();
+            case CategoryOutcome.BudgetImpactConfirmationRequired:
+                return BudgetError(BudgetErrorCodes.ImpactConfirmationRequired);
+            case CategoryOutcome.BudgetImpactChanged:
+                return BudgetError(BudgetErrorCodes.ImpactChanged);
             case CategoryOutcome.NotFound:
                 return Errors.NotFound();
             default:
                 return Errors.Internal();
         }
     }
+
+    private static IResult BudgetError(string code) =>
+        Results.Json(new { error = code }, statusCode: BudgetErrorCodes.StatusFor(code));
 
     // --- Merchant tags -----------------------------------------------------
 

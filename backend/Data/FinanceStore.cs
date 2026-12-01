@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text;
+using argus.Server.Budgets;
 using argus.Server.Data.Entities;
 using Microsoft.EntityFrameworkCore;
 
@@ -55,7 +56,7 @@ public abstract record AccountOutcome
 
 public abstract record CategoryOutcome
 {
-    public sealed record Success(CategoryRecord Category) : CategoryOutcome;
+    public sealed record Success(CategoryRecord Category, decimal? RemovedPlannedAmount = null) : CategoryOutcome;
 
     public sealed record InvalidName : CategoryOutcome;
 
@@ -68,15 +69,25 @@ public abstract record CategoryOutcome
     public sealed record SystemCategoryImmutable : CategoryOutcome;
 
     public sealed record KindChangeConfirmationRequired : CategoryOutcome;
+
+    public sealed record BudgetImpactConfirmationRequired : CategoryOutcome;
+
+    public sealed record BudgetImpactChanged : CategoryOutcome;
 }
 
 public abstract record CategoryDeleteOutcome
 {
-    public sealed record Success(long ReassignedTransactionCount, Guid UncategorisedCategoryId) : CategoryDeleteOutcome;
+    public sealed record Success(long ReassignedTransactionCount,
+                                 Guid UncategorisedCategoryId,
+                                 decimal? RemovedPlannedAmount = null) : CategoryDeleteOutcome;
 
     public sealed record NotFound : CategoryDeleteOutcome;
 
     public sealed record SystemCategoryImmutable : CategoryDeleteOutcome;
+
+    public sealed record BudgetImpactConfirmationRequired : CategoryDeleteOutcome;
+
+    public sealed record BudgetImpactChanged : CategoryDeleteOutcome;
 }
 
 public abstract record MerchantTagOutcome
@@ -118,7 +129,7 @@ public abstract record MerchantTagDeleteOutcome
 /// Customer-scoped financial-entity persistence. Every query and write filters
 /// on <c>customer_id</c>; no read or write can reach another customer's row.
 /// </summary>
-public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactory)
+public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactory, IBudgetFaultInjector faultInjector)
 {
     public const int MaxNameRunes = 80;
     public const int MaxMerchantAliases = 100;
@@ -469,6 +480,7 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
                                                            string? displayName,
                                                            string? kind,
                                                            bool confirmKindChange,
+                                                           BudgetImpactRequest impact,
                                                            CancellationToken cancellationToken = default)
     {
         Guid customerId = authority.CustomerId;
@@ -483,6 +495,7 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
         }
 
         await using var scope = await CustomerDbScope.OpenExclusiveAsync(contextFactory, authority, cancellationToken);
+        faultInjector.ScopeOpened("category_scope", scope.Context);
         await CategoryDefaults.EnsureSeededAsync(scope.Context, customerId, customerLocked: true, cancellationToken);
         var context = scope.Context;
         Category? category = await LockCategoryAsync(context, customerId, id, cancellationToken);
@@ -497,6 +510,45 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
         if (!string.Equals(category.Kind, kind, StringComparison.Ordinal) && !confirmKindChange)
         {
             return new CategoryOutcome.KindChangeConfirmationRequired();
+        }
+
+        bool leavingExpense = string.Equals(category.Kind, "Expense", StringComparison.Ordinal) &&
+                              !string.Equals(kind, "Expense", StringComparison.Ordinal);
+        if (impact.Present && !leavingExpense)
+        {
+            return new CategoryOutcome.BudgetImpactChanged();
+        }
+
+        decimal? removedAmount = null;
+        if (leavingExpense)
+        {
+            var plan = await context.CategoryBudgetPlans
+                .AsNoTracking()
+                .Where(item => item.CustomerId == customerId && item.CategoryId == id)
+                .Select(item => new { item.PlannedAmount, item.ChangedRevision })
+                .SingleOrDefaultAsync(cancellationToken);
+            if (plan is not null)
+            {
+                if (!impact.Present)
+                {
+                    return new CategoryOutcome.BudgetImpactConfirmationRequired();
+                }
+                if (!ImpactMatches(impact, id, plan.ChangedRevision))
+                {
+                    return new CategoryOutcome.BudgetImpactChanged();
+                }
+
+                removedAmount = plan.PlannedAmount;
+                await context.CategoryBudgetPlans
+                    .Where(item => item.CustomerId == customerId && item.CategoryId == id)
+                    .ExecuteDeleteAsync(cancellationToken);
+            }
+            else if (impact.Present && !ImpactIsAbsent(impact))
+            {
+                return new CategoryOutcome.BudgetImpactChanged();
+            }
+
+            _ = await BudgetPlanRevision.NextAsync(context, customerId, cancellationToken);
         }
 
         try
@@ -517,9 +569,12 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
         }
 
         CategoryRecord? updated = await FindCategoryAsync(context, customerId, id, cancellationToken);
+        faultInjector.BeforeCommit("category_update", customerId);
         await scope.CommitAsync(cancellationToken);
 
-        return updated is null ? new CategoryOutcome.NotFound() : new CategoryOutcome.Success(updated);
+        return updated is null
+            ? new CategoryOutcome.NotFound()
+            : new CategoryOutcome.Success(updated, removedAmount);
     }
 
     /// <summary>Archive or restore. Repeating the same transition is an idempotent success.</summary>
@@ -530,6 +585,7 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
     {
         Guid customerId = authority.CustomerId;
         await using var scope = await CustomerDbScope.OpenExclusiveAsync(contextFactory, authority, cancellationToken);
+        faultInjector.ScopeOpened("category_scope", scope.Context);
         await CategoryDefaults.EnsureSeededAsync(scope.Context, customerId, customerLocked: true, cancellationToken);
         var context = scope.Context;
         Category? category = await LockCategoryAsync(context, customerId, id, cancellationToken);
@@ -565,10 +621,14 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
     /// to the customer's system <c>Uncategorised</c> bucket. No transaction row
     /// is ever deleted.
     /// </summary>
-    public async Task<CategoryDeleteOutcome> DeleteCategoryAsync(FinanceAuthority authority, Guid id, CancellationToken cancellationToken = default)
+    public async Task<CategoryDeleteOutcome> DeleteCategoryAsync(FinanceAuthority authority,
+                                                                 Guid id,
+                                                                 BudgetImpactRequest impact,
+                                                                 CancellationToken cancellationToken = default)
     {
         Guid customerId = authority.CustomerId;
         await using var scope = await CustomerDbScope.OpenExclusiveAsync(contextFactory, authority, cancellationToken);
+        faultInjector.ScopeOpened("category_scope", scope.Context);
         await CategoryDefaults.EnsureSeededAsync(scope.Context, customerId, customerLocked: true, cancellationToken);
         var context = scope.Context;
         Category? category = await LockCategoryAsync(context, customerId, id, cancellationToken);
@@ -579,6 +639,39 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
         if (category.IsSystem)
         {
             return new CategoryDeleteOutcome.SystemCategoryImmutable();
+        }
+
+        bool wasExpense = string.Equals(category.Kind, "Expense", StringComparison.Ordinal);
+        var plan = await context.CategoryBudgetPlans
+            .AsNoTracking()
+            .Where(item => item.CustomerId == customerId && item.CategoryId == id)
+            .Select(item => new { item.PlannedAmount, item.ChangedRevision })
+            .SingleOrDefaultAsync(cancellationToken);
+        decimal? removedAmount = null;
+        if (plan is not null)
+        {
+            if (!impact.Present)
+            {
+                return new CategoryDeleteOutcome.BudgetImpactConfirmationRequired();
+            }
+            if (!ImpactMatches(impact, id, plan.ChangedRevision))
+            {
+                return new CategoryDeleteOutcome.BudgetImpactChanged();
+            }
+
+            removedAmount = plan.PlannedAmount;
+            await context.CategoryBudgetPlans
+                .Where(item => item.CustomerId == customerId && item.CategoryId == id)
+                .ExecuteDeleteAsync(cancellationToken);
+        }
+        else if (impact.Present && !ImpactIsAbsent(impact))
+        {
+            return new CategoryDeleteOutcome.BudgetImpactChanged();
+        }
+
+        if (wasExpense)
+        {
+            _ = await BudgetPlanRevision.NextAsync(context, customerId, cancellationToken);
         }
 
         Guid? uncategorisedId = await context.Categories
@@ -612,12 +705,22 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
         await context.Categories
             .Where(item => item.CustomerId == customerId && item.Id == id)
             .ExecuteDeleteAsync(cancellationToken);
+        faultInjector.BeforeCommit("category_delete", customerId);
         await scope.CommitAsync(cancellationToken);
 
-        return new CategoryDeleteOutcome.Success(reassigned, uncategorisedId.Value);
+        return new CategoryDeleteOutcome.Success(reassigned, uncategorisedId.Value, removedAmount);
     }
 
-    private static IQueryable<CategoryRecord> CategoryRecords(ArgusDbContext context, Guid customerId, Guid? id = null)
+    private static bool ImpactMatches(BudgetImpactRequest impact, Guid categoryId, long? revision) =>
+        impact.Present &&
+        impact.Confirmation is { } confirmation &&
+        confirmation.CategoryId == categoryId &&
+        confirmation.Revision == revision;
+
+    private static bool ImpactIsAbsent(BudgetImpactRequest impact) =>
+        impact.Present && impact.Confirmation is { Revision: null };
+
+    internal static IQueryable<CategoryRecord> CategoryRecords(ArgusDbContext context, Guid customerId, Guid? id = null)
     {
         IQueryable<Category> query = context.Categories
             .AsNoTracking()

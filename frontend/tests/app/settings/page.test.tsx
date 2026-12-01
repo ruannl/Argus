@@ -34,6 +34,7 @@ vi.mock("@/lib/server/finance-actions", () => ({
   createMerchantTagAction: vi.fn(),
   deleteCategoryAction: vi.fn(),
   deleteMerchantTagAction: vi.fn(),
+  getCategoryBudgetImpactAction: vi.fn(),
   renameAccountAction: vi.fn(),
   restoreAccountAction: vi.fn(),
   restoreCategoryAction: vi.fn(),
@@ -46,6 +47,7 @@ vi.mock("@/lib/server/finance-actions", () => ({
 import { redirect } from "next/navigation";
 
 import SettingsPage from "@/app/settings/page";
+import { clearCategoryMutationNotice } from "@/app/settings/category-mutation-notice";
 import { auth } from "@/auth";
 import {
   getCurrentAccount,
@@ -54,7 +56,14 @@ import {
   listMerchantAliases,
   listMerchantTags,
 } from "@/lib/server/backend-client";
-import { createAccountAction, createMerchantTagAction } from "@/lib/server/finance-actions";
+import {
+  archiveCategoryAction,
+  createAccountAction,
+  createMerchantTagAction,
+  deleteCategoryAction,
+  getCategoryBudgetImpactAction,
+  updateCategoryAction,
+} from "@/lib/server/finance-actions";
 import { deleteAliasAction } from "@/lib/server/alias-actions";
 
 const account = {
@@ -174,6 +183,7 @@ function activePanel(): HTMLElement {
 
 describe("settings page", () => {
   beforeEach(() => {
+    clearCategoryMutationNotice();
     vi.mocked(auth).mockReset();
     vi.mocked(getCurrentAccount).mockReset();
     vi.mocked(listFinancialAccounts).mockReset();
@@ -182,6 +192,8 @@ describe("settings page", () => {
     vi.mocked(listMerchantTags).mockReset();
     vi.mocked(createAccountAction).mockReset();
     vi.mocked(createMerchantTagAction).mockReset();
+    vi.mocked(getCategoryBudgetImpactAction).mockReset();
+    vi.mocked(updateCategoryAction).mockReset();
     vi.mocked(deleteAliasAction).mockReset();
     vi.mocked(redirect).mockReset();
     vi.mocked(listMerchantAliases).mockResolvedValue({
@@ -507,6 +519,154 @@ describe("settings page", () => {
 
     expect(screen.getByText("Changing the kind affects your totals")).toBeInTheDocument();
     expect(screen.getByLabelText("I understand and want to change the kind.")).toBeInTheDocument();
+  });
+
+  it("previews the plan amount and announces the removed amount", async () => {
+    signedIn();
+    loadedWorkspace();
+    vi.mocked(getCategoryBudgetImpactAction).mockResolvedValue({
+      ok: true,
+      message: "Plan amount loaded.",
+      value: {
+        category: groceries,
+        planned_amount: "5000.00",
+        confirmation: "category-groceries:1",
+      },
+    });
+    vi.mocked(updateCategoryAction).mockResolvedValue({
+      ok: true,
+      message: "Category updated. R 5 000.00 planned amount removed.",
+    });
+    const user = userEvent.setup();
+
+    render(await SettingsPage());
+    await openTab(user, "Categories");
+    await user.click(screen.getByRole("button", { name: "Edit Groceries" }));
+    await user.selectOptions(screen.getByLabelText("Kind for Groceries"), "Income");
+
+    expect(await screen.findByText(/current planned amount is/)).toBeInTheDocument();
+    expect(screen.getByText(/R 5 000\.00/)).toBeInTheDocument();
+
+    await user.tab();
+    expect(screen.getByLabelText("I understand and want to change the kind.")).toHaveFocus();
+    await user.keyboard(" ");
+    await user.tab();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Save category" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    await waitFor(() =>
+      expect(
+        screen.getByText("Groceries: Category updated. R 5 000.00 planned amount removed."),
+      ).toBeInTheDocument(),
+    );
+  });
+
+  it("locks a category kind change after an uncertain outcome until settings are reloaded", async () => {
+    signedIn();
+    loadedWorkspace();
+    vi.mocked(getCategoryBudgetImpactAction).mockResolvedValue({
+      ok: true,
+      message: "Plan amount loaded.",
+      value: {
+        category: groceries,
+        planned_amount: "5000.00",
+        confirmation: "category-groceries:1",
+      },
+    });
+    vi.mocked(updateCategoryAction).mockResolvedValue({
+      ok: false,
+      message:
+        "We could not confirm whether that change was saved. Reload the current values before trying again.",
+      errorKind: "unknown_outcome",
+    });
+    const user = userEvent.setup();
+
+    render(await SettingsPage());
+    await openTab(user, "Categories");
+    await user.click(screen.getByRole("button", { name: "Edit Groceries" }));
+    await user.selectOptions(screen.getByLabelText("Kind for Groceries"), "Income");
+    await user.click(screen.getByLabelText("I understand and want to change the kind."));
+    const save = screen.getByRole("button", { name: "Save category" });
+    await user.click(save);
+
+    expect(
+      await screen.findByText(/could not confirm whether the last category change/),
+    ).toBeInTheDocument();
+    expect(save).toBeDisabled();
+    await user.click(save);
+    expect(updateCategoryAction).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("link", { name: "Reload settings" })).toHaveAttribute(
+      "href",
+      "/settings?tab=categories",
+    );
+  });
+
+  it("locks the category row when the action reply itself is lost", async () => {
+    signedIn();
+    loadedWorkspace();
+    vi.mocked(getCategoryBudgetImpactAction).mockResolvedValue({
+      ok: true,
+      message: "Plan amount loaded.",
+      value: {
+        category: groceries,
+        planned_amount: "5000.00",
+        confirmation: "category-groceries:1",
+      },
+    });
+    vi.mocked(archiveCategoryAction).mockRejectedValue(new Error("lost reply"));
+    const user = userEvent.setup();
+
+    render(await SettingsPage());
+    await openTab(user, "Categories");
+    await user.click(screen.getByRole("button", { name: "Edit Groceries" }));
+    await user.click(screen.getByRole("button", { name: "Archive Groceries" }));
+
+    expect(
+      await screen.findByText(/could not confirm whether the last category change/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Archive Groceries" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: "Reload settings" })).toHaveAttribute(
+      "href",
+      "/settings?tab=categories",
+    );
+  });
+
+  it("locks destructive category deletion after an uncertain outcome", async () => {
+    signedIn();
+    loadedWorkspace();
+    vi.mocked(getCategoryBudgetImpactAction).mockResolvedValue({
+      ok: true,
+      message: "Plan amount loaded.",
+      value: {
+        category: groceries,
+        planned_amount: "5000.00",
+        confirmation: "category-groceries:1",
+      },
+    });
+    vi.mocked(deleteCategoryAction).mockResolvedValue({
+      ok: false,
+      message:
+        "We could not confirm whether that change was saved. Reload the current values before trying again.",
+      errorKind: "unknown_outcome",
+    });
+    const user = userEvent.setup();
+
+    render(await SettingsPage());
+    await openTab(user, "Categories");
+    await user.click(screen.getByRole("button", { name: "Edit Groceries" }));
+    const editor = document.getElementById("category-editor-category-groceries")!;
+    await user.click(within(editor).getAllByText("Delete category", { exact: true })[0]);
+    expect(await within(editor).findByText(/current planned amount is/)).toBeInTheDocument();
+    const confirm = within(editor).getByRole("button", { name: "Confirm delete category" });
+    await user.click(confirm);
+
+    expect(
+      await within(editor).findByText(/could not confirm whether the last category change/),
+    ).toBeInTheDocument();
+    expect(confirm).toBeDisabled();
+    await user.click(confirm);
+    expect(deleteCategoryAction).toHaveBeenCalledTimes(1);
   });
 
   it("states the exact reassignment count in the category delete confirmation", async () => {
