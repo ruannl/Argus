@@ -240,6 +240,7 @@ describe("transaction server actions", () => {
     expect(revalidatePath).toHaveBeenCalledWith("/imports");
     expect(revalidatePath).toHaveBeenCalledWith("/settings");
     expect(revalidatePath).toHaveBeenCalledWith("/home");
+    expect(revalidatePath).toHaveBeenCalledWith("/budgets");
   });
 
   it("validates bulk selection before preparing", async () => {
