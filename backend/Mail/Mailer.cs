@@ -29,13 +29,29 @@ public interface IMailer
 /// failures are logged, never surfaced to the caller: the account flows stay
 /// non-enumerating.
 /// </summary>
-public sealed class ResendMailer(AppSettings settings, ILogger<ResendMailer> logger) : IMailer
+public sealed class ResendMailer : IMailer
 {
     private const string Endpoint = "https://api.resend.com/emails";
     internal const int AntiEnumerationPadMs = 750;
     private const int NetworkTimeoutMs = 2000;
 
-    private static readonly HttpClient _client = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private static readonly HttpClient _sharedClient = new() { Timeout = Timeout.InfiniteTimeSpan };
+
+    private readonly AppSettings _settings;
+    private readonly ILogger<ResendMailer> _logger;
+    private readonly HttpClient _client;
+
+    public ResendMailer(AppSettings settings, ILogger<ResendMailer> logger)
+        : this(settings, logger, _sharedClient)
+    {
+    }
+
+    internal ResendMailer(AppSettings settings, ILogger<ResendMailer> logger, HttpClient client)
+    {
+        _settings = settings;
+        _logger = logger;
+        _client = client;
+    }
 
     public Task SendVerificationAsync(string recipient,
                                       string rawToken,
@@ -98,7 +114,7 @@ public sealed class ResendMailer(AppSettings settings, ILogger<ResendMailer> log
         var pad = Task.Delay(AntiEnumerationPadMs, CancellationToken.None);
         try
         {
-            string payload = System.Text.Json.JsonSerializer.Serialize(new { from = settings.ResendFrom, to = new[] { recipient }, subject, text, html, });
+            string payload = System.Text.Json.JsonSerializer.Serialize(new { from = _settings.ResendFrom, to = new[] { recipient }, subject, text, html, });
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(NetworkTimeoutMs);
@@ -107,17 +123,19 @@ public sealed class ResendMailer(AppSettings settings, ILogger<ResendMailer> log
             {
                 Content = new StringContent(payload, Encoding.UTF8, "application/json"),
             };
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ResendApiKey);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _settings.ResendApiKey);
 
             using var response = await _client.SendAsync(request, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
-                logger.LogWarning("mailer.resend_rejected status={Status} recipient={Recipient}", (int)response.StatusCode, recipient);
+                // The recipient is account data; a rejected delivery is
+                // identified by status alone so mail logs stay non-identifying.
+                _logger.LogWarning("mailer.resend_rejected status={Status}", (int)response.StatusCode);
             }
         }
         catch (Exception exception)
         {
-            logger.LogWarning(exception, "mailer.resend_unavailable recipient={Recipient}", recipient);
+            _logger.LogWarning("mailer.resend_unavailable error_class={ErrorClass}", exception.GetType().Name);
         }
         finally
         {
