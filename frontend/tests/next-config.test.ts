@@ -30,3 +30,15 @@ describe("development request logging", () => {
     expect(ignored("/settings?tab=categories")).toBe(false);
   });
 });
+
+describe("security headers", () => {
+  it("locks base-uri so an injected <base> cannot redirect relative URLs", async () => {
+    const groups = await nextConfig.headers?.();
+    const csp = groups
+      ?.flatMap((group) => group.headers)
+      .find((header) => header.key === "Content-Security-Policy")?.value;
+
+    expect(csp).toContain("base-uri 'none'");
+    expect(csp).not.toContain("base-uri 'self'");
+  });
+});

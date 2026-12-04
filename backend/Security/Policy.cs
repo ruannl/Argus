@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Reflection;
 using System.Text;
 
@@ -11,6 +12,8 @@ namespace argus.Server.Security;
 /// </summary>
 public sealed class Policy
 {
+    public const int MinimumPasswordLength = 12;
+
     private readonly HashSet<string> _commonPasswords;
 
     public Policy()
@@ -33,6 +36,10 @@ public sealed class Policy
     }
 
     public int CommonPasswordCount => _commonPasswords.Count;
+
+    /// <summary>Entries that can match an allowed password: the deny list is
+    /// only effective for values at least as long as the minimum.</summary>
+    public int CommonPasswordCountAtMinimumLength => _commonPasswords.Count(value => value.EnumerateRunes().Count() >= MinimumPasswordLength);
 
     public string? CanonicalizeEmail(string? email)
     {
@@ -63,7 +70,7 @@ public sealed class Policy
             return false;
         }
 
-        if (password.EnumerateRunes().Count() < 12)
+        if (password.EnumerateRunes().Count() < MinimumPasswordLength)
         {
             return false;
         }
