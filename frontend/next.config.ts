@@ -25,7 +25,8 @@ const securityHeaders = [
       "font-src 'self'",
       "connect-src 'self'",
       "object-src 'none'",
-      "base-uri 'self'",
+      // ASVS 5.0.0 3.4.3 expects base-uri 'none'; no page needs a <base> tag.
+      "base-uri 'none'",
       "form-action 'self'",
       "frame-ancestors 'none'",
     ].join("; "),

@@ -23,7 +23,9 @@ public sealed class ConfigurationAndPolicyTests
     public void PasswordPolicy_EnforcesLengthCommonListAndUnicodeCount()
     {
         Policy policy = new Policy();
-        Assert.True(policy.CommonPasswordCount >= 1000);
+        Assert.True(policy.CommonPasswordCount >= 3000);
+        Assert.True(policy.CommonPasswordCountAtMinimumLength >= 3000,
+                    $"only {policy.CommonPasswordCountAtMinimumLength} deny-list entries reach {Policy.MinimumPasswordLength} characters");
 
         Assert.False(policy.ValidatePassword(null));
         Assert.False(policy.ValidatePassword("short"));
