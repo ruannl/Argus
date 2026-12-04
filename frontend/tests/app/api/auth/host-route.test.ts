@@ -8,16 +8,16 @@ const handlers = vi.hoisted(() => ({
 vi.mock("@/auth", () => ({ handlers }));
 
 import { GET, POST } from "@/app/api/auth/[...nextauth]/route";
-import { canonicalHost, isForeignHost, requestHost } from "@/lib/server/auth-host";
+import { canonicalOrigin, isForeignHost, requestAuthority } from "@/lib/server/auth-host";
 
-const canonicalOrigin = "https://app.example.test";
+const canonicalOriginUrl = "https://app.example.test";
 
 function authRequest(headers: Record<string, string>): { headers: Headers } {
   return { headers: new Headers(headers) };
 }
 
 beforeEach(() => {
-  process.env.ARGUS_FRONTEND_URL = canonicalOrigin;
+  process.env.ARGUS_FRONTEND_URL = canonicalOriginUrl;
   delete process.env.ARGUS_AUTH_TRUST_HOST;
   handlers.GET.mockClear();
   handlers.POST.mockClear();
@@ -41,6 +41,7 @@ describe("auth route host rejection", () => {
 
     expect(response.status).toBe(400);
     expect(await response.text()).toBe("");
+    expect(response.headers.get("set-cookie")).toBeNull();
     expect(handlers.GET).not.toHaveBeenCalled();
   });
 
@@ -48,6 +49,25 @@ describe("auth route host rejection", () => {
     const response = await GET(authRequest({ host: "app.example.test.evil.test" }) as never);
 
     expect(response.status).toBe(400);
+  });
+
+  it("rejects a comma-delimited Host even when the first value is canonical", async () => {
+    const response = await GET(
+      authRequest({ host: "app.example.test, evil.example.test" }) as never,
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(handlers.GET).not.toHaveBeenCalled();
+  });
+
+  it("rejects a Host carrying userinfo or a path", async () => {
+    for (const host of ["user@app.example.test", "app.example.test/evil"]) {
+      const response = await GET(authRequest({ host }) as never);
+
+      expect(response.status).toBe(400);
+    }
+    expect(handlers.GET).not.toHaveBeenCalled();
   });
 
   it("rejects a foreign POST", async () => {
@@ -63,6 +83,23 @@ describe("auth route host rejection", () => {
     const response = await GET(authRequest({ host: "app.example.test" }) as never);
 
     expect(response.status).toBe(400);
+  });
+
+  it("accepts an explicit default port and normalises it away", async () => {
+    process.env.ARGUS_FRONTEND_URL = "https://app.example.test:443";
+
+    expect((await GET(authRequest({ host: "app.example.test:443" }) as never)).status).toBe(200);
+    expect(handlers.GET).toHaveBeenCalledTimes(1);
+
+    expect((await GET(authRequest({ host: "app.example.test" }) as never)).status).toBe(200);
+  });
+
+  it("keeps a non-default port part of the comparison", async () => {
+    process.env.ARGUS_FRONTEND_URL = "https://app.example.test:8443";
+
+    expect((await GET(authRequest({ host: "app.example.test:8443" }) as never)).status).toBe(200);
+    expect((await GET(authRequest({ host: "app.example.test" }) as never)).status).toBe(400);
+    expect((await GET(authRequest({ host: "app.example.test:443" }) as never)).status).toBe(400);
   });
 
   it("reads X-Forwarded-Host only in the explicit trusted-proxy mode", async () => {
@@ -88,24 +125,56 @@ describe("auth route host rejection", () => {
 
     expect((await GET(forged as never)).status).toBe(400);
   });
+
+  it("rejects an ambiguous forwarded host instead of trusting its prefix", async () => {
+    process.env.ARGUS_AUTH_TRUST_HOST = "true";
+
+    const ambiguous = authRequest({
+      host: "app.example.test",
+      "x-forwarded-host": "app.example.test, evil.example.test",
+    });
+
+    expect((await GET(ambiguous as never)).status).toBe(400);
+    expect(handlers.GET).not.toHaveBeenCalled();
+  });
 });
 
 describe("host policy helpers", () => {
-  it("normalises case and keeps the port", () => {
-    expect(canonicalHost("https://App.Example.Test:8443/path")).toBe("app.example.test:8443");
-    expect(canonicalHost("not a url")).toBeNull();
-    expect(canonicalHost(undefined)).toBeNull();
+  it("normalises case and keeps a non-default port", () => {
+    expect(canonicalOrigin("https://App.Example.Test:8443/path")).toEqual({
+      scheme: "https",
+      host: "app.example.test:8443",
+    });
   });
 
-  it("takes the first value of a comma-separated host list", () => {
-    expect(requestHost(new Headers({ host: "App.Example.Test, proxy" }), undefined)).toBe(
+  it("drops an explicit default port and rejects other schemes", () => {
+    expect(canonicalOrigin("https://app.example.test:443")).toEqual({
+      scheme: "https",
+      host: "app.example.test",
+    });
+    expect(canonicalOrigin("http://app.example.test:80")).toEqual({
+      scheme: "http",
+      host: "app.example.test",
+    });
+    expect(canonicalOrigin("ftp://app.example.test")).toBeNull();
+    expect(canonicalOrigin("not a url")).toBeNull();
+    expect(canonicalOrigin(undefined)).toBeNull();
+  });
+
+  it("returns only a single authority", () => {
+    expect(requestAuthority(new Headers({ host: "App.Example.Test" }), undefined)).toBe(
       "app.example.test",
     );
+    expect(requestAuthority(new Headers({ host: "a.test, b.test" }), undefined)).toBeNull();
+    expect(requestAuthority(new Headers(), undefined)).toBeNull();
   });
 
   it("treats a missing host as foreign", () => {
     expect(
-      isForeignHost(new Headers(), { frontendUrl: canonicalOrigin, trustHost: undefined }),
+      isForeignHost(new Headers(), {
+        frontendUrl: canonicalOriginUrl,
+        trustHost: undefined,
+      }),
     ).toBe(true);
   });
 });
