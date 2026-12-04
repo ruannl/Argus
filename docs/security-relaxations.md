@@ -32,8 +32,21 @@ separate product scope and is not claimed.
   the recovery request path applies a shared response floor that reduces, but
   does not eliminate, timing differences.
 - The session cookie is `HttpOnly`, `SameSite=Lax` and `Secure` in production.
-- State-changing requests require the trusted frontend's origin and session
-  proofs; the backend never treats a browser cookie alone as authorization.
+- Authenticated finance calls are authorized by the application secret and an
+  opaque session token; the backend never treats a browser cookie alone as
+  authorization.
+- A request that carries an `Origin` header must match the configured frontend
+  origin, and a mismatch is rejected. A request without an `Origin` header is
+  not authenticated by that check alone.
+- Public registration, verification and recovery paths accept unauthenticated
+  requests by design. They are bounded by rate limits, single-use tokens and
+  the shared response floor rather than by a session.
+
+**Rationale.** Password-only authentication is retained because multi-factor
+authentication is separate product scope and has not been authorised. The
+operator accepted this residual risk on 2026-11-13 as the disposition for
+Thread #9 finding 5. This document records that acceptance; it does not claim
+the ASVS reference is met.
 
 **Residual risk.** A stolen password can reach a customer's financial records
 without a second factor. The controls above raise the cost of guessing,
