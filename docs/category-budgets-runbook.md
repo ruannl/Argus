@@ -145,21 +145,26 @@ it locks the editor, until the current plan has been read through the same
 canonical reload. Uncategorised is a system bucket and never offers the control.
 
 Between the period line and the planned-categories table, a horizontal bar per
-planned category spans that category's planned amount: the filled part is
+planned category represents that category's planned amount: the filled part is
 recorded net spending, the remainder is the unspent plan, and spending over the
 plan extends beyond the bar in red. The fill is green while the category is
 within its plan, blue when recorded spending matches the plan exactly, and only
-the amount beyond the plan is red. A net refund draws no fill
-and is labelled as a refund, and a category with no recorded spending still
-shows its full planned bar. Categories follow the table's order, including
-archived ones, and the chart is omitted when no category carries a plan. The
-bars are decorative; a disclosure table carries the same planned, recorded and
-difference values. The planned total is its own card between that chart and the
+the amount beyond the plan is red. A net refund draws no fill and is labelled as
+a refund, and a category with no recorded spending still shows its full planned
+bar. All bars share one scale, set by the largest planned or recorded amount, and
+the chart states that scale from R 0.00 to its maximum; the longest bar therefore
+always spans the track and raising the largest amount moves the stated scale
+rather than that bar. Categories follow the table's order, including archived
+ones, and the chart is omitted when no category carries a plan. The bars are
+decorative; a disclosure table carries the same planned, recorded and difference
+values. The planned total is its own card between that chart and the
 planned-categories table, and it is omitted together with the chart when no
-category carries a plan. When the comparison read
-itself fails, the section offers a plan-only read and editor with no comparison,
-recorded amount or coverage value; it never substitutes zero or a carried-forward
-comparison.
+category carries a plan. When the comparison read itself fails, the section
+offers a plan-only read and editor with no comparison, recorded amount or
+coverage value; it never substitutes zero or a carried-forward comparison. While
+the plan editor holds unsaved amounts, the comparison states that it shows the
+saved plan and offers a save action, so the chart is never mistaken for a
+preview of an unsaved draft.
 
 The Budgets page lists categories first, then reads the comparison, so a fresh
 account's default roster exists before the plan is read. The page does not load

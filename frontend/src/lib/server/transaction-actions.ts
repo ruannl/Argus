@@ -300,7 +300,7 @@ async function sessionToken(): Promise<string | null> {
 }
 
 function revalidateWorkspace(transactionId?: string) {
-  for (const path of ["/transactions", "/imports", "/settings", "/home"]) {
+  for (const path of ["/transactions", "/imports", "/settings", "/home", "/budgets"]) {
     revalidatePath(path);
   }
   // Nested Overview detail and cycle pages refresh after transaction/import

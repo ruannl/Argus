@@ -73,7 +73,7 @@ function success(message: string): FinanceActionResult {
 }
 
 function revalidateWorkspace() {
-  for (const path of ["/settings", "/home", "/transactions", "/imports"]) {
+  for (const path of ["/settings", "/home", "/transactions", "/imports", "/budgets"]) {
     revalidatePath(path);
   }
   revalidatePath("/home", "layout");
