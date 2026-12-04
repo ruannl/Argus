@@ -17,12 +17,18 @@ the certificates, and the network boundary.
 3. **Cookies are secure in production.** The Auth.js session cookie is
    `httpOnly`, `sameSite=lax`, and `secure` when `NODE_ENV=production`. Do not
    disable that.
-4. **Host trust is explicit.** `ARGUS_AUTH_TRUST_HOST=true` is for local
-   development and trusted proxies that set `X-Forwarded-Host`. In production,
-   leave it unset: `ARGUS_FRONTEND_URL` is pinned as the Auth.js public URL, and
-   incoming request origins are rewritten to it, so a spoofed `Host` header
-   cannot change callbacks or cookies. Setting the variable to `false` rejects
-   every host and is not the production setting.
+4. **Host trust is explicit and the public host is enforced.** The Auth.js
+   route accepts a request only when its `Host` (or a trusted proxy's
+   `X-Forwarded-Host`) matches the host of `ARGUS_FRONTEND_URL`. Any other host
+   is rejected with an empty `400` before Auth.js runs, so the request never
+   reaches callback or cookie handling. `ARGUS_AUTH_TRUST_HOST=true` is for
+   local development and trusted proxies: the route then reads
+   `X-Forwarded-Host` first, so the proxy must strip or overwrite any
+   client-supplied value with the public host. Leave the variable unset in
+   production. `ARGUS_FRONTEND_URL` is also pinned as the Auth.js public URL, so
+   incoming request origins are rewritten to it as a second control. Setting
+   the variable to `false` makes Auth.js reject every host and is not the
+   production setting.
 5. **The runtime database URL is restricted and requires TLS off-localhost.**
    A non-local `ARGUS_DATABASE_URL` without a password, or without
    `sslmode=require`/`verify-full`, is rejected at startup. The URL must be the
