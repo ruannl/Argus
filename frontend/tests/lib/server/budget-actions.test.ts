@@ -134,6 +134,7 @@ describe("budget actions", () => {
     expect(saveBudgetPlan).toHaveBeenCalledWith("backend-token", "2", changes);
     expect(revalidatePath).toHaveBeenCalledWith("/home");
     expect(revalidatePath).toHaveBeenCalledWith("/settings");
+    expect(revalidatePath).toHaveBeenCalledWith("/budgets");
     expect(result).toMatchObject({ ok: true, value: snapshot, message: "Plan saved." });
   });
 

@@ -625,6 +625,8 @@ function BudgetPlanEditor({
   busy = false,
   onLockedChange,
   onPendingChange,
+  onDirtyChange,
+  onSaveHandle,
 }: {
   plan: BudgetSnapshot;
   onSaved: (snapshot: BudgetSnapshot) => void;
@@ -632,6 +634,8 @@ function BudgetPlanEditor({
   busy?: boolean;
   onLockedChange?: (locked: boolean) => void;
   onPendingChange?: (pending: boolean) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onSaveHandle?: (save: () => void) => void;
 }) {
   const router = useRouter();
   const [snapshot, setSnapshot] = useState<BudgetSnapshot>(plan);
@@ -675,6 +679,16 @@ function BudgetPlanEditor({
       errorRef.current?.focus();
     }
   }, [status]);
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
+  // The comparison above the editor offers a save shortcut; it always calls the
+  // latest save closure, including the current draft, revision and lock state.
+  useEffect(() => {
+    onSaveHandle?.(() => void save());
+  });
 
   function resetDrafts(base: BudgetSnapshot) {
     setSnapshot(base);
@@ -1335,6 +1349,8 @@ export default function BudgetsSection({
   } | null>(null);
   const [planLocked, setPlanLocked] = useState(false);
   const [editorPending, setEditorPending] = useState(false);
+  const [planDirty, setPlanDirty] = useState(false);
+  const savePlanRef = useRef<(() => void) | null>(null);
   const [reloadPending, setReloadPending] = useState(false);
   const currentPlan = canonicalPlan ?? recoveredPlan ?? budget?.plan ?? null;
   const comparisonStale =
@@ -1545,6 +1561,23 @@ export default function BudgetsSection({
                 </div>
               ) : (
                 <>
+                  {planDirty ? (
+                    <div className="mt-3 rounded-xl border border-warning-line bg-warning-soft p-3 text-sm leading-6 text-warning-ink">
+                      <p role="status">
+                        This comparison shows the saved plan. You have unsaved plan changes in the
+                        standing plan editor below; save them to update the chart, totals and
+                        difference.
+                      </p>
+                      <button
+                        className="mt-2 min-h-10 rounded-full border border-warning-line bg-surface px-3 text-sm font-bold text-warning-ink disabled:opacity-60"
+                        disabled={editorPending || planLocked || addPendingId !== null}
+                        onClick={() => savePlanRef.current?.()}
+                        type="button"
+                      >
+                        {editorPending ? "Saving…" : "Save plan changes"}
+                      </button>
+                    </div>
+                  ) : null}
                   <PlanChart comparison={budget.comparison!} plan={currentPlan ?? budget.plan} />
                   <PlannedTotalCard comparison={budget.comparison!} />
                   <ComparisonBody
@@ -1580,8 +1613,12 @@ export default function BudgetsSection({
           <BudgetPlanEditor
             busy={addPendingId !== null}
             locked={planLocked}
+            onDirtyChange={setPlanDirty}
             onLockedChange={setPlanLocked}
             onPendingChange={setEditorPending}
+            onSaveHandle={(save) => {
+              savePlanRef.current = save;
+            }}
             onSaved={(snapshot) => {
               setCanonicalPlan(snapshot);
               setSavedRevision(snapshot.revision);

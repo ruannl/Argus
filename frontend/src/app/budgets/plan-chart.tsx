@@ -24,6 +24,14 @@ function share(value: bigint, total: bigint): string {
   return `${Number(basis) / 100}%`;
 }
 
+/** The canonical two-decimal amount string for an exact cent total. */
+function amount(total: bigint): string {
+  const whole = total / BigInt(100);
+  const fraction = (total % BigInt(100)).toString().padStart(2, "0");
+
+  return `${whole.toString()}.${fraction}`;
+}
+
 function categoryName(
   plan: BudgetSnapshot,
   categoryId: string,
@@ -46,12 +54,13 @@ function recordedLabel(row: BudgetPlannedRow): string {
 }
 
 /**
- * The standing plan against recorded spending for the selected period. Each bar
- * spans that category's planned amount; the filled part is recorded net
- * spending, the remainder is the unspent plan, and spending over the plan
- * extends beyond the bar in the warning colour. A net refund never draws a
- * negative segment. The bars are decorative; the disclosure table carries the
- * same values for assistive technology.
+ * The standing plan against recorded spending for the selected period. Every bar
+ * is drawn on one shared scale, set by the largest planned or recorded amount, so
+ * categories are comparable but the top category always fills the track. The
+ * filled part is recorded net spending, the remainder is the unspent plan, and
+ * spending over the plan extends beyond the bar in the warning colour. A net
+ * refund never draws a negative segment. The bars are decorative; the disclosure
+ * table carries the same values for assistive technology.
  */
 export default function PlanChart({
   comparison,
@@ -91,10 +100,20 @@ export default function PlanChart({
         </p>
       </div>
       <p className="mt-1 text-xs leading-5 text-muted">
-        Each bar spans the category&rsquo;s planned amount. The filled part is recorded net
-        spending, green while the plan is covered, blue when it matches the plan exactly, and only
-        the amount beyond the plan in red; the rest is unspent plan. A net refund draws no fill.
+        Every bar shares one scale so categories stay comparable. The scale runs from R 0.00 to{" "}
+        {formatMoney(amount(maximum))}, the largest planned or recorded amount, so the longest bar
+        always spans the full track and raising the largest amount changes this scale rather than
+        its bar. The filled part is recorded net spending, green while the plan is covered, blue
+        when it matches the plan exactly, and only the amount beyond the plan in red; the rest is
+        unspent plan. A net refund draws no fill.
       </p>
+      <div
+        aria-hidden="true"
+        className="mt-2 flex items-baseline justify-between border-b border-line pb-1 text-xs font-semibold tracking-[0.08em] text-muted tabular-nums uppercase"
+      >
+        <span>R 0.00</span>
+        <span>Scale {formatMoney(amount(maximum))}</span>
+      </div>
 
       <ul className="mt-3 space-y-3">
         {rows.map((row) => {

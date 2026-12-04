@@ -124,6 +124,7 @@ export async function saveBudgetPlanAction(
 
   revalidatePath("/home");
   revalidatePath("/settings");
+  revalidatePath("/budgets");
   return {
     ok: true,
     message: "Plan saved.",

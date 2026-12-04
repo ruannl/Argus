@@ -106,6 +106,7 @@ describe("import server actions", () => {
     expect(result.review).toEqual(summary);
     expect(patchImportReview).toHaveBeenCalledWith("backend-token", "review-id", 1, [], true);
     expect(revalidatePath).toHaveBeenCalledWith("/imports");
+    expect(revalidatePath).toHaveBeenCalledWith("/budgets");
   });
 
   it("refreshes a stale review and returns the new version", async () => {
