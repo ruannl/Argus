@@ -283,6 +283,55 @@ describe("Overview Budgets section", () => {
     expect(container.querySelectorAll(".budget-bar-track")).toHaveLength(3);
   });
 
+  it("names the shared bar scale so a change to the largest planned amount is visible", () => {
+    const first = renderSection(budgetReport());
+    expect(screen.getByText(/Scale R 5 000\.00/)).toBeInTheDocument();
+    first.unmount();
+
+    const raised = budgetReport();
+    raised.comparison!.planned_rows = raised.comparison!.planned_rows.map((row) =>
+      row.category_id === groceries ? { ...row, planned_amount: "9000.00" } : row,
+    );
+    renderSection(raised);
+
+    expect(screen.getByText(/Scale R 9 000\.00/)).toBeInTheDocument();
+  });
+
+  it("says the comparison shows the saved plan while an edit is unsaved and saves from there", async () => {
+    const user = userEvent.setup();
+    renderSection(budgetReport());
+
+    await user.click(screen.getByRole("button", { name: "Edit plan" }));
+    expect(screen.queryByText(/This comparison shows the saved plan/)).not.toBeInTheDocument();
+
+    const input = screen.getByLabelText("Planned amount for Groceries");
+    await user.clear(input);
+    await user.type(input, "4500");
+
+    expect(screen.getByText(/This comparison shows the saved plan/)).toBeInTheDocument();
+
+    actions.save.mockResolvedValue({
+      ok: true,
+      message: "Plan saved.",
+      value: {
+        ...plan,
+        revision: "5",
+        categories: plan.categories.map((row) =>
+          row.category_id === groceries ? { ...row, planned_amount: "4500.00" } : row,
+        ),
+      },
+    });
+    await user.click(screen.getByRole("button", { name: "Save plan changes" }));
+
+    expect(actions.save).toHaveBeenCalledTimes(1);
+    const data = actions.save.mock.calls[0][0] as FormData;
+    expect(JSON.parse(String(data.get("changes")))).toEqual([
+      { category_id: groceries, planned_amount: "4500.00" },
+    ]);
+    expect(await screen.findByText("Plan saved.")).toBeInTheDocument();
+    expect(screen.queryByText(/This comparison shows the saved plan/)).not.toBeInTheDocument();
+  });
+
   it("colours the plan bar green while covered and red once exceeded", () => {
     const { container } = renderSection(budgetReport());
     const chartRows = Array.from(container.querySelectorAll("li")).filter((row) =>

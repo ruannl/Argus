@@ -123,6 +123,7 @@ describe("finance server actions", () => {
     expect(revalidatePath).toHaveBeenCalledWith("/home");
     expect(revalidatePath).toHaveBeenCalledWith("/transactions");
     expect(revalidatePath).toHaveBeenCalledWith("/imports");
+    expect(revalidatePath).toHaveBeenCalledWith("/budgets");
   });
 
   it("keeps a known category success when cache revalidation fails", async () => {

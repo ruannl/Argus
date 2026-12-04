@@ -87,7 +87,7 @@ function failureFrom(result: ImportRequestResult<unknown>): ImportActionResult {
 }
 
 function revalidateWorkspace() {
-  for (const path of ["/imports", "/home", "/transactions", "/settings"]) {
+  for (const path of ["/imports", "/home", "/transactions", "/settings", "/budgets"]) {
     revalidatePath(path);
   }
   revalidatePath("/home", "layout");
