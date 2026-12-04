@@ -909,6 +909,33 @@ public sealed class StatementParserProcessTests
         }
     }
 
+    [Fact]
+    public async Task ResidentMemoryGrowthAfterTheFirstSampleKillsTheChildAndReleasesTheSlot()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            // The controlled memory-growth child uses POSIX shell tools.
+            return;
+        }
+
+        using ParserAdmission admission = new ParserAdmission(capacity: 1);
+        using PdfParserRunner runner = new PdfParserRunner(
+            () => Shell("x=$(head -c 60000000 /dev/zero | base64 -w0); sleep 5; exit 0"),
+            TimeSpan.FromSeconds(20),
+            admission,
+            residentMemoryLimitBytes: 16 * 1024 * 1024,
+            memoryPollInterval: TimeSpan.FromMilliseconds(50));
+
+        var exception = await Assert.ThrowsAsync<StatementRejectedException>(() =>
+            runner.ParseAsync(new byte[] { 1 }, new PdfChildRequestOptions(null, null, null, 5_000)));
+
+        Assert.Equal(ParserReasons.ProcessingLimit, exception.Reason);
+
+        // The slot is released only after the killed worker is cleaned up.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await admission.WaitForCapacityAsync(timeout.Token);
+    }
+
     private static ProcessStartInfo Shell(string command) => new()
     {
         FileName = "/bin/sh",

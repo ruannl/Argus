@@ -16,13 +16,31 @@ public sealed class PdfParserRunner : IDisposable
     private readonly bool _ownsAdmission;
     private readonly Func<ProcessStartInfo> _startInfoFactory;
     private readonly TimeSpan _timeout;
+    private readonly long _residentMemoryLimitBytes;
+    private readonly TimeSpan _memoryPollInterval;
 
-    public PdfParserRunner(Func<ProcessStartInfo>? startInfoFactory = null, TimeSpan? timeout = null, ParserAdmission? admission = null)
+    public PdfParserRunner(Func<ProcessStartInfo>? startInfoFactory = null,
+                           TimeSpan? timeout = null,
+                           ParserAdmission? admission = null,
+                           long residentMemoryLimitBytes = ImportLimits.MaxPdfChildResidentBytes,
+                           TimeSpan? memoryPollInterval = null)
     {
+        if (residentMemoryLimitBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(residentMemoryLimitBytes));
+        }
+
+        if (memoryPollInterval is { } interval && interval <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(memoryPollInterval));
+        }
+
         _startInfoFactory = startInfoFactory ?? DefaultStartInfo;
         _timeout = timeout ?? TimeSpan.FromSeconds(ImportLimits.ParserDeadlineSeconds);
         _admission = admission ?? new ParserAdmission();
         _ownsAdmission = admission is null;
+        _residentMemoryLimitBytes = residentMemoryLimitBytes;
+        _memoryPollInterval = memoryPollInterval ?? TimeSpan.FromMilliseconds(100);
     }
 
     public async Task<ParsedStatement> ParseAsync(byte[] bytes, PdfChildRequestOptions options, CancellationToken cancellationToken = default)
@@ -77,7 +95,7 @@ public sealed class PdfParserRunner : IDisposable
             stderrTask = DrainAsync(process.StandardError.BaseStream, killSource.Token);
             stdoutTask = ReadBoundedAsync(process.StandardOutput.BaseStream, killSource.Token);
             inputTask = WriteInputAsync(process.StandardInput.BaseStream, header, bytes, killSource.Token);
-            memoryTask = MonitorMemoryAsync(process, () => killedForBound = true, killSource.Token);
+            memoryTask = MonitorMemoryAsync(process, _residentMemoryLimitBytes, _memoryPollInterval, () => killedForBound = true, killSource.Token);
 
             var exitTask = process.WaitForExitAsync(CancellationToken.None);
             var deadlineTask = Task.Delay(_timeout, deadlineSource.Token);
@@ -253,19 +271,33 @@ public sealed class PdfParserRunner : IDisposable
         }
     }
 
-    private static async Task MonitorMemoryAsync(Process process, Action onExceeded, CancellationToken cancellationToken)
+    private static async Task MonitorMemoryAsync(Process process,
+                                                 long residentLimitBytes,
+                                                 TimeSpan pollInterval,
+                                                 Action onExceeded,
+                                                 CancellationToken cancellationToken)
     {
         try
         {
-            while (!cancellationToken.IsCancellationRequested && !process.HasExited)
+            while (!cancellationToken.IsCancellationRequested)
             {
-                if (process.WorkingSet64 > ImportLimits.MaxPdfChildResidentBytes)
+                // WorkingSet64 reads a cached ProcessInfo snapshot until
+                // Refresh() is called. Without a fresh observation, a child
+                // that grows after the first sample never crosses the bound.
+                process.Refresh();
+                if (process.HasExited)
+                {
+                    return;
+                }
+
+                if (process.WorkingSet64 > residentLimitBytes)
                 {
                     onExceeded();
                     Kill(process, process.Id);
                     return;
                 }
-                await Task.Delay(100, cancellationToken);
+
+                await Task.Delay(pollInterval, cancellationToken);
             }
         }
         catch
