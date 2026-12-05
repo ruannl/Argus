@@ -5,16 +5,24 @@ import { runBackendTests } from "./run-backend-tests.mjs";
 const containerId = "c".repeat(64);
 const target = "127.0.0.1:35432";
 
-async function fixture({ port = target, testStatus = 0, unexpectedCluster = false, interrupt = false } = {}) {
+async function fixture({
+  port = target,
+  testStatus = 0,
+  launch = { status: 0, stdout: containerId },
+  unexpectedCluster = false,
+  interrupt = false,
+  cleanupStatus = 0,
+} = {}) {
   const calls = [];
   let name;
   const stop = new AbortController();
   const spawnSync = (command, args, options) => {
     calls.push({ command, args, options });
     if (args[0] === "run") name = args.at(-1).slice("cluster_name=".length);
+    if (args[0] === "rm") return { status: cleanupStatus, stdout: "" };
     const reportedName = unexpectedCluster ? `argus_test_${"0".repeat(32)}` : name;
-    const stdout = { run: containerId, port, exec: `argus_test|7343816240140989973|${reportedName}` }[args[0]];
-    return { status: 0, stdout };
+    const stdout = { run: launch.stdout, port, exec: `argus_test|7343816240140989973|${reportedName}` }[args[0]];
+    return { status: args[0] === "run" ? launch.status : 0, stdout };
   };
   const result = await runBackendTests({
     spawnSync,
@@ -32,7 +40,7 @@ async function fixture({ port = target, testStatus = 0, unexpectedCluster = fals
     },
     args: ["--filter", "FullyQualifiedName~AccountContractTests"],
   });
-  return { result, calls };
+  return { result, calls, name };
 }
 
 test("ignores inherited credentials and uses only the new, loopback-published disposable cluster", async () => {
@@ -88,4 +96,27 @@ test("removes the new container after the test child is interrupted", async () =
   assert.equal(result.ok, false);
   assert.match(result.message, /interrupted/);
   assert.deepEqual(calls.at(-1).args, ["rm", "-f", containerId]);
+});
+
+test("reconciles by the per-run name when the launch result is lost", async () => {
+  const { result, calls, name } = await fixture({ launch: { status: 1, stdout: "" } });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /could not start a disposable PostgreSQL 16 container/);
+  assert.match(result.message, /remove argus_test_[a-f0-9]{32} if it exists/);
+  assert.equal(calls.some((call) => call.command === "dotnet"), false);
+  assert.match(name, /^argus_test_[a-f0-9]{32}$/);
+  assert.deepEqual(calls.at(-1).args, ["rm", "-f", name]);
+});
+
+test("treats an ambiguous launch result as a failure and still removes the named container", async () => {
+  const { result, calls, name } = await fixture({ launch: { status: 0, stdout: "short-id" } });
+  assert.equal(result.ok, false);
+  assert.equal(calls.some((call) => call.command === "dotnet"), false);
+  assert.deepEqual(calls.at(-1).args, ["rm", "-f", name]);
+});
+
+test("reports a failed removal instead of claiming cleanup", async () => {
+  const { result } = await fixture({ cleanupStatus: 1 });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /could not remove disposable container c{64}/);
 });

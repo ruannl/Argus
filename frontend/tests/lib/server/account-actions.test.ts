@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { testCookieStore } from "../../../vitest.setup";
+
 vi.mock("server-only", () => ({}));
 
 vi.mock("@/lib/server/backend-client", () => ({
@@ -27,6 +29,7 @@ import {
   resendVerificationAction,
   resetPasswordAction,
 } from "@/lib/server/account-actions";
+import { accountTokenCookieName } from "@/lib/account-token";
 import {
   loginAccount,
   logoutSession,
@@ -173,44 +176,53 @@ describe("account server actions", () => {
 
     const token = "a".repeat(64);
     const password = "a compliant password";
-    await expect(confirmVerification(token, "")).resolves.toEqual({
+    const cookieName = accountTokenCookieName("verify");
+    testCookieStore.get.mockReturnValue({ name: cookieName, value: token });
+    await expect(confirmVerification("")).resolves.toEqual({
       ok: false,
       message: "That password could not be accepted.",
       retryable: true,
     });
     expect(verifyEmail).not.toHaveBeenCalled();
-    await expect(confirmVerification(token, password)).resolves.toMatchObject({
+    await expect(confirmVerification(password)).resolves.toMatchObject({
       ok: true,
       message: "Your email is verified. You can sign in.",
     });
-    await expect(confirmVerification(token, password)).resolves.toMatchObject({
+    await expect(confirmVerification(password)).resolves.toMatchObject({
       ok: false,
       message: "This verification link is invalid or has expired.",
       retryable: false,
     });
-    await expect(confirmVerification(token, password)).resolves.toMatchObject({
+    await expect(confirmVerification(password)).resolves.toMatchObject({
       ok: false,
       message: "Please try again later.",
       retryable: true,
     });
-    await expect(confirmVerification(token, password)).resolves.toMatchObject({
+    await expect(confirmVerification(password)).resolves.toMatchObject({
       ok: false,
       message: "Something went wrong. Please try again later.",
       retryable: true,
     });
-    await expect(confirmVerification(token, password)).resolves.toMatchObject({
+    await expect(confirmVerification(password)).resolves.toMatchObject({
       ok: false,
       message: "That password could not be accepted.",
       retryable: true,
     });
 
-    await expect(confirmVerification("abc", password)).resolves.toEqual({
+    testCookieStore.get.mockReturnValue({ name: cookieName, value: "abc" });
+    await expect(confirmVerification(password)).resolves.toEqual({
       ok: false,
       message: "This verification link is invalid or has expired.",
       retryable: false,
     });
     expect(verifyEmail).toHaveBeenCalledTimes(5);
     expect(verifyEmail).toHaveBeenLastCalledWith(token, password);
+    expect(testCookieStore.set).toHaveBeenCalledTimes(2);
+    expect(testCookieStore.set).toHaveBeenCalledWith(
+      cookieName,
+      "",
+      expect.objectContaining({ httpOnly: true, maxAge: 0, path: "/verify" }),
+    );
   });
 
   it.each([
@@ -220,30 +232,40 @@ describe("account server actions", () => {
     ["rate_limited", "Please try again later."],
     ["unavailable", "Something went wrong. Please try again later."],
   ] as const)("maps password reset %s to its closed copy", async (kind, message) => {
+    const token = "a".repeat(64);
     vi.mocked(resetPassword).mockResolvedValue({ ok: false, kind } as never);
+    testCookieStore.get.mockReturnValue({ name: accountTokenCookieName("reset"), value: token });
 
-    await expect(resetPasswordAction("a".repeat(64), "a compliant password")).resolves.toEqual({
+    await expect(resetPasswordAction("a compliant password")).resolves.toEqual({
       ok: false,
       message,
     });
-    expect(resetPassword).toHaveBeenCalledWith("a".repeat(64), "a compliant password");
+    expect(resetPassword).toHaveBeenCalledWith(token, "a compliant password");
+    expect(testCookieStore.set).toHaveBeenCalledTimes(kind === "invalid_token" ? 1 : 0);
   });
 
   it("returns reset success without returning the password or token", async () => {
+    const token = "b".repeat(64);
     vi.mocked(resetPassword).mockResolvedValue(reset);
+    testCookieStore.get.mockReturnValue({ name: accountTokenCookieName("reset"), value: token });
 
-    await expect(
-      resetPasswordAction("b".repeat(64), "a different compliant password"),
-    ).resolves.toEqual({
+    await expect(resetPasswordAction("a different compliant password")).resolves.toEqual({
       ok: true,
       message: "Your password has been reset. You can sign in.",
     });
+    expect(resetPassword).toHaveBeenCalledWith(token, "a different compliant password");
+    expect(testCookieStore.set).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["", "abc", "A".repeat(64), "a".repeat(63)])(
+  it.each([undefined, "", "abc", "A".repeat(64), "a".repeat(63)])(
     "rejects malformed reset token %s before the backend",
-    async (token) => {
-      await expect(resetPasswordAction(token, "a compliant password")).resolves.toEqual({
+    async (delivered) => {
+      testCookieStore.get.mockReturnValue(
+        delivered === undefined
+          ? undefined
+          : { name: accountTokenCookieName("reset"), value: delivered },
+      );
+      await expect(resetPasswordAction("a compliant password")).resolves.toEqual({
         ok: false,
         message: "This reset link is invalid or has expired.",
       });
@@ -252,11 +274,15 @@ describe("account server actions", () => {
   );
 
   it("rejects an empty reset password before the backend", async () => {
-    await expect(resetPasswordAction("a".repeat(64), "")).resolves.toEqual({
+    testCookieStore.get.mockReturnValue({
+      name: accountTokenCookieName("reset"),
+      value: "a".repeat(64),
+    });
+    await expect(resetPasswordAction("")).resolves.toEqual({
       ok: false,
       message: "That password could not be accepted.",
     });
-    await expect(resetPasswordAction("a".repeat(64), undefined as never)).resolves.toEqual({
+    await expect(resetPasswordAction(undefined as never)).resolves.toEqual({
       ok: false,
       message: "That password could not be accepted.",
     });
@@ -265,8 +291,12 @@ describe("account server actions", () => {
 
   it("does not mutate Auth.js while resetting a password", async () => {
     vi.mocked(resetPassword).mockResolvedValue(reset);
+    testCookieStore.get.mockReturnValue({
+      name: accountTokenCookieName("reset"),
+      value: "a".repeat(64),
+    });
 
-    await resetPasswordAction("a".repeat(64), "a compliant password");
+    await resetPasswordAction("a compliant password");
 
     expect(signIn).not.toHaveBeenCalled();
     expect(signOut).not.toHaveBeenCalled();

@@ -1,21 +1,16 @@
+import { cookies } from "next/headers";
+
+import { ACCOUNT_TOKEN_PATTERN, accountTokenCookieName } from "@/lib/account-token";
+
 import ResetPasswordForm from "./reset-password-form";
 
 export const dynamic = "force-dynamic";
 
-type ResetSearchParams = {
-  token?: string | string[];
-};
-
 const INVALID_RESET_LINK_MESSAGE = "This reset link is invalid or has expired.";
 
-export default async function ResetPage({
-  searchParams,
-}: {
-  searchParams: Promise<ResetSearchParams>;
-}) {
-  const params = await searchParams;
-  const token = params.token;
-  const hasValidToken = typeof token === "string" && /^[0-9a-f]{64}$/.test(token);
+export default async function ResetPage() {
+  const token = (await cookies()).get(accountTokenCookieName("reset"))?.value;
+  const hasValidToken = typeof token === "string" && ACCOUNT_TOKEN_PATTERN.test(token);
 
   return (
     <main className="min-h-screen overflow-hidden">

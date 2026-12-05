@@ -37,19 +37,41 @@ export async function runBackendTests(options = {}) {
   const docker = (args, extra = {}) => runDocker("docker", args, { env: dockerEnv, encoding: "utf8", ...extra });
   const fail = (message) => ({ ok: false, message: `error: ${message}` });
 
-  const started = docker([
-    "run", "--detach", "--rm", "--name", clusterName, "--publish", "127.0.0.1::5432",
-    "--tmpfs", "/var/lib/postgresql/data",
-    "-e", "POSTGRES_USER=postgres", "-e", "POSTGRES_DB=argus_test", "-e", "POSTGRES_PASSWORD",
-    "postgres:16", "-c", `cluster_name=${clusterName}`,
-  ], { env: { ...dockerEnv, POSTGRES_PASSWORD: password } });
-  const id = started.stdout?.trim();
-  if (started.status !== 0 || !/^[0-9a-f]{64}$/.test(id ?? "")) {
-    return fail("could not start a disposable PostgreSQL 16 container; check Docker");
+  // The name is per-run random, so cleanup by name can only remove the
+  // container this invocation owns, even when Docker created it but the
+  // launch result was lost or the process was interrupted mid-launch.
+  let cleanupTarget = clusterName;
+  let launched = false;
+  let result;
+  let cleanedUp = false;
+  try {
+    const started = docker([
+      "run", "--detach", "--rm", "--name", clusterName, "--publish", "127.0.0.1::5432",
+      "--tmpfs", "/var/lib/postgresql/data",
+      "-e", "POSTGRES_USER=postgres", "-e", "POSTGRES_DB=argus_test", "-e", "POSTGRES_PASSWORD",
+      "postgres:16", "-c", `cluster_name=${clusterName}`,
+    ], { env: { ...dockerEnv, POSTGRES_PASSWORD: password } });
+    const id = started.stdout?.trim();
+    if (started.status !== 0 || !/^[0-9a-f]{64}$/.test(id ?? "")) {
+      result = fail(`could not start a disposable PostgreSQL 16 container; check Docker and remove ${clusterName} if it exists`);
+    } else {
+      launched = true;
+      cleanupTarget = id;
+      result = await runInCluster(id);
+    }
+  } finally {
+    const removed = docker(["rm", "-f", cleanupTarget], { timeout: 15_000 }).status === 0;
+    // A launch that never succeeded cannot own a container; a failed removal
+    // there is not a cleanup failure, so keep the original start error.
+    cleanedUp = !launched || removed;
   }
 
-  let cleanedUp = false;
-  async function runInCluster() {
+  if (launched && !cleanedUp) {
+    return fail(`could not remove disposable container ${cleanupTarget}; remove that container before retrying`);
+  }
+  return result;
+
+  async function runInCluster(id) {
     const port = docker(["port", id, "5432/tcp"]);
     const binding = /^127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(port.stdout?.trim() ?? "");
     if (port.status !== 0 || !binding || Number(binding[1]) > 65535) {
@@ -92,14 +114,6 @@ export async function runBackendTests(options = {}) {
     }
     return status === 0 ? { ok: true } : fail("dotnet test failed");
   }
-
-  let result;
-  try {
-    result = await runInCluster();
-  } finally {
-    cleanedUp = docker(["rm", "-f", id]).status === 0;
-  }
-  return cleanedUp ? result : fail(`could not remove disposable container ${id}; remove that container before retrying`);
 }
 
 const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

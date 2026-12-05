@@ -2,6 +2,14 @@
 
 import "server-only";
 
+import { cookies } from "next/headers";
+
+import {
+  accountTokenCookieName,
+  accountTokenCookieOptions,
+  ACCOUNT_TOKEN_PATTERN,
+  type AccountTokenFlow,
+} from "@/lib/account-token";
 import {
   loginAccount,
   logoutSession,
@@ -34,7 +42,6 @@ const REQUEST_PASSWORD_RESET_SUCCESS_MESSAGE =
 const RESET_PASSWORD_SUCCESS_MESSAGE = "Your password has been reset. You can sign in.";
 const RESET_PASSWORD_POLICY_MESSAGE = "That password could not be accepted.";
 const RESET_PASSWORD_INVALID_TOKEN_MESSAGE = "This reset link is invalid or has expired.";
-const TOKEN_PATTERN = /^[0-9a-f]{64}$/;
 
 type AccountActionResult =
   { ok: true; message: string; email?: string } | { ok: false; message: string; email?: string };
@@ -235,11 +242,10 @@ export async function resendVerificationAction(formData: FormData): Promise<Acco
   }
 }
 
-export async function confirmVerification(
-  token: string,
-  password: string,
-): Promise<VerifyActionResult> {
-  if (typeof token !== "string" || !TOKEN_PATTERN.test(token)) {
+export async function confirmVerification(password: string): Promise<VerifyActionResult> {
+  const store = await cookies();
+  const token = store.get(accountTokenCookieName("verify"))?.value;
+  if (typeof token !== "string" || !ACCOUNT_TOKEN_PATTERN.test(token)) {
     return { ok: false, message: INVALID_TOKEN_MESSAGE, retryable: false };
   }
   if (typeof password !== "string" || password.length === 0) {
@@ -249,13 +255,15 @@ export async function confirmVerification(
   try {
     const result = await verifyEmail(token, password);
     if (result.ok) {
+      clearAccountToken(store, "verify");
       return { ok: true, message: verifyMessage(result) };
     }
-    return {
-      ok: false,
-      message: verifyMessage(result),
-      retryable: result.kind !== "invalid_token",
-    };
+
+    const retryable = result.kind !== "invalid_token";
+    if (!retryable) {
+      clearAccountToken(store, "verify");
+    }
+    return { ok: false, message: verifyMessage(result), retryable };
   } catch {
     return { ok: false, message: UNAVAILABLE_MESSAGE, retryable: true };
   }
@@ -284,11 +292,10 @@ export async function requestPasswordResetAction(formData: FormData): Promise<Ac
   }
 }
 
-export async function resetPasswordAction(
-  token: string,
-  password: string,
-): Promise<PasswordResetActionResult> {
-  if (typeof token !== "string" || !TOKEN_PATTERN.test(token)) {
+export async function resetPasswordAction(password: string): Promise<PasswordResetActionResult> {
+  const store = await cookies();
+  const token = store.get(accountTokenCookieName("reset"))?.value;
+  if (typeof token !== "string" || !ACCOUNT_TOKEN_PATTERN.test(token)) {
     return { ok: false, message: RESET_PASSWORD_INVALID_TOKEN_MESSAGE };
   }
 
@@ -298,8 +305,22 @@ export async function resetPasswordAction(
 
   try {
     const result = await resetPassword(token, password);
+    if (result.ok || result.kind === "invalid_token") {
+      clearAccountToken(store, "reset");
+    }
     return { ok: result.ok, message: resetPasswordMessage(result) };
   } catch {
     return { ok: false, message: UNAVAILABLE_MESSAGE };
   }
+}
+
+function clearAccountToken(
+  store: Awaited<ReturnType<typeof cookies>>,
+  flow: AccountTokenFlow,
+): void {
+  // Overwrite with an expired value on the same path so the browser drops it.
+  store.set(accountTokenCookieName(flow), "", {
+    ...accountTokenCookieOptions(flow),
+    maxAge: 0,
+  });
 }

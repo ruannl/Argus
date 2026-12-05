@@ -197,7 +197,9 @@ public sealed class Store(IDbContextFactory<ArgusDbContext> contextFactory)
 
     /// <summary>
     /// Starts signup without a usable credential, or reissues a link for a
-    /// pending account. Issuance and consumption both lock the customer first.
+    /// pending account. Verified and privileged accounts receive no link, so
+    /// every issued token can actually complete. Issuance and consumption both
+    /// lock the customer first.
     /// </summary>
     public async Task<(Guid CustomerId, string? RawToken, bool Created)?> IssueVerificationAsync(string canonicalEmail,
                                                                                                 bool createIfMissing,
@@ -218,7 +220,7 @@ public sealed class Store(IDbContextFactory<ArgusDbContext> contextFactory)
         {
             return null;
         }
-        if (customer.EmailVerifiedAt is not null)
+        if (customer.EmailVerifiedAt is not null || customer.IsAdmin || customer.IsLifetime)
         {
             return (customer.Id, null, false);
         }

@@ -86,9 +86,53 @@ public sealed class AccountContractTests(KitFactory factory) : ApiTestBase(facto
         Assert.Equal(1, Factory.Mailer.Count("already-registered", email));
         Assert.Equal(1, await CountRowsAsync("customers"));
 
+        using HttpResponseMessage login = await SendAsync(Post("/v1/login", Json(new { email, password = TestEnvironment.GoodPassword })));
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+
         var unknown = await SendAsync(Post("/v1/register", Json(new { email = UniqueEmail(), extra = 1 })));
         Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
         Assert.Equal("invalid_request", await ErrorKindAsync(unknown));
+    }
+
+    [Fact]
+    public async Task PendingPrivilegedAccountsReceiveNoVerificationLink()
+    {
+        string adminEmail = UniqueEmail();
+        string lifetimeEmail = UniqueEmail();
+        string existingHash = PasswordHasher.Hash(TestEnvironment.GoodPassword);
+        await using (NpgsqlConnection connection = await Factory.CreateDb().OpenAsync())
+        {
+            await using NpgsqlCommand command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO customers (id, canonical_email, password_hash, is_admin, is_lifetime, created_at, updated_at)
+                VALUES (@admin_id, @admin_email, @hash, TRUE, FALSE, NOW(), NOW()),
+                       (@lifetime_id, @lifetime_email, @hash, FALSE, TRUE, NOW(), NOW());
+                """;
+            command.Parameters.AddWithValue("admin_id", Guid.NewGuid());
+            command.Parameters.AddWithValue("admin_email", adminEmail);
+            command.Parameters.AddWithValue("lifetime_id", Guid.NewGuid());
+            command.Parameters.AddWithValue("lifetime_email", lifetimeEmail);
+            command.Parameters.AddWithValue("hash", existingHash);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        foreach (string email in new[] { adminEmail, lifetimeEmail })
+        {
+            using HttpResponseMessage register = await SendAsync(Post("/v1/register", Json(new { email })));
+            Assert.Equal(HttpStatusCode.Accepted, register.StatusCode);
+
+            using HttpResponseMessage resend = await SendAsync(Post("/v1/verification/resend", Json(new { email })));
+            Assert.Equal(HttpStatusCode.Accepted, resend.StatusCode);
+        }
+
+        // No link is issued, so no issued token can fail completion later.
+        Assert.Equal(0, await CountWhereAsync("email_verification_tokens", "TRUE"));
+        Assert.Equal(0, await CountWhereAsync("customers", "email_verified_at IS NOT NULL OR subscriber_activated_at IS NOT NULL"));
+        foreach (string email in new[] { adminEmail, lifetimeEmail })
+        {
+            Assert.Equal(0, Factory.Mailer.Count("verification", email));
+            Assert.Equal(2, Factory.Mailer.Count("already-registered", email));
+        }
     }
 
     [Fact]

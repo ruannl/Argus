@@ -263,8 +263,11 @@ to 50,000 rows. CI runs them in a separate step; from the repository root,
 run `node scripts/run-backend-tests.mjs --filter "Category=Performance"`.
 The suite changes cluster-wide roles and truncates finance tables. A separate
 database on a development or production cluster is not safe.
-`npm run test:e2e` needs chromium installed. `.github/workflows/ci.yml` runs
-this battery on push and pull request to `main`.
+`npm run test:e2e` needs chromium installed. CI runs the full backend,
+performance and frontend battery on pushes to `main`; pull requests run the
+backend format and release-build gate plus the focused bootstrap, disposable
+cluster and account-contract checks, and still run the script and frontend
+jobs including Playwright.
 
 ## Kit source only (maintainers)
 

@@ -1,8 +1,7 @@
 "use client";
 
-import type { FormEvent } from "react";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { resetPasswordAction } from "@/lib/server/account-actions";
 
@@ -27,13 +26,22 @@ export default function ResetPasswordForm() {
   const [terminal, setTerminal] = useState(false);
   const inFlight = useRef(false);
   const settled = useRef(false);
+  const terminalRef = useRef<HTMLParagraphElement>(null);
+
+  useEffect(() => {
+    if (terminal) {
+      terminalRef.current?.focus();
+    }
+  }, [terminal]);
 
   if (message !== null && terminal) {
     return (
       <div className="mt-6 space-y-4">
         <p
-          aria-live="polite"
-          className="rounded-2xl bg-success-soft px-5 py-4 text-base leading-7 font-semibold text-success-ink"
+          className={`rounded-2xl px-5 py-4 text-base leading-7 font-semibold ${successful ? "bg-success-soft text-success-ink" : "bg-elevated text-ink"}`}
+          ref={terminalRef}
+          role={successful ? "status" : "alert"}
+          tabIndex={-1}
         >
           {message}
         </p>
@@ -67,9 +75,8 @@ export default function ResetPasswordForm() {
 
     inFlight.current = true;
     setPending(true);
-    const token = new URL(window.location.href).searchParams.get("token") ?? "";
 
-    void resetPasswordAction(token, password)
+    void resetPasswordAction(password)
       .then((result: ResetActionResult) => {
         if (settled.current) {
           return;
@@ -87,9 +94,6 @@ export default function ResetPasswordForm() {
         setTerminal(true);
         setSuccessful(result.ok && result.message === SUCCESS_MESSAGE);
         setMessage(result.message);
-        if (result.ok) {
-          window.history.replaceState(null, "", "/reset");
-        }
       })
       .catch(() => {
         if (settled.current) {

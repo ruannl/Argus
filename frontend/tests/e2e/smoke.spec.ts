@@ -115,15 +115,19 @@ test("reset without a token shows the invalid-link copy", async ({ page }) => {
   await expect(page.getByLabel("New password")).not.toBeVisible();
 });
 
-test("reset with a well-formed token renders the password form without a backend", async ({
-  page,
-}) => {
-  const token = "a".repeat(64);
-  await page.goto(`/reset?token=${token}`);
+test("reset with a well-formed token moves it out of the rendered page", async ({ page }) => {
+  const token = "b".repeat(64);
+  const delivery = await page.request.get(`/reset?token=${token}`, { maxRedirects: 0 });
+  expect(delivery.status()).toBe(307);
+  expect(delivery.headers()["location"]).not.toContain(token);
+  expect(await delivery.text()).not.toContain(token);
 
+  await page.goto(`/reset?token=${token}`);
+  await expect(page).toHaveURL(/\/reset$/);
+  expect(new URL(page.url()).search).toBe("");
+  expect(await page.content()).not.toContain(token);
   await expect(page.getByLabel("New password")).toBeVisible();
   await expect(page.getByRole("button", { name: "Reset password" })).toBeVisible();
-  await expect(page.locator("body")).not.toContainText(token);
 });
 
 test("unauthenticated workspace routes end on the login page", async ({ page }) => {
@@ -169,11 +173,26 @@ test("verify without a token shows the invalid-link copy", async ({ page }) => {
   await expect(page.getByLabel("New password")).not.toBeVisible();
 });
 
-test("verify with a well-formed token shows confirmation without a backend", async ({ page }) => {
-  await page.goto(`/verify?token=${"a".repeat(64)}`);
+test("verify with a well-formed token moves it out of the rendered page", async ({ page }) => {
+  const token = "c".repeat(64);
+  const delivery = await page.request.get(`/verify?token=${token}`, { maxRedirects: 0 });
+  expect(delivery.status()).toBe(307);
+  expect(delivery.headers()["location"]).not.toContain(token);
+  expect(await delivery.text()).not.toContain(token);
 
+  await page.goto(`/verify?token=${token}`);
+  await expect(page).toHaveURL(/\/verify$/);
+  expect(new URL(page.url()).search).toBe("");
+  expect(await page.content()).not.toContain(token);
   await expect(page.getByLabel("New password")).toBeVisible();
   await expect(page.getByRole("button", { name: "Set password and verify email" })).toBeVisible();
+});
+
+test("verify strips a malformed token before rendering", async ({ page }) => {
+  await page.goto("/verify?token=not-a-real-token");
+
+  await expect(page).toHaveURL(/\/verify$/);
+  await expect(page.getByText("This verification link is invalid or has expired.")).toBeVisible();
 });
 
 test("forbidden phrases are absent from the landing page", async ({ page }) => {

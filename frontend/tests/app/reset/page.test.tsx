@@ -1,37 +1,46 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { testCookieStore } from "../../../vitest.setup";
 
 vi.mock("@/lib/server/account-actions", () => ({
   resetPasswordAction: vi.fn(),
 }));
 
 import ResetPage from "@/app/reset/page";
+import { accountTokenCookieName } from "@/lib/account-token";
 import { resetPasswordAction } from "@/lib/server/account-actions";
 
+const cookieName = accountTokenCookieName("reset");
 const token = "a".repeat(64);
 
-async function renderReset(searchParams: { token?: string | string[] } = {}) {
-  render(await ResetPage({ searchParams: Promise.resolve(searchParams) }));
+async function renderReset(deliveredToken?: string) {
+  testCookieStore.get.mockImplementation((name: string) =>
+    name === cookieName && deliveredToken !== undefined
+      ? { name: cookieName, value: deliveredToken }
+      : undefined,
+  );
+  render(await ResetPage());
 }
 
 describe("reset page", () => {
-  it.each([
-    {},
-    { token: "" },
-    { token: "abc" },
-    { token: "a".repeat(63) },
-    { token: "A".repeat(64) },
-    { token: [token] },
-  ])("shows invalid-link copy and does not call the action on GET for %#", async (searchParams) => {
-    await renderReset(searchParams);
-
-    expect(screen.getByText("This reset link is invalid or has expired.")).toBeInTheDocument();
-    expect(screen.queryByLabelText("New password")).not.toBeInTheDocument();
-    expect(resetPasswordAction).not.toHaveBeenCalled();
+  beforeEach(() => {
+    testCookieStore.get.mockReset();
   });
 
+  it.each([undefined, "", "abc", "a".repeat(63), "A".repeat(64)])(
+    "shows invalid-link copy and does not call the action on GET for %#",
+    async (delivered) => {
+      await renderReset(delivered);
+
+      expect(screen.getByText("This reset link is invalid or has expired.")).toBeInTheDocument();
+      expect(screen.queryByLabelText("New password")).not.toBeInTheDocument();
+      expect(resetPasswordAction).not.toHaveBeenCalled();
+    },
+  );
+
   it("renders the password form for a well-formed token without consuming it or exposing it", async () => {
-    await renderReset({ token });
+    await renderReset(token);
 
     expect(screen.getByLabelText("New password")).toHaveAttribute("autocomplete", "new-password");
     expect(screen.getByLabelText("New password")).toHaveAttribute("minlength", "12");

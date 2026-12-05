@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { confirmVerification } from "@/lib/server/account-actions";
 
@@ -14,13 +14,22 @@ export default function ConfirmControl() {
   const [successful, setSuccessful] = useState(false);
   const inFlight = useRef(false);
   const settled = useRef(false);
+  const terminalRef = useRef<HTMLParagraphElement>(null);
+
+  useEffect(() => {
+    if (terminalMessage !== null) {
+      terminalRef.current?.focus();
+    }
+  }, [terminalMessage]);
 
   if (terminalMessage !== null) {
     return (
       <div className="mt-6 space-y-4">
         <p
-          aria-live="polite"
           className={`rounded-2xl px-5 py-4 text-base leading-7 font-semibold ${successful ? "bg-success-soft text-success-ink" : "bg-elevated text-ink"}`}
+          ref={terminalRef}
+          role={successful ? "status" : "alert"}
+          tabIndex={-1}
         >
           {terminalMessage}
         </p>
@@ -54,9 +63,8 @@ export default function ConfirmControl() {
     inFlight.current = true;
     setPending(true);
     setError(null);
-    const token = new URL(window.location.href).searchParams.get("token") ?? "";
 
-    void confirmVerification(token, password)
+    void confirmVerification(password)
       .then((result) => {
         inFlight.current = false;
         setPending(false);
@@ -68,7 +76,6 @@ export default function ConfirmControl() {
         settled.current = true;
         setSuccessful(result.ok);
         setTerminalMessage(result.message);
-        window.history.replaceState(null, "", "/verify");
       })
       .catch(() => {
         inFlight.current = false;

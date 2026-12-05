@@ -79,9 +79,12 @@ npm run build
 
 `run-backend-tests.mjs` requires Docker. It starts a fresh PostgreSQL 16
 cluster, publishes it only on a temporary loopback port, and removes the
-container when the run finishes, fails or handles an interrupt. If a hard
-kill prevents cleanup, use `docker ps -a --filter name=argus_test_` to identify
-the container for that run and remove only that container. The fixture
+container when the run finishes, fails or handles an interrupt. It also
+attempts removal by the per-run container name when Docker created the
+container but the launch result was lost or the process was interrupted,
+and it targets only that name or the returned container ID. If a hard kill
+prevents cleanup, use `docker ps -a --filter name=argus_test_` to identify the
+container for that run and remove only that container. The fixture
 checks PostgreSQL's system identifier and the launcher's per-run cluster name
 before any role setup or table reset. It ignores configured test URLs and
 does not read or change any old `.env.test` file or development-cluster database.

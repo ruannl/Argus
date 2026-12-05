@@ -1,23 +1,16 @@
+import { cookies } from "next/headers";
 import Link from "next/link";
 
+import { ACCOUNT_TOKEN_PATTERN, accountTokenCookieName } from "@/lib/account-token";
 import { PRODUCT_NAME } from "@/lib/brand";
 
 import ConfirmControl from "./confirm-control";
 
 export const dynamic = "force-dynamic";
 
-type VerifySearchParams = {
-  token?: string | string[];
-};
-
-export default async function VerifyPage({
-  searchParams,
-}: {
-  searchParams: Promise<VerifySearchParams>;
-}) {
-  const params = await searchParams;
-  const token = params.token;
-  const hasValidToken = typeof token === "string" && /^[0-9a-f]{64}$/.test(token);
+export default async function VerifyPage() {
+  const token = (await cookies()).get(accountTokenCookieName("verify"))?.value;
+  const hasValidToken = typeof token === "string" && ACCOUNT_TOKEN_PATTERN.test(token);
 
   return (
     <main className="min-h-screen overflow-hidden">
