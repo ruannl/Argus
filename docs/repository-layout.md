@@ -39,7 +39,6 @@ commands with the working directory inside the relevant tree.
 │   ├── argus.Server.csproj
 │   ├── Dockerfile            non-root image with health check
 │   ├── .env.example          runtime-only template
-│   ├── .env.test.example     test-maintenance template
 │   ├── .env.maintenance.example  migrator template
 │   └── tests/argus.Server.Tests/   xunit isolation tests
 ├── frontend/
@@ -56,10 +55,10 @@ commands with the working directory inside the relevant tree.
 │   ├── package.json / package-lock.json
 │   └── .env.example
 ├── scripts/
-│   ├── bootstrap-dev.mjs / .test.mjs      first-run databases, roles, env, migrate, seed
+│   ├── bootstrap-dev.mjs / .test.mjs      first-run database, roles, env, migrate, seed
 │   ├── provision-db-roles.mjs / .test.mjs role provisioning and drift checks
 │   ├── adopt-db-objects.mjs / .test.mjs   bounded previous-owner transfer
-│   └── run-backend-tests.mjs / .test.mjs  scoped test-maintenance launcher
+│   └── run-backend-tests.mjs / .test.mjs  disposable PostgreSQL cluster launcher
 ├── docs/                     operational documentation (ships)
 └── documentation/            published developer documentation (kit-only)
 ```
@@ -71,7 +70,6 @@ commands with the working directory inside the relevant tree.
 dotnet run                    # validate prepared schema/role, then serve on 127.0.0.1:3001
 dotnet run -- migrate         # explicit owner migration/backfill
 dotnet run -- seed            # migrate + seed (idempotent)
-dotnet test tests/argus.Server.Tests
 dotnet build -c Release
 
 # Repository root
@@ -88,14 +86,24 @@ npm run test:e2e
 
 ## HTTP surface
 
+Signup starts with email only. The emailed link opens a form; it does not
+consume the token on GET. The verification POST checks the chosen password
+with the normal policy and consumes the token, installs that password and
+activates the account in one transaction. An unexpired link issued before this
+change still works in the new form; a password stored by an old *unverified*
+signup is replaced rather than activated. Existing verified credentials and
+password reset are unchanged. Release the frontend and backend together:
+older clients submit a password to the wrong endpoint, and an older backend
+would still allow token-only activation until it stops serving traffic.
+
 | Method | Path                                               | Purpose                                                                          |
 | ------ | -------------------------------------------------- | -------------------------------------------------------------------------------- |
 | GET    | `/health`                                          | Liveness; origin-checked, no secret required                                     |
 | GET    | `/v1/me`                                           | Current account from the presented session                                       |
 | POST   | `/v1/login`                                        | Password sign-in; returns session token + expiry                                 |
 | POST   | `/v1/logout`                                       | Revokes the presented session (idempotent)                                       |
-| POST   | `/v1/register`                                     | Non-enumerating account creation                                                 |
-| POST   | `/v1/verify`                                       | Consumes an email-verification token                                             |
+| POST   | `/v1/register`                                     | Takes `{email}`; sends next steps and returns the same `202 {"status":"accepted"}` for new, pending, and verified accounts |
+| POST   | `/v1/verify`                                       | Takes `{token,password}`; consumes the mailbox token and sets the initial password while activating the account |
 | POST   | `/v1/verification/resend`                          | Non-enumerating verification resend                                              |
 | POST   | `/v1/password/reset/request`                       | Non-enumerating reset request                                                    |
 | POST   | `/v1/password/reset`                               | Consumes a reset token and revokes sessions                                      |

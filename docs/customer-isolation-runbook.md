@@ -45,8 +45,8 @@ grants and no broad maintenance grant.
 
 - `backend/.env` is runtime-only. `ARGUS_DATABASE_URL` must be the
   `argus_runtime` login with `search_path` naming the application schema.
-- `backend/.env.test` is ignored and holds only the test-maintenance URL used by
-  the isolation suite. The normal host never reads it.
+- Test credentials are generated for a new disposable cluster on every
+  isolation-suite run; they are not stored in an `.env` file.
 - `backend/.env.maintenance` is ignored and holds the migrator URL used by
   `dotnet run -- migrate` and `dotnet run -- seed`. The normal host never reads
   it.
@@ -56,8 +56,8 @@ grants and no broad maintenance grant.
 - Existing privileged values in a runtime `.env` are not silently retained:
   relocate them under authorized operator control before starting the host.
 
-Example files are `backend/.env.example` (runtime only),
-`backend/.env.test.example` and `backend/.env.maintenance.example`. They contain
+Example files are `backend/.env.example` (runtime only)
+and `backend/.env.maintenance.example`. They contain
 placeholders, never real secrets.
 
 ## Startup and maintenance
@@ -243,15 +243,12 @@ dotnet format argus.Server.csproj --verify-no-changes
 dotnet format style argus.Server.csproj --diagnostics IDE0005 --severity info --verify-no-changes
 dotnet format tests/argus.Server.Tests/argus.Server.Tests.csproj --verify-no-changes
 dotnet format style tests/argus.Server.Tests/argus.Server.Tests.csproj --diagnostics IDE0005 --severity info --verify-no-changes
-dotnet test tests/argus.Server.Tests -warnaserror
+node ../scripts/run-backend-tests.mjs
 dotnet build -c Release -warnaserror
 ```
 
-From the repository root, `node scripts/run-backend-tests.mjs` supplies the
-ignored test-maintenance URL to the test process. The database-boundary suite
-must run through the restricted runtime login in the disposable `argus_test`
-database; HTTP or policy-text checks alone are not equivalent evidence. The
-ignored-file fallback is not a target-identity check: before any fixture-backed
-run, positively identify the disposable cluster and bind
-`ARGUS_TEST_DATABASE_URL` explicitly; never use the ordinary development
-database or a shared instance.
+The launcher creates and verifies a fresh Docker PostgreSQL cluster; it never
+uses a configured database URL. The database-boundary suite exercises the
+restricted runtime login in that cluster's `argus_test` database; HTTP or
+policy-text checks alone are not equivalent evidence. A database called
+`argus_test` on a shared instance is not safe because roles are cluster-wide.

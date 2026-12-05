@@ -78,10 +78,10 @@ public sealed class GoalLedgerRecoveryTests : IAsyncLifetime
     private async Task<string> NewCustomerAsync()
     {
         string email = $"goal-fault-{Guid.NewGuid():N}@example.test";
-        var register = await _client.SendAsync(PublicRequest("/v1/register", new { email, password = "kit-isolation-passphrase-7Qv2!mango-cobalt" }));
+        var register = await _client.SendAsync(PublicRequest("/v1/register", new { email }));
         Assert.Equal(HttpStatusCode.Accepted, register.StatusCode);
         string token = _factory.Mailer.LastToken("verification", email)!;
-        var verify = await _client.SendAsync(PublicRequest("/v1/verify", new { token }));
+        var verify = await _client.SendAsync(PublicRequest("/v1/verify", new { token, password = TestEnvironment.GoodPassword }));
         Assert.Equal(HttpStatusCode.OK, verify.StatusCode);
         var login = await _client.SendAsync(PublicRequest("/v1/login", new { email, password = "kit-isolation-passphrase-7Qv2!mango-cobalt" }));
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);

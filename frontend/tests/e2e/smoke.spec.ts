@@ -158,7 +158,7 @@ test("the register page shows the customer form", async ({ page }) => {
 
   await expect(page.getByRole("heading", { level: 1, name: "Create an account" })).toBeVisible();
   await expect(page.getByLabel("Email")).toBeVisible();
-  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.getByLabel("Password")).not.toBeVisible();
   await expect(page.getByRole("button", { name: "Create account" })).toBeVisible();
 });
 
@@ -166,13 +166,14 @@ test("verify without a token shows the invalid-link copy", async ({ page }) => {
   await page.goto("/verify");
 
   await expect(page.getByText("This verification link is invalid or has expired.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Verify email" })).not.toBeVisible();
+  await expect(page.getByLabel("New password")).not.toBeVisible();
 });
 
 test("verify with a well-formed token shows confirmation without a backend", async ({ page }) => {
   await page.goto(`/verify?token=${"a".repeat(64)}`);
 
-  await expect(page.getByRole("button", { name: "Verify email" })).toBeVisible();
+  await expect(page.getByLabel("New password")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Set password and verify email" })).toBeVisible();
 });
 
 test("forbidden phrases are absent from the landing page", async ({ page }) => {

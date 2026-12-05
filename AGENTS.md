@@ -114,9 +114,9 @@ optional ones can be set later, and local development starts without a real
 Resend key because the bootstrap writes a placeholder.
 
 The setup action is `node scripts/bootstrap-dev.mjs`. It creates the
-development and isolation-test databases, provisions the owner/migrator/
-restricted-runtime roles, writes a runtime-only `backend/.env`, ignored
-`backend/.env.test` and `backend/.env.maintenance` files and `frontend/.env`
+development database, provisions the owner/migrator/restricted-runtime roles,
+writes a runtime-only `backend/.env`, ignored `backend/.env.maintenance`
+and `frontend/.env`
 without overwriting values that already exist, runs migrate/seed in separate
 maintenance children, and seeds two local accounts. Because it changes the
 project, summarize the collected values and ask the user to proceed first; run
@@ -139,9 +139,9 @@ npm run dev
 With every prerequisite present, these commands are all it takes to start
 local development: the backend serves on `http://127.0.0.1:3001` and the
 frontend on `http://127.0.0.1:3000`. The bootstrap is idempotent and safe to
-re-run; it creates the development and isolation-test databases, provisions
-the three database roles, writes a runtime-only `backend/.env`, ignored
-`backend/.env.test` and `backend/.env.maintenance` files and `frontend/.env`
+re-run; it creates the development database, provisions the three database
+roles, writes a runtime-only `backend/.env`, ignored `backend/.env.maintenance`
+and `frontend/.env`
 without overwriting values that already exist, applies the migrations in a
 migrator child, and seeds two verified accounts. Re-running it preserves your
 secrets, role passwords and accounts. Normal backend startup validates the
@@ -176,13 +176,13 @@ authentication.
   variables only; runtime `backend/.env` is auto-loaded for local development
   and real environment variables win. Unprefixed aliases are ignored, a
   non-local database URL must carry a password and require TLS, and the normal
-  host must use the restricted runtime login. `backend/.env.test` and
-  `backend/.env.maintenance` are read only by their explicit test/maintenance
-  entry points, never by the web host.
-- Isolation tests require exactly `ARGUS_TEST_DATABASE_URL` and fail
-  closed without it. Unit tests never need a database. `node
-  scripts/run-backend-tests.mjs` reads the ignored test file and supplies only
-  that value to the test process.
+  host must use the restricted runtime login. `backend/.env.maintenance` is
+  read only by the explicit maintenance entry points, never by the web host.
+- Run isolation tests from the repository root with
+  `node scripts/run-backend-tests.mjs` and Docker. It creates a fresh
+  PostgreSQL cluster on a temporary loopback port; the test harness verifies
+  the server's cluster identifier and per-run name. It ignores existing test
+  URLs and does not load `.env.test`. Unit tests never need a database.
 - `dotnet run -- migrate` applies migrations/backfill and `dotnet run -- seed`
   creates the two local dev accounts; both require the separate migrator login
   acting as owner and exit without serving. Seed is idempotent and never resets
@@ -246,7 +246,7 @@ dotnet format argus.Server.csproj --verify-no-changes
 dotnet format style argus.Server.csproj --diagnostics IDE0005 --severity info --verify-no-changes
 dotnet format tests/argus.Server.Tests/argus.Server.Tests.csproj --verify-no-changes
 dotnet format style tests/argus.Server.Tests/argus.Server.Tests.csproj --diagnostics IDE0005 --severity info --verify-no-changes
-dotnet test tests/argus.Server.Tests -warnaserror
+node ../scripts/run-backend-tests.mjs
 dotnet build -c Release -warnaserror
 
 # Frontend
@@ -258,14 +258,11 @@ npm run build
 npm run test:e2e
 ```
 
-`dotnet test` excludes tests marked `Category=Performance`, which seed up to
-50,000 rows. CI runs them in a separate step; run them locally with
-`dotnet test tests/argus.Server.Tests -warnaserror --filter "Category=Performance"`.
-`dotnet test` needs `ARGUS_TEST_DATABASE_URL` for the isolation tests;
-the bootstrap creates that database and writes it to `backend/.env`. Export
-the value before running the tests. The suite truncates finance tables and
-creates its own rows, so the URL must name the dedicated `argus_test`
-database — never the development `argus` database or production.
+The default run excludes tests marked `Category=Performance`, which seed up
+to 50,000 rows. CI runs them in a separate step; from the repository root,
+run `node scripts/run-backend-tests.mjs --filter "Category=Performance"`.
+The suite changes cluster-wide roles and truncates finance tables. A separate
+database on a development or production cluster is not safe.
 `npm run test:e2e` needs chromium installed. `.github/workflows/ci.yml` runs
 this battery on push and pull request to `main`.
 

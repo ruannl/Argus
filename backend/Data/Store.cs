@@ -71,31 +71,6 @@ public sealed class Store(IDbContextFactory<ArgusDbContext> contextFactory)
         return customer is null ? null : MapCustomer(customer);
     }
 
-    public async Task<(CustomerRecord Customer, bool Created)> InsertCustomerAsync(string canonicalEmail, string passwordHash, CancellationToken cancellationToken = default)
-    {
-        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
-        List<Customer> inserted = await context.Customers
-            .FromSqlInterpolated($"""
-                WITH inserted AS (
-                    INSERT INTO customers (id, canonical_email, password_hash, created_at, updated_at)
-                    VALUES ({Guid.NewGuid()}, {canonicalEmail}, {passwordHash}, NOW(), NOW())
-                    ON CONFLICT (canonical_email) DO NOTHING
-                    RETURNING *
-                )
-                SELECT * FROM inserted
-                """)
-            .AsTracking()
-            .ToListAsync(cancellationToken);
-        if (inserted.Count > 0)
-        {
-            return (MapCustomer(inserted[0]), true);
-        }
-
-        var existing = await FindCustomerByEmailAsync(canonicalEmail, cancellationToken);
-
-        return existing is null ? throw new InvalidOperationException("customer insert conflicted but no row exists") : (existing, false);
-    }
-
     /// <summary>
     /// Adds one failed login. Returns true exactly when this failure crossed the
     /// threshold and locked the account for 900 seconds.
@@ -220,39 +195,43 @@ public sealed class Store(IDbContextFactory<ArgusDbContext> contextFactory)
 
     // --- Email verification tokens -----------------------------------------
 
-    public async Task<string> CreateVerificationTokenAsync(Guid customerId, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Starts signup without a usable credential, or reissues a link for a
+    /// pending account. Issuance and consumption both lock the customer first.
+    /// </summary>
+    public async Task<(Guid CustomerId, string? RawToken, bool Created)?> IssueVerificationAsync(string canonicalEmail,
+                                                                                                bool createIfMissing,
+                                                                                                CancellationToken cancellationToken = default)
     {
-        string token = Tokens.NewToken();
-        var now = DateTime.UtcNow;
-        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
-        context.EmailVerificationTokens.Add(new EmailVerificationToken
-        {
-            Id = Guid.NewGuid(),
-            CustomerId = customerId,
-            TokenHash = Tokens.HashToken(token),
-            ExpiresAt = now.Add(VerificationTokenTtl),
-            ConsumedAt = null,
-            CreatedAt = now,
-        });
-        await context.SaveChangesAsync(cancellationToken);
-
-        return token;
-    }
-
-    /// <summary>Consumes every open verification token, then issues exactly one new token.</summary>
-    public async Task<string> RotateVerificationTokenAsync(Guid customerId, CancellationToken cancellationToken = default)
-    {
-        string token = Tokens.NewToken();
-        var now = DateTime.UtcNow;
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+        bool created = createIfMissing && await context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO customers (id, canonical_email, password_hash, created_at, updated_at)
+            VALUES ({Guid.NewGuid()}, {canonicalEmail}, '', NOW(), NOW())
+            ON CONFLICT (canonical_email) DO NOTHING
+            """, cancellationToken) != 0;
+        List<Customer> locked = await context.Customers.FromSqlInterpolated($"""
+            SELECT * FROM customers WHERE canonical_email = {canonicalEmail} FOR UPDATE
+            """).AsNoTracking().ToListAsync(cancellationToken);
+        Customer? customer = locked.SingleOrDefault();
+        if (customer is null)
+        {
+            return null;
+        }
+        if (customer.EmailVerifiedAt is not null)
+        {
+            return (customer.Id, null, false);
+        }
+
+        string token = Tokens.NewToken();
+        DateTime now = DateTime.UtcNow;
         await context.EmailVerificationTokens
-            .Where(item => item.CustomerId == customerId && item.ConsumedAt == null)
+            .Where(item => item.CustomerId == customer.Id && item.ConsumedAt == null)
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.ConsumedAt, now), cancellationToken);
         context.EmailVerificationTokens.Add(new EmailVerificationToken
         {
             Id = Guid.NewGuid(),
-            CustomerId = customerId,
+            CustomerId = customer.Id,
             TokenHash = Tokens.HashToken(token),
             ExpiresAt = now.Add(VerificationTokenTtl),
             ConsumedAt = null,
@@ -261,53 +240,76 @@ public sealed class Store(IDbContextFactory<ArgusDbContext> contextFactory)
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        return token;
+        return (customer.Id, token, created);
     }
 
     /// <summary>
-    /// Consumes one verification token and activates the customer. Admin and
-    /// lifetime accounts cannot be activated by token, matching the frozen
-    /// behaviour; the transaction rolls back so the token stays unconsumed.
+    /// Consumes one verification token and installs the password the mailbox
+    /// owner supplied in the same request. A verified account can never be
+    /// changed by this path, nor can an admin or lifetime account be activated.
     /// </summary>
-    public async Task<Guid?> ConsumeVerificationAndActivateAsync(string tokenHash, CancellationToken cancellationToken = default)
+    public async Task<Guid?> CompleteSignupAsync(string tokenHash, string passwordHash, CancellationToken cancellationToken = default)
     {
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
-        List<EmailVerificationToken> consumed = await context.EmailVerificationTokens
-            .FromSqlInterpolated($"""
-                UPDATE email_verification_tokens
-                SET consumed_at = NOW()
-                WHERE token_hash = {tokenHash} AND consumed_at IS NULL AND expires_at > NOW()
-                RETURNING *
-                """)
-            .AsTracking()
-            .ToListAsync(cancellationToken);
-        if (consumed.Count == 0)
+        List<Guid> locked = await context.Database.SqlQuery<Guid>($"""
+            SELECT customer.id AS "Value"
+            FROM customers AS customer
+            JOIN email_verification_tokens AS token ON token.customer_id = customer.id
+            WHERE token.token_hash = {tokenHash} AND token.consumed_at IS NULL
+              AND token.expires_at > clock_timestamp() AND customer.email_verified_at IS NULL
+              AND NOT customer.is_admin AND NOT customer.is_lifetime
+            FOR UPDATE OF customer
+            """).ToListAsync(cancellationToken);
+        if (locked.Count == 0)
         {
-            await transaction.RollbackAsync(cancellationToken);
             return null;
         }
 
-        Guid customerId = consumed[0].CustomerId;
-        var now = DateTime.UtcNow;
-        int activated = await context.Customers
-            .Where(customer => customer.Id == customerId && !customer.IsAdmin && !customer.IsLifetime)
+        Guid customerId = locked.Single();
+        DateTime now = DateTime.UtcNow;
+        // Recheck expiry and consumption after taking the customer lock:
+        // resend may have rotated the token while this request was waiting.
+        int consumed = await context.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE email_verification_tokens SET consumed_at = clock_timestamp()
+            WHERE customer_id = {customerId} AND token_hash = {tokenHash}
+              AND consumed_at IS NULL AND expires_at > clock_timestamp()
+            """, cancellationToken);
+        if (consumed == 0)
+        {
+            return null;
+        }
+
+        await context.Customers.Where(customer => customer.Id == customerId)
             .ExecuteUpdateAsync(setters => setters
-                .SetProperty(customer => customer.EmailVerifiedAt, customer => customer.EmailVerifiedAt ?? now)
+                .SetProperty(customer => customer.PasswordHash, passwordHash)
+                .SetProperty(customer => customer.FailedLoginCount, 0)
+                .SetProperty(customer => customer.LockedUntil, (DateTime?)null)
+                .SetProperty(customer => customer.EmailVerifiedAt, now)
                 .SetProperty(customer => customer.SubscriberActivatedAt, customer => customer.SubscriberActivatedAt ?? now)
                 .SetProperty(customer => customer.UpdatedAt, now), cancellationToken);
-        if (activated == 0)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            return null;
-        }
-
         await context.EmailVerificationTokens
             .Where(item => item.CustomerId == customerId && item.ConsumedAt == null)
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.ConsumedAt, now), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         return customerId;
+    }
+
+    /// <summary>
+    /// Rejects dead links before password screening and hashing. This is only
+    /// a precheck; completion independently rechecks while holding the lock.
+    /// </summary>
+    public async Task<bool> HasLiveVerificationTokenAsync(string tokenHash, CancellationToken cancellationToken = default)
+    {
+        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
+        return await context.Database.SqlQuery<bool>($"""
+            SELECT EXISTS (
+                SELECT 1 FROM email_verification_tokens AS token
+                WHERE token.token_hash = {tokenHash} AND token.consumed_at IS NULL
+                  AND token.expires_at > clock_timestamp()
+            ) AS "Value"
+            """).SingleAsync(cancellationToken);
     }
 
     // --- Password reset tokens ---------------------------------------------

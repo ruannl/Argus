@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
+using argus.Server.Security;
+using Npgsql;
 
 namespace argus.Server.Tests;
 
@@ -28,8 +30,11 @@ public sealed class AccountContractTests(KitFactory factory) : ApiTestBase(facto
         var wrong = await SendAsync(Get("/v1/me", secret: "wrong-secret"));
         Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
 
-        var register = await SendAsync(Post("/v1/register", Json(new { email = UniqueEmail(), password = TestEnvironment.GoodPassword }), secret: null));
+        var register = await SendAsync(Post("/v1/register", Json(new { email = UniqueEmail() }), secret: null));
         Assert.Equal(HttpStatusCode.Unauthorized, register.StatusCode);
+
+        var verify = await SendAsync(Post("/v1/verify", Json(new { token = Tokens.NewToken(), password = TestEnvironment.GoodPassword }), secret: null));
+        Assert.Equal(HttpStatusCode.Unauthorized, verify.StatusCode);
     }
 
     [Fact]
@@ -65,32 +70,37 @@ public sealed class AccountContractTests(KitFactory factory) : ApiTestBase(facto
     public async Task Register_IsNonEnumerating_Idempotent_AndRejectsUnknownFields()
     {
         var email = UniqueEmail();
-        var first = await SendAsync(Post("/v1/register", Json(new { email, password = TestEnvironment.GoodPassword })));
-        var second = await SendAsync(Post("/v1/register", Json(new { email, password = TestEnvironment.GoodPassword })));
+        var first = await SendAsync(Post("/v1/register", Json(new { email })));
+        var second = await SendAsync(Post("/v1/register", Json(new { email })));
+        Assert.Equal(string.Empty, await StringScalarAsync("SELECT password_hash FROM customers"));
+        string token = Factory.Mailer.LastToken("verification", email)!;
+        await VerifyAsync(token);
+        var existing = await SendAsync(Post("/v1/register", Json(new { email })));
 
-        Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
-        Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
-        Assert.Equal("accepted", (await BodyAsync(first)).GetProperty("status").GetString());
-        Assert.Equal("accepted", (await BodyAsync(second)).GetProperty("status").GetString());
+        foreach (HttpResponseMessage response in new[] { first, second, existing })
+        {
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+            Assert.Equal("""{"status":"accepted"}""", await response.Content.ReadAsStringAsync());
+        }
+        Assert.Equal(2, Factory.Mailer.Count("verification", email));
+        Assert.Equal(1, Factory.Mailer.Count("already-registered", email));
         Assert.Equal(1, await CountRowsAsync("customers"));
 
-        var unknown = await SendAsync(Post("/v1/register", Json(new { email = UniqueEmail(), password = TestEnvironment.GoodPassword, extra = 1 })));
+        var unknown = await SendAsync(Post("/v1/register", Json(new { email = UniqueEmail(), extra = 1 })));
         Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
         Assert.Equal("invalid_request", await ErrorKindAsync(unknown));
     }
 
     [Fact]
-    public async Task Register_RejectsWeakAndCommonPasswords_AndInvalidEmail()
+    public async Task Register_RejectsPasswordsAndInvalidEmail()
     {
-        var shortPassword = await SendAsync(Post("/v1/register", Json(new { email = UniqueEmail(), password = "short" })));
-        Assert.Equal(HttpStatusCode.BadRequest, shortPassword.StatusCode);
-        Assert.Equal("invalid_request", await ErrorKindAsync(shortPassword));
+        var legacyRequest = await SendAsync(Post("/v1/register", Json(new { email = UniqueEmail(), password = TestEnvironment.GoodPassword })));
+        Assert.Equal(HttpStatusCode.BadRequest, legacyRequest.StatusCode);
+        Assert.Equal("invalid_request", await ErrorKindAsync(legacyRequest));
 
-        var commonPassword = await SendAsync(Post("/v1/register", Json(new { email = UniqueEmail(), password = "Password123" })));
-        Assert.Equal(HttpStatusCode.BadRequest, commonPassword.StatusCode);
-
-        var badEmail = await SendAsync(Post("/v1/register", Json(new { email = "not-an-email", password = TestEnvironment.GoodPassword })));
+        var badEmail = await SendAsync(Post("/v1/register", Json(new { email = "not-an-email" })));
         Assert.Equal(HttpStatusCode.BadRequest, badEmail.StatusCode);
+        Assert.Equal(0, await CountRowsAsync("customers"));
     }
 
     [Fact]
@@ -111,13 +121,113 @@ public sealed class AccountContractTests(KitFactory factory) : ApiTestBase(facto
         Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
         Assert.Equal("invalid_token", await ErrorKindAsync(malformed));
 
-        var verified = await SendAsync(Post("/v1/verify", Json(new { token })));
+        string password = TestEnvironment.GoodPassword;
+        var verified = await SendAsync(Post("/v1/verify", Json(new { token, password })));
         Assert.Equal(HttpStatusCode.OK, verified.StatusCode);
         Assert.Equal("verified", (await BodyAsync(verified)).GetProperty("status").GetString());
 
-        var replay = await SendAsync(Post("/v1/verify", Json(new { token })));
+        var replay = await SendAsync(Post("/v1/verify", Json(new { token, password })));
         Assert.Equal(HttpStatusCode.BadRequest, replay.StatusCode);
         Assert.Equal("invalid_token", await ErrorKindAsync(replay));
+    }
+
+    [Fact]
+    public async Task PendingLegacyAccountCannotActivateUntilTheMailboxOwnerChoosesAPassword()
+    {
+        string email = UniqueEmail();
+        string token = Tokens.NewToken();
+        const string priorPassword = "legacy-signup-passphrase-7Wj4!citron-maple";
+        Guid customerId = Guid.NewGuid();
+        await using (NpgsqlConnection connection = await Factory.CreateDb().OpenAsync())
+        {
+            await using NpgsqlCommand command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO customers (id, canonical_email, password_hash, created_at, updated_at)
+                VALUES (@customer_id, @email, @password_hash, NOW(), NOW());
+                INSERT INTO email_verification_tokens (id, customer_id, token_hash, expires_at, created_at)
+                VALUES (@token_id, @customer_id, @token_hash, NOW() + INTERVAL '1 hour', NOW());
+                """;
+            command.Parameters.AddWithValue("customer_id", customerId);
+            command.Parameters.AddWithValue("email", email);
+            command.Parameters.AddWithValue("password_hash", PasswordHasher.Hash(priorPassword));
+            command.Parameters.AddWithValue("token_id", Guid.NewGuid());
+            command.Parameters.AddWithValue("token_hash", Tokens.HashToken(token));
+            await command.ExecuteNonQueryAsync();
+        }
+
+        using HttpResponseMessage tokenOnly = await SendAsync(Post("/v1/verify", Json(new { token })));
+        Assert.Equal(HttpStatusCode.BadRequest, tokenOnly.StatusCode);
+        Assert.Equal(0, await CountWhereAsync("customers", "email_verified_at IS NOT NULL OR subscriber_activated_at IS NOT NULL"));
+        Assert.Equal(0, await CountWhereAsync("email_verification_tokens", "consumed_at IS NOT NULL"));
+
+        string password = TestEnvironment.GoodPassword;
+        using HttpResponseMessage completed = await SendAsync(Post("/v1/verify", Json(new { token, password })));
+        Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
+
+        using HttpResponseMessage priorLogin = await SendAsync(Post("/v1/login", Json(new { email, password = priorPassword })));
+        Assert.Equal(HttpStatusCode.Unauthorized, priorLogin.StatusCode);
+        Assert.Equal("invalid_credentials", await ErrorKindAsync(priorLogin));
+
+        using HttpResponseMessage verifiedLogin = await SendAsync(Post("/v1/login", Json(new { email, password })));
+        Assert.Equal(HttpStatusCode.OK, verifiedLogin.StatusCode);
+    }
+
+    [Fact]
+    public async Task Verify_RejectsWeakAndScreenedPasswordsWithoutConsumingTheLink()
+    {
+        string token = await RegisterAsync(UniqueEmail());
+        foreach (string password in new[] { "short", "Password123", TestEnvironment.ScreenedPassword })
+        {
+            using HttpResponseMessage rejected = await SendAsync(Post("/v1/verify", Json(new { token, password })));
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            Assert.Equal("invalid_request", await ErrorKindAsync(rejected));
+        }
+
+        Assert.Equal(0, await CountWhereAsync("email_verification_tokens", "consumed_at IS NOT NULL"));
+        await VerifyAsync(token);
+    }
+
+    [Fact]
+    public async Task Verify_RejectsUnknownAndExpiredLinksBeforePasswordScreening()
+    {
+        string expired = await RegisterAsync(UniqueEmail());
+        await ExecuteSqlAsync("UPDATE email_verification_tokens SET expires_at = NOW() - INTERVAL '1 minute'");
+
+        foreach (string token in new[] { Tokens.NewToken(), expired })
+        {
+            using HttpResponseMessage rejected = await SendAsync(Post("/v1/verify", Json(new { token, password = TestEnvironment.ScreenedPassword })));
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            Assert.Equal("invalid_token", await ErrorKindAsync(rejected));
+        }
+
+        Assert.Equal(0, await CountWhereAsync("email_verification_tokens", "consumed_at IS NOT NULL"));
+        Assert.Equal(0, await CountWhereAsync("customers", "email_verified_at IS NOT NULL"));
+    }
+
+    [Fact]
+    public async Task ResendInvalidatesTheOldLinkAndConcurrentVerificationInstallsOnlyOnePassword()
+    {
+        string email = UniqueEmail();
+        string originalToken = await RegisterAsync(email);
+        using HttpResponseMessage resend = await SendAsync(Post("/v1/verification/resend", Json(new { email })));
+        Assert.Equal(HttpStatusCode.Accepted, resend.StatusCode);
+        string token = Factory.Mailer.LastToken("verification", email)!;
+        Assert.NotEqual(originalToken, token);
+
+        string password = TestEnvironment.GoodPassword;
+        using HttpResponseMessage rotated = await SendAsync(Post("/v1/verify", Json(new { token = originalToken, password })));
+        Assert.Equal("invalid_token", await ErrorKindAsync(rotated));
+
+        const string otherPassword = "different-setup-passphrase-4Hp9!opal-cabin";
+        HttpResponseMessage[] results = await Task.WhenAll(
+            SendAsync(Post("/v1/verify", Json(new { token, password }))),
+            SendAsync(Post("/v1/verify", Json(new { token, password = otherPassword }))));
+        Assert.Single(results, response => response.StatusCode == HttpStatusCode.OK);
+        HttpResponseMessage rejected = Assert.Single(results, response => response.StatusCode == HttpStatusCode.BadRequest);
+        Assert.Equal("invalid_token", await ErrorKindAsync(rejected));
+        string installedHash = (await StringScalarAsync("SELECT password_hash FROM customers"))!;
+        Assert.Equal(results[0].StatusCode == HttpStatusCode.OK, PasswordHasher.Verify(password, installedHash));
+        Assert.Equal(results[1].StatusCode == HttpStatusCode.OK, PasswordHasher.Verify(otherPassword, installedHash));
     }
 
     [Fact]
@@ -262,10 +372,11 @@ public sealed class AccountContractTests(KitFactory factory) : ApiTestBase(facto
     public async Task ConcurrentRegister_CreatesExactlyOneCustomer()
     {
         var email = UniqueEmail();
-        var responses = await Task.WhenAll(SendAsync(Post("/v1/register", Json(new { email, password = TestEnvironment.GoodPassword }))), SendAsync(Post("/v1/register", Json(new { email, password = TestEnvironment.GoodPassword }))));
+        var responses = await Task.WhenAll(SendAsync(Post("/v1/register", Json(new { email }))), SendAsync(Post("/v1/register", Json(new { email }))));
 
         Assert.All(responses, response => Assert.Equal(HttpStatusCode.Accepted, response.StatusCode));
         Assert.Equal(1, await CountRowsAsync("customers"));
+        Assert.Equal(1, await CountWhereAsync("email_verification_tokens", "consumed_at IS NULL"));
     }
 
     [Fact]
@@ -274,11 +385,11 @@ public sealed class AccountContractTests(KitFactory factory) : ApiTestBase(facto
         var email = UniqueEmail();
         for (var attempt = 0; attempt < 5; attempt++)
         {
-            var accepted = await SendAsync(Post("/v1/register", Json(new { email, password = TestEnvironment.GoodPassword })));
+            var accepted = await SendAsync(Post("/v1/register", Json(new { email })));
             Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
         }
 
-        var limited = await SendAsync(Post("/v1/register", Json(new { email, password = TestEnvironment.GoodPassword })));
+        var limited = await SendAsync(Post("/v1/register", Json(new { email })));
         Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
         Assert.Equal("rate_limited", await ErrorKindAsync(limited));
     }

@@ -34,14 +34,17 @@ describe("verify page", () => {
     expect(
       screen.getByText("This verification link is invalid or has expired."),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Verify email" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("New password")).not.toBeInTheDocument();
     expect(verifyEmail).not.toHaveBeenCalled();
   });
 
   it("shows a confirm control for a well-formed token without consuming it on GET", async () => {
     await renderVerify({ token });
 
-    expect(screen.getByRole("button", { name: "Verify email" })).toBeInTheDocument();
+    expect(screen.getByLabelText("New password")).toHaveAttribute("autocomplete", "new-password");
+    expect(
+      screen.getByRole("button", { name: "Set password and verify email" }),
+    ).toBeInTheDocument();
     expect(verifyEmail).not.toHaveBeenCalled();
     expect(document.body.innerHTML).not.toContain(token);
   });

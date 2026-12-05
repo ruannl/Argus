@@ -5,6 +5,7 @@ using argus.Server.Goals;
 using argus.Server.Imports;
 using argus.Server.Mail;
 using argus.Server.Reporting;
+using argus.Server.Security;
 using argus.Server.Transactions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -22,20 +23,18 @@ public static class TestEnvironment
     public const string FrontendUrl = "http://127.0.0.1:3000";
     public const string BillingSecret = "test-billing-secret-0123456789abcdef";
     public const string GoodPassword = "kit-isolation-passphrase-7Qv2!mango-cobalt";
+    public const string ScreenedPassword = "kit-synthetic-breach-5Vm8!pear-indigo";
 
     /// <summary>
-    /// Isolation tests need a real PostgreSQL database. A missing URL is a hard
-    /// failure, never a skip.
+    /// Isolation tests need a verified disposable cluster, not just a database
+    /// named argus_test. Without the launcher they fail, never skip.
     /// </summary>
     public static string RequireTestDatabaseUrl()
     {
-        var url = Environment.GetEnvironmentVariable("ARGUS_TEST_DATABASE_URL");
-        if (string.IsNullOrEmpty(url))
-        {
-            throw new InvalidOperationException("ARGUS_TEST_DATABASE_URL is required for isolation tests; refusing to skip.");
-        }
+        string? url = Environment.GetEnvironmentVariable("ARGUS_TEST_DATABASE_URL");
+        using NpgsqlConnection connection = DisposableTestCluster.OpenVerifiedAdminAsync(url).GetAwaiter().GetResult();
 
-        return url;
+        return url!;
     }
 
     private static readonly object _prepareGate = new();
@@ -300,6 +299,8 @@ public sealed class KitFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll<IMailer>();
             services.AddSingleton<IMailer>(Mailer);
+            services.RemoveAll<IPwnedScreener>();
+            services.AddSingleton<IPwnedScreener>(new SyntheticPwnedScreener());
             services.AddSingleton<ILoggerProvider>(LogCapture);
             services.AddSingleton<IStartupFilter, TestRemoteIpStartupFilter>();
             services.AddSingleton<IImportFaultInjector>(FaultInjector ?? NoopImportFaultInjector.Instance);
@@ -341,6 +342,14 @@ public sealed class KitFactory : WebApplicationFactory<Program>
     {
         public override DateTimeOffset GetUtcNow() =>
             new(date.ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero);
+    }
+
+    // Exercise both screening outcomes without sending test password
+    // prefixes to a third-party service from the API fixtures.
+    private sealed class SyntheticPwnedScreener : IPwnedScreener
+    {
+        public Task<bool?> IsPwnedAsync(string password, CancellationToken cancellationToken = default) =>
+            Task.FromResult<bool?>(password == TestEnvironment.ScreenedPassword);
     }
 }
 

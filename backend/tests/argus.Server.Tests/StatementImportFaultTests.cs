@@ -264,11 +264,11 @@ public sealed class StatementImportFaultTests
     {
         var email = $"fault-{Guid.NewGuid():N}@example.test";
         var password = TestEnvironment.GoodPassword;
-        var register = await client.SendAsync(Request(HttpMethod.Post, "/v1/register", JsonSerializer.Serialize(new { email, password })));
+        var register = await client.SendAsync(Request(HttpMethod.Post, "/v1/register", JsonSerializer.Serialize(new { email })));
         Assert.Equal(HttpStatusCode.Accepted, register.StatusCode);
         var verification = factory.Mailer.LastToken("verification", email);
         Assert.NotNull(verification);
-        var verify = await client.SendAsync(Request(HttpMethod.Post, "/v1/verify", JsonSerializer.Serialize(new { token = verification })));
+        var verify = await client.SendAsync(Request(HttpMethod.Post, "/v1/verify", JsonSerializer.Serialize(new { token = verification, password })));
         Assert.Equal(HttpStatusCode.OK, verify.StatusCode);
         var login = await client.SendAsync(Request(HttpMethod.Post, "/v1/login", JsonSerializer.Serialize(new { email, password })));
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);

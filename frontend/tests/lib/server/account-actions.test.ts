@@ -67,25 +67,23 @@ describe("account server actions", () => {
   it("uses the same register success copy for new and existing emails", async () => {
     vi.mocked(registerAccount).mockResolvedValue(accepted);
 
-    const newAccount = await registerAccountAction(
-      form({ email: "new@example.test", password: "a compliant password" }),
-    );
-    const existingAccount = await registerAccountAction(
-      form({ email: "existing@example.test", password: "a compliant password" }),
-    );
+    const newAccount = await registerAccountAction(form({ email: "new@example.test" }));
+    const existingAccount = await registerAccountAction(form({ email: "existing@example.test" }));
 
     expect(newAccount).toMatchObject({
       ok: true,
-      message: "Check your email to verify your account.",
+      message: "Check your email for the next step.",
     });
     expect(existingAccount).toMatchObject({
       ok: true,
-      message: "Check your email to verify your account.",
+      message: "Check your email for the next step.",
     });
+    expect(registerAccount).toHaveBeenNthCalledWith(1, "new@example.test");
+    expect(registerAccount).toHaveBeenNthCalledWith(2, "existing@example.test");
   });
 
   it.each([
-    ["invalid_request", "That password or email could not be accepted."],
+    ["invalid_request", "That email could not be accepted."],
     ["invalid_token", "Something went wrong. Please try again later."],
     ["rate_limited", "Please try again later."],
     ["unavailable", "Something went wrong. Please try again later."],
@@ -93,9 +91,7 @@ describe("account server actions", () => {
     vi.mocked(registerAccount).mockResolvedValue({ ok: false, kind });
 
     await expect(
-      registerAccountAction(
-        form({ email: "customer@example.test", password: "a compliant password" }),
-      ),
+      registerAccountAction(form({ email: "customer@example.test" })),
     ).resolves.toMatchObject({ ok: false, message });
   });
 
@@ -109,7 +105,7 @@ describe("account server actions", () => {
 
     expect(success).toMatchObject({
       ok: true,
-      message: "Check your email to verify your account.",
+      message: "Check your email for the next step.",
     });
     expect(collapsed).toMatchObject({
       ok: false,
@@ -176,32 +172,45 @@ describe("account server actions", () => {
       .mockResolvedValueOnce({ ok: false, kind: "invalid_request" });
 
     const token = "a".repeat(64);
-    await expect(confirmVerification(token)).resolves.toMatchObject({
+    const password = "a compliant password";
+    await expect(confirmVerification(token, "")).resolves.toEqual({
+      ok: false,
+      message: "That password could not be accepted.",
+      retryable: true,
+    });
+    expect(verifyEmail).not.toHaveBeenCalled();
+    await expect(confirmVerification(token, password)).resolves.toMatchObject({
       ok: true,
       message: "Your email is verified. You can sign in.",
     });
-    await expect(confirmVerification(token)).resolves.toMatchObject({
+    await expect(confirmVerification(token, password)).resolves.toMatchObject({
       ok: false,
       message: "This verification link is invalid or has expired.",
+      retryable: false,
     });
-    await expect(confirmVerification(token)).resolves.toMatchObject({
+    await expect(confirmVerification(token, password)).resolves.toMatchObject({
       ok: false,
       message: "Please try again later.",
+      retryable: true,
     });
-    await expect(confirmVerification(token)).resolves.toMatchObject({
+    await expect(confirmVerification(token, password)).resolves.toMatchObject({
       ok: false,
       message: "Something went wrong. Please try again later.",
+      retryable: true,
     });
-    await expect(confirmVerification(token)).resolves.toMatchObject({
+    await expect(confirmVerification(token, password)).resolves.toMatchObject({
       ok: false,
-      message: "Something went wrong. Please try again later.",
+      message: "That password could not be accepted.",
+      retryable: true,
     });
 
-    await expect(confirmVerification("abc")).resolves.toEqual({
+    await expect(confirmVerification("abc", password)).resolves.toEqual({
       ok: false,
       message: "This verification link is invalid or has expired.",
+      retryable: false,
     });
     expect(verifyEmail).toHaveBeenCalledTimes(5);
+    expect(verifyEmail).toHaveBeenLastCalledWith(token, password);
   });
 
   it.each([
@@ -293,9 +302,7 @@ describe("account server actions", () => {
     vi.mocked(registerAccount).mockRejectedValue(new Error("network failure"));
 
     await expect(
-      registerAccountAction(
-        form({ email: "customer@example.test", password: "a compliant password" }),
-      ),
+      registerAccountAction(form({ email: "customer@example.test" })),
     ).resolves.toMatchObject({
       ok: false,
       message: "Something went wrong. Please try again later.",

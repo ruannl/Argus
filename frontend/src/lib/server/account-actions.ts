@@ -21,8 +21,8 @@ import type {
   VerifiedResponse,
 } from "@/lib/server/backend-client";
 
-const REGISTER_SUCCESS_MESSAGE = "Check your email to verify your account.";
-const REGISTER_INVALID_REQUEST_MESSAGE = "That password or email could not be accepted.";
+const REGISTER_SUCCESS_MESSAGE = "Check your email for the next step.";
+const REGISTER_INVALID_REQUEST_MESSAGE = "That email could not be accepted.";
 const RATE_LIMITED_MESSAGE = "Please try again later.";
 const UNAVAILABLE_MESSAGE = "Something went wrong. Please try again later.";
 const VERIFY_SUCCESS_MESSAGE = "Your email is verified. You can sign in.";
@@ -40,6 +40,9 @@ type AccountActionResult =
   { ok: true; message: string; email?: string } | { ok: false; message: string; email?: string };
 
 type PasswordResetActionResult = { ok: true; message: string } | { ok: false; message: string };
+
+type VerifyActionResult =
+  { ok: true; message: string } | { ok: false; message: string; retryable: boolean };
 
 function formString(formData: FormData, name: string): string | null {
   const value = formData.get(name);
@@ -77,7 +80,7 @@ function verifyMessage(result: AccountRequestResult<VerifiedResponse>): string {
 
   switch (result.kind) {
     case "invalid_request":
-      return UNAVAILABLE_MESSAGE;
+      return RESET_PASSWORD_POLICY_MESSAGE;
     case "invalid_token":
       return INVALID_TOKEN_MESSAGE;
     case "rate_limited":
@@ -198,14 +201,13 @@ export async function endSessionAction(formData?: FormData): Promise<void> {
 
 export async function registerAccountAction(formData: FormData): Promise<AccountActionResult> {
   const email = formString(formData, "email");
-  const password = formString(formData, "password");
 
-  if (email === null || password === null || email.length === 0 || password.length === 0) {
+  if (email === null || email.length === 0) {
     return { ok: false, message: REGISTER_INVALID_REQUEST_MESSAGE, email: email ?? "" };
   }
 
   try {
-    const result = await registerAccount(email, password);
+    const result = await registerAccount(email);
     if (result.ok) {
       return { ok: true, message: registerMessage(result), email };
     }
@@ -233,19 +235,29 @@ export async function resendVerificationAction(formData: FormData): Promise<Acco
   }
 }
 
-export async function confirmVerification(token: string): Promise<AccountActionResult> {
-  if (!TOKEN_PATTERN.test(token)) {
-    return { ok: false, message: INVALID_TOKEN_MESSAGE };
+export async function confirmVerification(
+  token: string,
+  password: string,
+): Promise<VerifyActionResult> {
+  if (typeof token !== "string" || !TOKEN_PATTERN.test(token)) {
+    return { ok: false, message: INVALID_TOKEN_MESSAGE, retryable: false };
+  }
+  if (typeof password !== "string" || password.length === 0) {
+    return { ok: false, message: RESET_PASSWORD_POLICY_MESSAGE, retryable: true };
   }
 
   try {
-    const result = await verifyEmail(token);
+    const result = await verifyEmail(token, password);
     if (result.ok) {
       return { ok: true, message: verifyMessage(result) };
     }
-    return { ok: false, message: verifyMessage(result) };
+    return {
+      ok: false,
+      message: verifyMessage(result),
+      retryable: result.kind !== "invalid_token",
+    };
   } catch {
-    return { ok: false, message: UNAVAILABLE_MESSAGE };
+    return { ok: false, message: UNAVAILABLE_MESSAGE, retryable: true };
   }
 }
 

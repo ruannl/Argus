@@ -32,7 +32,7 @@ export default function RegisterPage() {
             Create an account
           </h1>
           <p className="mt-5 max-w-xl text-base leading-7 text-muted sm:text-lg sm:leading-8">
-            Use your email and a password to receive a verification link.
+            Enter your email to receive a link. You’ll choose your password after opening it.
           </p>
 
           <RegisterForm />

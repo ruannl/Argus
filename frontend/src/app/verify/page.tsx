@@ -49,7 +49,7 @@ export default async function VerifyPage({
           {hasValidToken ? (
             <div className="mt-8">
               <p className="text-base leading-7 text-muted sm:text-lg sm:leading-8">
-                Confirm your email to activate your account.
+                Choose a password to verify your email and activate your account.
               </p>
               <ConfirmControl />
             </div>
