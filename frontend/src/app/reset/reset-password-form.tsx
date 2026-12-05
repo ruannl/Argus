@@ -9,6 +9,7 @@ const POLICY_MESSAGE = "That password could not be accepted.";
 const RATE_LIMITED_MESSAGE = "Please try again later.";
 const UNAVAILABLE_MESSAGE = "Something went wrong. Please try again later.";
 const SUCCESS_MESSAGE = "Your password has been reset. You can sign in.";
+const INVALID_RESET_LINK_MESSAGE = "This reset link is invalid or has expired.";
 
 type ResetActionResult = {
   ok: boolean;
@@ -19,7 +20,12 @@ function isRetryableMessage(message: string): boolean {
   return message === POLICY_MESSAGE || message === RATE_LIMITED_MESSAGE;
 }
 
-export default function ResetPasswordForm() {
+type ResetPasswordFormProps = {
+  deliveryId: string | null;
+  hasValidToken: boolean;
+};
+
+export default function ResetPasswordForm({ deliveryId, hasValidToken }: ResetPasswordFormProps) {
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [successful, setSuccessful] = useState(false);
@@ -57,6 +63,14 @@ export default function ResetPasswordForm() {
     );
   }
 
+  if (!hasValidToken) {
+    return (
+      <p className="rounded-2xl bg-elevated px-5 py-4 text-base leading-7 font-semibold text-ink">
+        {INVALID_RESET_LINK_MESSAGE}
+      </p>
+    );
+  }
+
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
@@ -76,7 +90,7 @@ export default function ResetPasswordForm() {
     inFlight.current = true;
     setPending(true);
 
-    void resetPasswordAction(password)
+    void resetPasswordAction(password, deliveryId ?? "")
       .then((result: ResetActionResult) => {
         if (settled.current) {
           return;

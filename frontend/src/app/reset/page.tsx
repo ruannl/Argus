@@ -1,16 +1,16 @@
 import { cookies } from "next/headers";
 
-import { ACCOUNT_TOKEN_PATTERN, accountTokenCookieName } from "@/lib/account-token";
+import { accountTokenCookieName, decodeAccountTokenCookie } from "@/lib/account-token";
 
 import ResetPasswordForm from "./reset-password-form";
 
 export const dynamic = "force-dynamic";
 
-const INVALID_RESET_LINK_MESSAGE = "This reset link is invalid or has expired.";
-
 export default async function ResetPage() {
-  const token = (await cookies()).get(accountTokenCookieName("reset"))?.value;
-  const hasValidToken = typeof token === "string" && ACCOUNT_TOKEN_PATTERN.test(token);
+  const delivered = decodeAccountTokenCookie(
+    (await cookies()).get(accountTokenCookieName("reset"))?.value,
+  );
+  const hasValidToken = delivered !== null;
 
   return (
     <main className="min-h-screen overflow-hidden">
@@ -29,21 +29,17 @@ export default async function ResetPage() {
             Reset your password
           </h1>
 
-          {hasValidToken ? (
-            <div className="mt-8">
+          <div className="mt-8">
+            {hasValidToken ? (
               <p className="text-base leading-7 text-muted sm:text-lg sm:leading-8">
                 Choose a new password for your account.
               </p>
-              <ResetPasswordForm />
-            </div>
-          ) : (
-            <p
-              aria-live="polite"
-              className="mt-8 rounded-2xl bg-elevated px-5 py-4 text-base leading-7 font-semibold text-ink"
-            >
-              {INVALID_RESET_LINK_MESSAGE}
-            </p>
-          )}
+            ) : null}
+            <ResetPasswordForm
+              deliveryId={delivered?.deliveryId ?? null}
+              hasValidToken={hasValidToken}
+            />
+          </div>
         </section>
       </div>
     </main>

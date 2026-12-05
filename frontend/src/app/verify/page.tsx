@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
 
-import { ACCOUNT_TOKEN_PATTERN, accountTokenCookieName } from "@/lib/account-token";
+import { accountTokenCookieName, decodeAccountTokenCookie } from "@/lib/account-token";
 import { PRODUCT_NAME } from "@/lib/brand";
 
 import ConfirmControl from "./confirm-control";
@@ -9,8 +9,10 @@ import ConfirmControl from "./confirm-control";
 export const dynamic = "force-dynamic";
 
 export default async function VerifyPage() {
-  const token = (await cookies()).get(accountTokenCookieName("verify"))?.value;
-  const hasValidToken = typeof token === "string" && ACCOUNT_TOKEN_PATTERN.test(token);
+  const delivered = decodeAccountTokenCookie(
+    (await cookies()).get(accountTokenCookieName("verify"))?.value,
+  );
+  const hasValidToken = delivered !== null;
 
   return (
     <main className="min-h-screen overflow-hidden">
@@ -39,18 +41,17 @@ export default async function VerifyPage() {
             Verify your email
           </h1>
 
-          {hasValidToken ? (
-            <div className="mt-8">
+          <div className="mt-8">
+            {hasValidToken ? (
               <p className="text-base leading-7 text-muted sm:text-lg sm:leading-8">
                 Choose a password to verify your email and activate your account.
               </p>
-              <ConfirmControl />
-            </div>
-          ) : (
-            <p className="mt-8 rounded-2xl bg-elevated px-5 py-4 text-base leading-7 font-semibold text-ink">
-              This verification link is invalid or has expired.
-            </p>
-          )}
+            ) : null}
+            <ConfirmControl
+              deliveryId={delivered?.deliveryId ?? null}
+              hasValidToken={hasValidToken}
+            />
+          </div>
         </section>
       </div>
     </main>

@@ -248,11 +248,11 @@ public sealed class AccountApi(AppSettings settings,
         }
 
         Task responseFloor = Task.Delay(ResendMailer.AntiEnumerationPadMs, CancellationToken.None);
-        var (customerId, rawToken, created) = (await store.IssueVerificationAsync(canonicalEmail, createIfMissing: true, cancellationToken))!.Value;
+        var (customerId, rawToken, created, verified) = (await store.IssueVerificationAsync(canonicalEmail, createIfMissing: true, cancellationToken))!.Value;
         if (rawToken is null)
         {
             await SafeMail(() => mailer.SendAlreadyRegisteredAsync(canonicalEmail, settings.FrontendUrl, cancellationToken));
-            _audit.LogInformation("audit.register customer_id={CustomerId} outcome={Outcome}", customerId, "already_verified");
+            _audit.LogInformation("audit.register customer_id={CustomerId} outcome={Outcome}", customerId, verified ? "already_verified" : "not_eligible");
         }
         else
         {

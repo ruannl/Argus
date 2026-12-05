@@ -4,10 +4,13 @@ import {
   ACCOUNT_TOKEN_PATTERN,
   accountTokenCookieName,
   accountTokenCookieOptions,
+  decodeAccountTokenCookie,
+  encodeAccountTokenCookie,
   takeDeliveredToken,
 } from "@/lib/account-token";
 
 const token = "a".repeat(64);
+const deliveryId = "b".repeat(32);
 
 describe("account token delivery", () => {
   it("moves a well-formed token out of the URL for both flows", () => {
@@ -23,6 +26,23 @@ describe("account token delivery", () => {
   it("ignores other paths and requests without a delivered token", () => {
     expect(takeDeliveredToken("/login", `?token=${token}`)).toBeNull();
     expect(takeDeliveredToken("/verify", "")).toBeNull();
+  });
+
+  it("round-trips the token and its delivery identifier through the cookie value", () => {
+    expect(decodeAccountTokenCookie(encodeAccountTokenCookie(deliveryId, token))).toEqual({
+      token,
+      deliveryId,
+    });
+  });
+
+  it("rejects a cookie that does not carry one valid delivery and token pair", () => {
+    expect(decodeAccountTokenCookie(undefined)).toBeNull();
+    expect(decodeAccountTokenCookie("")).toBeNull();
+    expect(decodeAccountTokenCookie(token)).toBeNull();
+    expect(decodeAccountTokenCookie(`${deliveryId}:${"a".repeat(63)}`)).toBeNull();
+    expect(decodeAccountTokenCookie(`${deliveryId}:${"A".repeat(64)}`)).toBeNull();
+    expect(decodeAccountTokenCookie(`${"b".repeat(31)}:${token}`)).toBeNull();
+    expect(decodeAccountTokenCookie(`${deliveryId}:${token}:extra`)).toBeNull();
   });
 
   it("scopes each cookie to its page and keeps it unreadable to scripts", () => {

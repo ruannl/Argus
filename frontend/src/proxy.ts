@@ -6,8 +6,10 @@ import {
   accountTokenCookieOptions,
   accountTokenFlow,
   accountTokenPath,
+  encodeAccountTokenCookie,
   takeDeliveredToken,
 } from "@/lib/account-token";
+import { deliveryIdForToken } from "@/lib/account-token-delivery";
 import { goalLoginPath } from "@/lib/goal-return";
 
 export default auth((request) => {
@@ -21,7 +23,7 @@ export default auth((request) => {
     if (delivered.token !== null) {
       response.cookies.set(
         accountTokenCookieName(delivered.flow),
-        delivered.token,
+        encodeAccountTokenCookie(deliveryIdForToken(delivered.token), delivered.token),
         accountTokenCookieOptions(delivered.flow),
       );
     }

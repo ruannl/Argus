@@ -14,16 +14,17 @@ vi.mock("@/lib/server/account-actions", () => ({
 }));
 
 import VerifyPage from "@/app/verify/page";
-import { accountTokenCookieName } from "@/lib/account-token";
+import { accountTokenCookieName, encodeAccountTokenCookie } from "@/lib/account-token";
 import { verifyEmail } from "@/lib/server/backend-client";
 
 const cookieName = accountTokenCookieName("verify");
 const token = "a".repeat(64);
+const deliveryId = "b".repeat(32);
 
 async function renderVerify(deliveredToken?: string) {
   testCookieStore.get.mockImplementation((name: string) =>
     name === cookieName && deliveredToken !== undefined
-      ? { name: cookieName, value: deliveredToken }
+      ? { name: cookieName, value: encodeAccountTokenCookie(deliveryId, deliveredToken) }
       : undefined,
   );
   render(await VerifyPage());

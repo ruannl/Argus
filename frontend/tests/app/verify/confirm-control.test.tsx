@@ -9,8 +9,16 @@ vi.mock("@/lib/server/account-actions", () => ({
 import ConfirmControl from "@/app/verify/confirm-control";
 import { confirmVerification } from "@/lib/server/account-actions";
 
+const deliveryId = "b".repeat(32);
 const password = "my-mailbox-setup-password";
 const submit = { name: "Set password and verify email" };
+const successMessage = "Your email is verified. You can sign in.";
+
+function renderControl(hasValidToken = true) {
+  return render(
+    <ConfirmControl deliveryId={hasValidToken ? deliveryId : null} hasValidToken={hasValidToken} />,
+  );
+}
 
 describe("verification confirm control", () => {
   beforeEach(() => {
@@ -18,7 +26,7 @@ describe("verification confirm control", () => {
   });
 
   it.each([
-    ["success", { ok: true, message: "Your email is verified. You can sign in." }],
+    ["success", { ok: true, message: successMessage }],
     [
       "invalid token",
       { ok: false, message: "This verification link is invalid or has expired.", retryable: false },
@@ -26,7 +34,7 @@ describe("verification confirm control", () => {
   ] as const)("renders the terminal %s result", async (_name, result) => {
     vi.mocked(confirmVerification).mockResolvedValue(result);
     const user = userEvent.setup();
-    render(<ConfirmControl />);
+    renderControl();
 
     await user.type(screen.getByLabelText("New password"), password);
     await user.click(screen.getByRole("button", submit));
@@ -34,7 +42,7 @@ describe("verification confirm control", () => {
     const terminal = await screen.findByText(result.message);
     expect(terminal).toBeInTheDocument();
     expect(screen.queryByRole("button", submit)).not.toBeInTheDocument();
-    expect(confirmVerification).toHaveBeenCalledWith(password);
+    expect(confirmVerification).toHaveBeenCalledWith(password, deliveryId);
     if (result.ok) {
       expect(terminal).toHaveAttribute("role", "status");
       expect(terminal).toHaveFocus();
@@ -49,6 +57,16 @@ describe("verification confirm control", () => {
     }
   });
 
+  it("shows the invalid-link copy instead of a form when the cookie is absent", () => {
+    renderControl(false);
+
+    expect(
+      screen.getByText("This verification link is invalid or has expired."),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("New password")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", submit)).not.toBeInTheDocument();
+  });
+
   it("does not submit without a password and lets the user retry a rejected password", async () => {
     vi.mocked(confirmVerification)
       .mockResolvedValueOnce({
@@ -56,9 +74,9 @@ describe("verification confirm control", () => {
         message: "That password could not be accepted.",
         retryable: true,
       })
-      .mockResolvedValueOnce({ ok: true, message: "Your email is verified. You can sign in." });
+      .mockResolvedValueOnce({ ok: true, message: successMessage });
     const user = userEvent.setup();
-    render(<ConfirmControl />);
+    renderControl();
     const button = screen.getByRole("button", submit);
     const input = screen.getByLabelText("New password");
 
@@ -73,7 +91,25 @@ describe("verification confirm control", () => {
     await user.type(input, password);
     await user.click(button);
     expect(await screen.findByRole("link", { name: "Sign in" })).toBeInTheDocument();
-    expect(confirmVerification).toHaveBeenLastCalledWith(password);
+    expect(confirmVerification).toHaveBeenLastCalledWith(password, deliveryId);
+  });
+
+  it("keeps the terminal result when the server clears the cookie", async () => {
+    vi.mocked(confirmVerification).mockResolvedValue({ ok: true, message: successMessage });
+    const user = userEvent.setup();
+    const { rerender } = renderControl();
+
+    await user.type(screen.getByLabelText("New password"), password);
+    await user.click(screen.getByRole("button", submit));
+    expect(await screen.findByText(successMessage)).toBeInTheDocument();
+
+    rerender(<ConfirmControl deliveryId={null} hasValidToken={false} />);
+
+    expect(screen.getByText(successMessage)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveFocus();
+    expect(
+      screen.queryByText("This verification link is invalid or has expired."),
+    ).not.toBeInTheDocument();
   });
 
   it("disables while pending and keeps the first result on a double-submit", async () => {
@@ -90,7 +126,7 @@ describe("verification confirm control", () => {
     });
 
     const user = userEvent.setup();
-    render(<ConfirmControl />);
+    renderControl();
     const button = screen.getByRole("button", submit);
     await user.type(screen.getByLabelText("New password"), password);
 
@@ -99,9 +135,9 @@ describe("verification confirm control", () => {
     await user.click(button);
     expect(confirmVerification).toHaveBeenCalledTimes(1);
 
-    resolveFirst({ ok: true, message: "Your email is verified. You can sign in." });
+    resolveFirst({ ok: true, message: successMessage });
     await firstClick;
-    expect(await screen.findByText("Your email is verified. You can sign in.")).toBeInTheDocument();
+    expect(await screen.findByText(successMessage)).toBeInTheDocument();
     expect(
       screen.queryByText("This verification link is invalid or has expired."),
     ).not.toBeInTheDocument();

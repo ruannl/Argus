@@ -201,7 +201,7 @@ public sealed class Store(IDbContextFactory<ArgusDbContext> contextFactory)
     /// every issued token can actually complete. Issuance and consumption both
     /// lock the customer first.
     /// </summary>
-    public async Task<(Guid CustomerId, string? RawToken, bool Created)?> IssueVerificationAsync(string canonicalEmail,
+    public async Task<(Guid CustomerId, string? RawToken, bool Created, bool Verified)?> IssueVerificationAsync(string canonicalEmail,
                                                                                                 bool createIfMissing,
                                                                                                 CancellationToken cancellationToken = default)
     {
@@ -222,7 +222,7 @@ public sealed class Store(IDbContextFactory<ArgusDbContext> contextFactory)
         }
         if (customer.EmailVerifiedAt is not null || customer.IsAdmin || customer.IsLifetime)
         {
-            return (customer.Id, null, false);
+            return (customer.Id, null, false, customer.EmailVerifiedAt is not null);
         }
 
         string token = Tokens.NewToken();
@@ -242,7 +242,7 @@ public sealed class Store(IDbContextFactory<ArgusDbContext> contextFactory)
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        return (customer.Id, token, created);
+        return (customer.Id, token, created, false);
     }
 
     /// <summary>

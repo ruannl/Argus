@@ -90,14 +90,18 @@ Signup starts with email only. The emailed link opens a form; it does not
 consume the token on GET. The proxy moves the `?token=` value into a
 path-scoped HttpOnly cookie and redirects to the clean page URL, so neither a
 verification nor a password-reset token is rendered into the HTML or the
-Next.js router payload. The verification POST checks the chosen password with
-the normal policy and consumes the token, installs that password and activates
-the account in one transaction. An unexpired link issued before this change
-still works in the new form; a password stored by an old *unverified* signup
-is replaced rather than activated. Existing verified credentials and password
-reset are unchanged. Release the frontend and backend together: older clients
-submit a password to the wrong endpoint, and an older backend would still
-allow token-only activation until it stops serving traffic.
+Next.js router payload. The cookie also carries a delivery identifier derived
+from its own token; each form sends that identifier back and the server action
+refuses a submission whose form was opened under a different link, so one open
+form cannot act on another account's link. The verification POST checks the
+chosen password with the normal policy and consumes the token, installs that
+password and activates the account in one transaction. An unexpired link
+issued before this change still works in the new form; a password stored by an
+old *unverified* signup is replaced rather than activated. Existing verified
+credentials and password reset are unchanged. Release the frontend and backend
+together: older clients submit a password to the wrong endpoint, and an older
+backend would still allow token-only activation until it stops serving
+traffic.
 
 | Method | Path                                               | Purpose                                                                          |
 | ------ | -------------------------------------------------- | -------------------------------------------------------------------------------- |

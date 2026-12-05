@@ -133,6 +133,10 @@ public sealed class AccountContractTests(KitFactory factory) : ApiTestBase(facto
             Assert.Equal(0, Factory.Mailer.Count("verification", email));
             Assert.Equal(2, Factory.Mailer.Count("already-registered", email));
         }
+
+        Assert.Equal(2, Factory.LogCapture.Snapshot().Count(line =>
+            line.Contains("audit.register", StringComparison.Ordinal) &&
+            line.Contains("outcome=not_eligible", StringComparison.Ordinal)));
     }
 
     [Fact]

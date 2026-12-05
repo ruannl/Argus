@@ -7,7 +7,8 @@ import { cookies } from "next/headers";
 import {
   accountTokenCookieName,
   accountTokenCookieOptions,
-  ACCOUNT_TOKEN_PATTERN,
+  ACCOUNT_LINK_CHANGED_MESSAGE,
+  decodeAccountTokenCookie,
   type AccountTokenFlow,
 } from "@/lib/account-token";
 import {
@@ -242,18 +243,26 @@ export async function resendVerificationAction(formData: FormData): Promise<Acco
   }
 }
 
-export async function confirmVerification(password: string): Promise<VerifyActionResult> {
+export async function confirmVerification(
+  password: string,
+  deliveryId: string,
+): Promise<VerifyActionResult> {
   const store = await cookies();
-  const token = store.get(accountTokenCookieName("verify"))?.value;
-  if (typeof token !== "string" || !ACCOUNT_TOKEN_PATTERN.test(token)) {
+  const delivered = decodeAccountTokenCookie(store.get(accountTokenCookieName("verify"))?.value);
+  if (delivered === null) {
     return { ok: false, message: INVALID_TOKEN_MESSAGE, retryable: false };
+  }
+  if (typeof deliveryId !== "string" || deliveryId !== delivered.deliveryId) {
+    // Another link replaced this flow's cookie. Fail closed without clearing
+    // the newer delivery's authority.
+    return { ok: false, message: ACCOUNT_LINK_CHANGED_MESSAGE, retryable: false };
   }
   if (typeof password !== "string" || password.length === 0) {
     return { ok: false, message: RESET_PASSWORD_POLICY_MESSAGE, retryable: true };
   }
 
   try {
-    const result = await verifyEmail(token, password);
+    const result = await verifyEmail(delivered.token, password);
     if (result.ok) {
       clearAccountToken(store, "verify");
       return { ok: true, message: verifyMessage(result) };
@@ -292,11 +301,18 @@ export async function requestPasswordResetAction(formData: FormData): Promise<Ac
   }
 }
 
-export async function resetPasswordAction(password: string): Promise<PasswordResetActionResult> {
+export async function resetPasswordAction(
+  password: string,
+  deliveryId: string,
+): Promise<PasswordResetActionResult> {
   const store = await cookies();
-  const token = store.get(accountTokenCookieName("reset"))?.value;
-  if (typeof token !== "string" || !ACCOUNT_TOKEN_PATTERN.test(token)) {
+  const delivered = decodeAccountTokenCookie(store.get(accountTokenCookieName("reset"))?.value);
+  if (delivered === null) {
     return { ok: false, message: RESET_PASSWORD_INVALID_TOKEN_MESSAGE };
+  }
+  if (typeof deliveryId !== "string" || deliveryId !== delivered.deliveryId) {
+    // Fail closed without clearing the newer delivery's authority.
+    return { ok: false, message: ACCOUNT_LINK_CHANGED_MESSAGE };
   }
 
   if (typeof password !== "string" || password.length === 0) {
@@ -304,7 +320,7 @@ export async function resetPasswordAction(password: string): Promise<PasswordRes
   }
 
   try {
-    const result = await resetPassword(token, password);
+    const result = await resetPassword(delivered.token, password);
     if (result.ok || result.kind === "invalid_token") {
       clearAccountToken(store, "reset");
     }

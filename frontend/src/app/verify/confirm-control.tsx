@@ -7,7 +7,12 @@ import { confirmVerification } from "@/lib/server/account-actions";
 
 const UNAVAILABLE_MESSAGE = "Something went wrong. Please try again later.";
 
-export default function ConfirmControl() {
+type ConfirmControlProps = {
+  deliveryId: string | null;
+  hasValidToken: boolean;
+};
+
+export default function ConfirmControl({ deliveryId, hasValidToken }: ConfirmControlProps) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [terminalMessage, setTerminalMessage] = useState<string | null>(null);
@@ -49,6 +54,14 @@ export default function ConfirmControl() {
     );
   }
 
+  if (!hasValidToken) {
+    return (
+      <p className="rounded-2xl bg-elevated px-5 py-4 text-base leading-7 font-semibold text-ink">
+        This verification link is invalid or has expired.
+      </p>
+    );
+  }
+
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (inFlight.current || settled.current) {
@@ -64,7 +77,7 @@ export default function ConfirmControl() {
     setPending(true);
     setError(null);
 
-    void confirmVerification(password)
+    void confirmVerification(password, deliveryId ?? "")
       .then((result) => {
         inFlight.current = false;
         setPending(false);

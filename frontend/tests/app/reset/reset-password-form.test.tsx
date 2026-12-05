@@ -9,30 +9,48 @@ vi.mock("@/lib/server/account-actions", () => ({
 import ResetPasswordForm from "@/app/reset/reset-password-form";
 import { resetPasswordAction } from "@/lib/server/account-actions";
 
+const deliveryId = "c".repeat(32);
 const password = "a compliant password";
+const successMessage = "Your password has been reset. You can sign in.";
+
+function renderForm(hasValidToken = true) {
+  return render(
+    <ResetPasswordForm
+      deliveryId={hasValidToken ? deliveryId : null}
+      hasValidToken={hasValidToken}
+    />,
+  );
+}
 
 describe("reset password form", () => {
   beforeEach(() => {
     vi.mocked(resetPasswordAction).mockReset();
   });
 
-  it("submits only the password because the link token stays in the page cookie", async () => {
+  it("submits the delivery identifier and keeps the token in the page cookie", async () => {
     vi.mocked(resetPasswordAction).mockResolvedValue({
       ok: true,
-      message: "Your password has been reset. You can sign in.",
+      message: successMessage,
     });
     const user = userEvent.setup();
-    render(<ResetPasswordForm />);
+    renderForm();
 
     await user.type(screen.getByLabelText("New password"), password);
     await user.click(screen.getByRole("button", { name: "Reset password" }));
 
-    const terminal = await screen.findByText("Your password has been reset. You can sign in.");
+    const terminal = await screen.findByText(successMessage);
     expect(terminal).toHaveAttribute("role", "status");
     expect(terminal).toHaveFocus();
-    expect(resetPasswordAction).toHaveBeenCalledWith(password);
+    expect(resetPasswordAction).toHaveBeenCalledWith(password, deliveryId);
     expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
     expect(screen.queryByRole("button", { name: "Reset password" })).not.toBeInTheDocument();
+  });
+
+  it("shows the invalid-link copy instead of a form when the cookie is absent", () => {
+    renderForm(false);
+
+    expect(screen.getByText("This reset link is invalid or has expired.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("New password")).not.toBeInTheDocument();
   });
 
   it("announces and focuses a terminal invalid-link result", async () => {
@@ -41,7 +59,7 @@ describe("reset password form", () => {
       message: "This reset link is invalid or has expired.",
     });
     const user = userEvent.setup();
-    render(<ResetPasswordForm />);
+    renderForm();
 
     await user.type(screen.getByLabelText("New password"), password);
     await user.click(screen.getByRole("button", { name: "Reset password" }));
@@ -51,16 +69,34 @@ describe("reset password form", () => {
     expect(terminal).toHaveFocus();
   });
 
+  it("keeps the terminal result when the server clears the cookie", async () => {
+    vi.mocked(resetPasswordAction).mockResolvedValue({ ok: true, message: successMessage });
+    const user = userEvent.setup();
+    const { rerender } = renderForm();
+
+    await user.type(screen.getByLabelText("New password"), password);
+    await user.click(screen.getByRole("button", { name: "Reset password" }));
+    expect(await screen.findByText(successMessage)).toBeInTheDocument();
+
+    rerender(<ResetPasswordForm deliveryId={null} hasValidToken={false} />);
+
+    expect(screen.getByText(successMessage)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveFocus();
+    expect(
+      screen.queryByText("This reset link is invalid or has expired."),
+    ).not.toBeInTheDocument();
+  });
+
   it.each([
     ["policy", { ok: false, message: "That password could not be accepted." }],
     ["rate limit", { ok: false, message: "Please try again later." }],
   ] as const)("keeps the form for a retryable %s result", async (_name, result) => {
     vi.mocked(resetPasswordAction).mockResolvedValueOnce(result).mockResolvedValueOnce({
       ok: true,
-      message: "Your password has been reset. You can sign in.",
+      message: successMessage,
     });
     const user = userEvent.setup();
-    render(<ResetPasswordForm />);
+    renderForm();
     const input = screen.getByLabelText("New password");
 
     await user.type(input, password);
@@ -69,14 +105,12 @@ describe("reset password form", () => {
     expect(screen.getByRole("button", { name: "Reset password" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Reset password" }));
-    expect(
-      await screen.findByText("Your password has been reset. You can sign in."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(successMessage)).toBeInTheDocument();
     expect(resetPasswordAction).toHaveBeenCalledTimes(2);
   });
 
   it("does not call the action for an empty password", async () => {
-    render(<ResetPasswordForm />);
+    renderForm();
     const form = screen.getByRole("button", { name: "Reset password" }).closest("form");
 
     form?.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
@@ -97,7 +131,7 @@ describe("reset password form", () => {
       message: "This reset link is invalid or has expired.",
     });
     const user = userEvent.setup();
-    render(<ResetPasswordForm />);
+    renderForm();
     const input = screen.getByLabelText("New password");
     const button = screen.getByRole("button", { name: "Reset password" });
 
@@ -107,11 +141,9 @@ describe("reset password form", () => {
     await user.click(button);
     expect(resetPasswordAction).toHaveBeenCalledTimes(1);
 
-    resolveFirst({ ok: true, message: "Your password has been reset. You can sign in." });
+    resolveFirst({ ok: true, message: successMessage });
     await firstSubmit;
-    expect(
-      await screen.findByText("Your password has been reset. You can sign in."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(successMessage)).toBeInTheDocument();
     expect(
       screen.queryByText("This reset link is invalid or has expired."),
     ).not.toBeInTheDocument();
