@@ -10,16 +10,16 @@ import RegisterPage from "@/app/register/page";
 import { PRODUCT_NAME } from "@/lib/brand";
 
 describe("register page", () => {
-  it("renders only the email and password fields", () => {
+  it("asks for email but not a password before the verification link", () => {
     render(<RegisterPage />);
 
     expect(
       screen.getByRole("heading", { level: 1, name: "Create an account" }),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Email")).toHaveAttribute("autocomplete", "email");
-    expect(screen.getByLabelText("Password")).toHaveAttribute("autocomplete", "new-password");
+    expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create account" })).toBeInTheDocument();
-    expect(document.querySelectorAll("input")).toHaveLength(2);
+    expect(document.querySelectorAll("input")).toHaveLength(1);
   });
 
   it("keeps the account journey discoverable from the page", () => {

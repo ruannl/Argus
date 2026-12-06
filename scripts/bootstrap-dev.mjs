@@ -5,9 +5,9 @@
  *   node scripts/bootstrap-dev.mjs
  *
  * The parent process never spreads its environment into children. Each child
- * receives only the values it needs: migrate/seed receive the migrator URL,
- * the test runner receives the test-maintenance URL, and the normal runtime
- * receives only the restricted runtime URL.
+ * receives only the values it needs: migrate/seed receive the migrator URL
+ * and the normal runtime receives only the restricted runtime URL. Tests
+ * provision their own cluster independently.
  */
 import { spawnSync as defaultSpawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -16,7 +16,6 @@ import { fileURLToPath } from "node:url";
 import { provisionRoles, runAdminSql, sanitizeToolError } from "./provision-db-roles.mjs";
 
 const DB_URL_DEFAULT = "postgres://postgres@127.0.0.1:5432/argus";
-const TEST_DB_URL_DEFAULT = "postgres://postgres@127.0.0.1:5432/argus_test";
 const FRONTEND_URL_DEFAULT = "http://127.0.0.1:3000";
 const BACKEND_URL_DEFAULT = "http://127.0.0.1:3001";
 const DOCKER_CONTAINER_DEFAULT = "postgres_db";
@@ -238,7 +237,6 @@ export function runBootstrap(options = {}) {
   }
 
   const backendEnvFile = path.join(backend, ".env");
-  const backendTestEnvFile = path.join(backend, ".env.test");
   const backendMaintenanceFile = path.join(backend, ".env.maintenance");
   const frontendEnvFile = path.join(frontend, ".env");
   const existingRuntime = readEnvFile(backendEnvFile);
@@ -252,19 +250,17 @@ export function runBootstrap(options = {}) {
   ]) {
     if (existingRuntime[key] !== undefined) {
       return fail(
-        `error: ${backendEnvFile} contains ${key}; an authorized operator must relocate it to backend/.env.test or backend/.env.maintenance before startup`,
+        `error: ${backendEnvFile} contains ${key}; an authorized operator must remove it from the runtime file before startup`,
       );
     }
   }
 
   const adminUrl = env.ARGUS_DATABASE_URL ?? DB_URL_DEFAULT;
-  const testDbUrl = env.ARGUS_TEST_DATABASE_URL ?? TEST_DB_URL_DEFAULT;
   const frontendUrl = env.ARGUS_FRONTEND_URL ?? FRONTEND_URL_DEFAULT;
   const backendUrl = env.ARGUS_BACKEND_URL ?? BACKEND_URL_DEFAULT;
 
-  log("==> [1/6] Databases");
+  log("==> [1/6] Development database");
   ensureDb(spawn, adminUrl, tools.docker, container, log);
-  ensureDb(spawn, testDbUrl, tools.docker, container, log);
 
   log("==> [2/6] Roles");
   const generatedMigrator = opensslHex(spawn);
@@ -342,9 +338,6 @@ export function runBootstrap(options = {}) {
     const action = setEnvKey(frontendEnvFile, key, value);
     log(`     ${action === "wrote" ? "wrote" : "kept "} ${key} ${action === "wrote" ? `to ${frontendEnvFile}` : "(already set)"}`);
   }
-  const testAction = setEnvKey(backendTestEnvFile, "ARGUS_TEST_DATABASE_URL", testDbUrl);
-  fs.chmodSync(backendTestEnvFile, 0o600);
-  log(`     ${testAction === "wrote" ? "wrote" : "kept "} ARGUS_TEST_DATABASE_URL in ${backendTestEnvFile}`);
   const maintenanceAction = setEnvKey(backendMaintenanceFile, "ARGUS_DATABASE_URL", maintenanceUrl);
   fs.chmodSync(backendMaintenanceFile, 0o600);
   log(`     ${maintenanceAction === "wrote" ? "wrote" : "kept "} ARGUS_DATABASE_URL in ${backendMaintenanceFile}`);

@@ -20,7 +20,7 @@ public sealed class BootstrapHostIntegrationTests
         if (!string.Equals(Environment.GetEnvironmentVariable("ARGUS_BOOTSTRAP_HOST_INTEGRATION"), "1", StringComparison.Ordinal))
         {
             Console.WriteLine(
-                "NOT RUN: set ARGUS_BOOTSTRAP_HOST_INTEGRATION=1 to execute against the separately authorized argus_pg16_t10 target.");
+                "NOT RUN: set ARGUS_BOOTSTRAP_HOST_INTEGRATION=1 on the disposable-cluster test launcher.");
             return;
         }
 
@@ -33,9 +33,9 @@ public sealed class BootstrapHostIntegrationTests
         {
             var bootstrapEnvironment = BaseEnvironment();
             bootstrapEnvironment["ARGUS_DATABASE_URL"] = devAdminUrl;
-            bootstrapEnvironment["ARGUS_TEST_DATABASE_URL"] = testAdminUrl;
-            string container = Environment.GetEnvironmentVariable("ARGUS_BOOTSTRAP_DOCKER_CONTAINER") ?? "none";
-            bootstrapEnvironment["ARGUS_DOCKER_CONTAINER"] = string.IsNullOrEmpty(container) ? "none" : container;
+            // Exercise the local TCP bootstrap path on this verified cluster;
+            // never let bootstrap select the development Docker container.
+            bootstrapEnvironment["ARGUS_DOCKER_CONTAINER"] = "none";
             bootstrapEnvironment["ARGUS_RUNTIME_PASSWORD"] = DatabaseRoleFixture.RuntimePassword;
             bootstrapEnvironment["ARGUS_MIGRATOR_PASSWORD"] = DatabaseRoleFixture.MigratorPassword;
             bootstrapEnvironment["ARGUS_SEED_DEV_PASSWORD"] = "bootstrap-dev-pin";
@@ -49,8 +49,7 @@ public sealed class BootstrapHostIntegrationTests
             Assert.DoesNotContain("ARGUS_TEST_DATABASE_URL", backendEnv, StringComparison.Ordinal);
             Assert.DoesNotContain("ARGUS_MAINTENANCE_DATABASE_URL", backendEnv, StringComparison.Ordinal);
             Assert.DoesNotContain("ARGUS_ADMIN_DATABASE_URL", backendEnv, StringComparison.Ordinal);
-            string testEnv = File.ReadAllText(Path.Combine(install, "backend", ".env.test"));
-            Assert.Contains("ARGUS_TEST_DATABASE_URL=postgres://", testEnv, StringComparison.Ordinal);
+            Assert.False(File.Exists(Path.Combine(install, "backend", ".env.test")));
             string maintenanceEnv = File.ReadAllText(Path.Combine(install, "backend", ".env.maintenance"));
             Assert.Contains("ARGUS_DATABASE_URL=postgres://argus_migrator:", maintenanceEnv, StringComparison.Ordinal);
 

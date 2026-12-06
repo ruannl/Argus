@@ -22,6 +22,7 @@ public static class DatabaseRoleFixture
 
     public static async Task EnsureAsync(string databaseUrl, CancellationToken cancellationToken = default)
     {
+        await using NpgsqlConnection connection = await DisposableTestCluster.OpenVerifiedAdminAsync(databaseUrl, cancellationToken);
         lock (_gate)
         {
             if (_ensured)
@@ -30,8 +31,6 @@ public static class DatabaseRoleFixture
             }
         }
 
-        await using var connection = new NpgsqlConnection(PersistenceOptions.BuildConnectionString(databaseUrl));
-        await connection.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
             DO $roles$

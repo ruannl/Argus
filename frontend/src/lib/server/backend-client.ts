@@ -475,13 +475,15 @@ export async function getCurrentAccount(sessionToken: string): Promise<CurrentAc
 
 export async function registerAccount(
   email: string,
-  password: string,
 ): Promise<AccountRequestResult<AcceptedResponse>> {
-  return accountRequest<AcceptedResponse>("/v1/register", { email, password });
+  return accountRequest<AcceptedResponse>("/v1/register", { email });
 }
 
-export async function verifyEmail(token: string): Promise<AccountRequestResult<VerifiedResponse>> {
-  return accountRequest<VerifiedResponse>("/v1/verify", { token });
+export async function verifyEmail(
+  token: string,
+  password: string,
+): Promise<AccountRequestResult<VerifiedResponse>> {
+  return accountRequest<VerifiedResponse>("/v1/verify", { token, password });
 }
 
 export async function resendVerification(

@@ -115,15 +115,75 @@ test("reset without a token shows the invalid-link copy", async ({ page }) => {
   await expect(page.getByLabel("New password")).not.toBeVisible();
 });
 
-test("reset with a well-formed token renders the password form without a backend", async ({
-  page,
-}) => {
-  const token = "a".repeat(64);
-  await page.goto(`/reset?token=${token}`);
+test("reset with a well-formed token moves it out of the rendered page", async ({ page }) => {
+  const token = "b".repeat(64);
+  const delivery = await page.request.get(`/reset?token=${token}`, { maxRedirects: 0 });
+  expect(delivery.status()).toBe(307);
+  const landing = new URL(delivery.headers()["location"], delivery.url());
+  expect(landing.pathname).toBe("/reset");
+  expect(/^\?delivery=[0-9a-f]{32}$/.test(landing.search)).toBe(true);
+  expect(landing.href).not.toContain(token);
+  expect(await delivery.text()).not.toContain(token);
 
+  await page.goto(`/reset?token=${token}`);
+  await expect(page).toHaveURL(landing.href);
+  expect(await page.content()).not.toContain(token);
   await expect(page.getByLabel("New password")).toBeVisible();
   await expect(page.getByRole("button", { name: "Reset password" })).toBeVisible();
-  await expect(page.locator("body")).not.toContainText(token);
+});
+
+test("reset rejects a stale form after another link replaces the cookie", async ({ page }) => {
+  const tokenA = "d".repeat(64);
+  const tokenB = "e".repeat(64);
+  const context = page.context();
+  const first = await context.newPage();
+  const second = await context.newPage();
+
+  await first.goto(`/reset?token=${tokenA}`);
+  await expect(first.getByLabel("New password")).toBeVisible();
+  await second.goto(`/reset?token=${tokenB}`);
+  await expect(second.getByLabel("New password")).toBeVisible();
+
+  await first.getByLabel("New password").fill("stale-form-password");
+  await first.getByRole("button", { name: "Reset password" }).click();
+  await expect(
+    first.getByText("This form no longer matches the link in this browser. Open the link again."),
+  ).toBeVisible();
+
+  const cookies = await context.cookies();
+  const resetCookie = cookies.find((cookie) => cookie.name === "argus-reset-token");
+  expect(resetCookie?.value.endsWith(tokenB)).toBe(true);
+
+  await first.close();
+  await second.close();
+});
+
+test("reset shows and focuses the success result after the cookie clears", async ({ page }) => {
+  await page.goto(`/reset?token=${"c".repeat(64)}`);
+  await page.getByLabel("New password").fill("a compliant password");
+  await page.getByRole("button", { name: "Reset password" }).click();
+
+  const status = page.getByRole("status");
+  await expect(status).toHaveText("Your password has been reset. You can sign in.");
+  await expect(status).toBeFocused();
+
+  const cookies = await page.context().cookies();
+  expect(cookies.some((cookie) => cookie.name === "argus-reset-token")).toBe(false);
+});
+
+test("reset shows and focuses the invalid-link result after expiry", async ({ page }) => {
+  await page.goto(`/reset?token=${"e".repeat(64)}`);
+  await page.getByLabel("New password").fill("a compliant password");
+  await page.getByRole("button", { name: "Reset password" }).click();
+
+  const alert = page
+    .getByRole("alert")
+    .filter({ hasText: "This reset link is invalid or has expired." });
+  await expect(alert).toBeVisible();
+  await expect(alert).toBeFocused();
+
+  const cookies = await page.context().cookies();
+  expect(cookies.some((cookie) => cookie.name === "argus-reset-token")).toBe(false);
 });
 
 test("unauthenticated workspace routes end on the login page", async ({ page }) => {
@@ -158,7 +218,7 @@ test("the register page shows the customer form", async ({ page }) => {
 
   await expect(page.getByRole("heading", { level: 1, name: "Create an account" })).toBeVisible();
   await expect(page.getByLabel("Email")).toBeVisible();
-  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.getByLabel("Password")).not.toBeVisible();
   await expect(page.getByRole("button", { name: "Create account" })).toBeVisible();
 });
 
@@ -166,13 +226,85 @@ test("verify without a token shows the invalid-link copy", async ({ page }) => {
   await page.goto("/verify");
 
   await expect(page.getByText("This verification link is invalid or has expired.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Verify email" })).not.toBeVisible();
+  await expect(page.getByLabel("New password")).not.toBeVisible();
 });
 
-test("verify with a well-formed token shows confirmation without a backend", async ({ page }) => {
-  await page.goto(`/verify?token=${"a".repeat(64)}`);
+test("verify with a well-formed token moves it out of the rendered page", async ({ page }) => {
+  const token = "c".repeat(64);
+  const delivery = await page.request.get(`/verify?token=${token}`, { maxRedirects: 0 });
+  expect(delivery.status()).toBe(307);
+  const landing = new URL(delivery.headers()["location"], delivery.url());
+  expect(landing.pathname).toBe("/verify");
+  expect(/^\?delivery=[0-9a-f]{32}$/.test(landing.search)).toBe(true);
+  expect(landing.href).not.toContain(token);
+  expect(await delivery.text()).not.toContain(token);
 
-  await expect(page.getByRole("button", { name: "Verify email" })).toBeVisible();
+  await page.goto(`/verify?token=${token}`);
+  await expect(page).toHaveURL(landing.href);
+  expect(await page.content()).not.toContain(token);
+  await expect(page.getByLabel("New password")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Set password and verify email" })).toBeVisible();
+});
+
+test("verify strips a malformed token before rendering", async ({ page }) => {
+  await page.goto("/verify?token=not-a-real-token");
+
+  await expect(page).toHaveURL(/\/verify$/);
+  await expect(page.getByText("This verification link is invalid or has expired.")).toBeVisible();
+});
+
+test("verify rejects a stale form after another link replaces the cookie", async ({ page }) => {
+  const tokenA = "d".repeat(64);
+  const tokenB = "e".repeat(64);
+  const context = page.context();
+  const first = await context.newPage();
+  const second = await context.newPage();
+
+  await first.goto(`/verify?token=${tokenA}`);
+  await expect(first.getByLabel("New password")).toBeVisible();
+  await second.goto(`/verify?token=${tokenB}`);
+  await expect(second.getByLabel("New password")).toBeVisible();
+
+  await first.getByLabel("New password").fill("stale-form-password");
+  await first.getByRole("button", { name: "Set password and verify email" }).click();
+  await expect(
+    first.getByText("This form no longer matches the link in this browser. Open the link again."),
+  ).toBeVisible();
+
+  const cookies = await context.cookies();
+  const verifyCookie = cookies.find((cookie) => cookie.name === "argus-verify-token");
+  expect(verifyCookie?.value.endsWith(tokenB)).toBe(true);
+
+  await first.close();
+  await second.close();
+});
+
+test("verify shows and focuses the success result after the cookie clears", async ({ page }) => {
+  await page.goto(`/verify?token=${"c".repeat(64)}`);
+  await page.getByLabel("New password").fill("a compliant password");
+  await page.getByRole("button", { name: "Set password and verify email" }).click();
+
+  const status = page.getByRole("status");
+  await expect(status).toHaveText("Your email is verified. You can sign in.");
+  await expect(status).toBeFocused();
+
+  const cookies = await page.context().cookies();
+  expect(cookies.some((cookie) => cookie.name === "argus-verify-token")).toBe(false);
+});
+
+test("verify shows and focuses the invalid-link result after expiry", async ({ page }) => {
+  await page.goto(`/verify?token=${"e".repeat(64)}`);
+  await page.getByLabel("New password").fill("a compliant password");
+  await page.getByRole("button", { name: "Set password and verify email" }).click();
+
+  const alert = page
+    .getByRole("alert")
+    .filter({ hasText: "This verification link is invalid or has expired." });
+  await expect(alert).toBeVisible();
+  await expect(alert).toBeFocused();
+
+  const cookies = await page.context().cookies();
+  expect(cookies.some((cookie) => cookie.name === "argus-verify-token")).toBe(false);
 });
 
 test("forbidden phrases are absent from the landing page", async ({ page }) => {

@@ -22,13 +22,12 @@ node scripts/bootstrap-dev.mjs
 The bootstrap:
 
 1. verifies `openssl`, `dotnet`, and PostgreSQL availability;
-2. creates the development database and the isolation-test database;
+2. creates the development database;
 3. provisions the non-login owner, migrator and restricted-runtime roles;
-4. writes a runtime-only `backend/.env`, an ignored `backend/.env.test` for the
-   test-maintenance URL, and an ignored `backend/.env.maintenance` for the
-   migrator URL, plus `frontend/.env`; it generates the application secret, the
-   billing webhook secret and the Auth.js secret, and writes the development
-   Resend placeholder;
+4. writes a runtime-only `backend/.env`, an ignored `backend/.env.maintenance`
+   for the migrator URL, and `frontend/.env`; it generates the application
+   secret, the billing webhook secret and the Auth.js secret, and writes the
+   development Resend placeholder;
 5. runs `dotnet run -- migrate` and `dotnet run -- seed` in separate maintenance
    children that receive only the migrator URL.
 
@@ -61,9 +60,11 @@ The bootstrap prints the seeded account passwords. Sign in at
 - `dev@example.test` — admin and lifetime account;
 - `user@example.test` — verified subscriber.
 
-Registration, verification, and reset links are written to the backend log
-instead of being delivered while the Resend key is the development
-placeholder.
+For signup, enter an email address, open the verification link, and then
+choose the password. Opening the link alone does not activate the account.
+To exercise signup or password reset with a real mailbox, configure a valid
+Resend key and verified sender. The development placeholder does not deliver
+mail, and the backend does not log verification or reset links.
 
 ## Step 4: verify the installation
 
@@ -76,9 +77,17 @@ npm run test
 npm run build
 ```
 
-`run-backend-tests.mjs` reads the ignored `backend/.env.test` and supplies only
-`ARGUS_TEST_DATABASE_URL` to the test process. An already scoped environment
-value wins. Never place that test-maintenance URL in `backend/.env`.
+`run-backend-tests.mjs` requires Docker. It starts a fresh PostgreSQL 16
+cluster, publishes it only on a temporary loopback port, and removes the
+container when the run finishes, fails or handles an interrupt. It also
+attempts removal by the per-run container name when Docker created the
+container but the launch result was lost or the process was interrupted,
+and it targets only that name or the returned container ID. If a hard kill
+prevents cleanup, use `docker ps -a --filter name=argus_test_` to identify the
+container for that run and remove only that container. The fixture
+checks PostgreSQL's system identifier and the launcher's per-run cluster name
+before any role setup or table reset. It ignores configured test URLs and
+does not read or change any old `.env.test` file or development-cluster database.
 
 Maintenance commands are explicit:
 

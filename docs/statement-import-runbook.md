@@ -403,7 +403,7 @@ From `backend/`:
 ```bash
 dotnet format argus.Server.csproj --verify-no-changes
 dotnet format tests/argus.Server.Tests/argus.Server.Tests.csproj --verify-no-changes
-dotnet test tests/argus.Server.Tests
+node ../scripts/run-backend-tests.mjs
 dotnet build -c Release
 dotnet publish argus.Server.csproj -c Release --no-restore
 dotnet list argus.Server.csproj package --vulnerable --include-transitive
@@ -419,11 +419,9 @@ npm run build
 npm run test:e2e
 ```
 
-`dotnet test` requires exactly `ARGUS_TEST_DATABASE_URL` against an isolated
-PostgreSQL database. `node scripts/run-backend-tests.mjs` reads the ignored
-`backend/.env.test` and supplies only that value. Never point it at a
-development or production customer database. Parser-only tests need no
-database.
+Use `node scripts/run-backend-tests.mjs` from the repository root for
+PostgreSQL-backed tests. It starts and verifies a fresh Docker cluster rather
+than connecting to any configured database. Parser-only tests need no database.
 
 The parser evidence includes genuinely encrypted PDF fixtures (RC4-128 with an
 empty user password and AES-128 with a non-empty user password), parent-death
