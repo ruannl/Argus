@@ -237,7 +237,9 @@ differences from the Rust sibling kit.
 
 ## Verification
 
-Run these before you push. CI runs the same battery.
+Run these before you push. CI coverage depends on the event: pushes run the
+full isolation and performance suites, while pull requests run a focused
+expiry regression in addition to the checks described below.
 
 ```bash
 # Backend
@@ -267,7 +269,12 @@ database on a development or production cluster is not safe.
 performance and frontend battery on pushes to `main`; pull requests run the
 backend format and release-build gate plus the focused bootstrap, disposable
 cluster and account-contract checks, and still run the script and frontend
-jobs including Playwright.
+jobs including Playwright. Pull requests also run
+`CustomerDbScopeTests.FinalAdmissionRejectsExpiryAfterTentativeWriteAndRollsItBack`
+on the GitHub-hosted merge candidate. The required Backend job accepts only a
+fresh report for that run containing exactly one executed, passing result
+linked to that exact class and method. A local pass does not prove that the
+hosted candidate ran the regression.
 
 ## Kit source only (maintainers)
 
