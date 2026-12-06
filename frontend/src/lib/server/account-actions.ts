@@ -2,6 +2,15 @@
 
 import "server-only";
 
+import { cookies } from "next/headers";
+
+import {
+  accountTokenCookieName,
+  accountTokenCookieOptions,
+  ACCOUNT_LINK_CHANGED_MESSAGE,
+  decodeAccountTokenCookie,
+  type AccountTokenFlow,
+} from "@/lib/account-token";
 import {
   loginAccount,
   logoutSession,
@@ -21,8 +30,8 @@ import type {
   VerifiedResponse,
 } from "@/lib/server/backend-client";
 
-const REGISTER_SUCCESS_MESSAGE = "Check your email to verify your account.";
-const REGISTER_INVALID_REQUEST_MESSAGE = "That password or email could not be accepted.";
+const REGISTER_SUCCESS_MESSAGE = "Check your email for the next step.";
+const REGISTER_INVALID_REQUEST_MESSAGE = "That email could not be accepted.";
 const RATE_LIMITED_MESSAGE = "Please try again later.";
 const UNAVAILABLE_MESSAGE = "Something went wrong. Please try again later.";
 const VERIFY_SUCCESS_MESSAGE = "Your email is verified. You can sign in.";
@@ -34,12 +43,14 @@ const REQUEST_PASSWORD_RESET_SUCCESS_MESSAGE =
 const RESET_PASSWORD_SUCCESS_MESSAGE = "Your password has been reset. You can sign in.";
 const RESET_PASSWORD_POLICY_MESSAGE = "That password could not be accepted.";
 const RESET_PASSWORD_INVALID_TOKEN_MESSAGE = "This reset link is invalid or has expired.";
-const TOKEN_PATTERN = /^[0-9a-f]{64}$/;
 
 type AccountActionResult =
   { ok: true; message: string; email?: string } | { ok: false; message: string; email?: string };
 
 type PasswordResetActionResult = { ok: true; message: string } | { ok: false; message: string };
+
+type VerifyActionResult =
+  { ok: true; message: string } | { ok: false; message: string; retryable: boolean };
 
 function formString(formData: FormData, name: string): string | null {
   const value = formData.get(name);
@@ -77,7 +88,7 @@ function verifyMessage(result: AccountRequestResult<VerifiedResponse>): string {
 
   switch (result.kind) {
     case "invalid_request":
-      return UNAVAILABLE_MESSAGE;
+      return RESET_PASSWORD_POLICY_MESSAGE;
     case "invalid_token":
       return INVALID_TOKEN_MESSAGE;
     case "rate_limited":
@@ -198,14 +209,13 @@ export async function endSessionAction(formData?: FormData): Promise<void> {
 
 export async function registerAccountAction(formData: FormData): Promise<AccountActionResult> {
   const email = formString(formData, "email");
-  const password = formString(formData, "password");
 
-  if (email === null || password === null || email.length === 0 || password.length === 0) {
+  if (email === null || email.length === 0) {
     return { ok: false, message: REGISTER_INVALID_REQUEST_MESSAGE, email: email ?? "" };
   }
 
   try {
-    const result = await registerAccount(email, password);
+    const result = await registerAccount(email);
     if (result.ok) {
       return { ok: true, message: registerMessage(result), email };
     }
@@ -233,19 +243,38 @@ export async function resendVerificationAction(formData: FormData): Promise<Acco
   }
 }
 
-export async function confirmVerification(token: string): Promise<AccountActionResult> {
-  if (!TOKEN_PATTERN.test(token)) {
-    return { ok: false, message: INVALID_TOKEN_MESSAGE };
+export async function confirmVerification(
+  password: string,
+  deliveryId: string,
+): Promise<VerifyActionResult> {
+  const store = await cookies();
+  const delivered = decodeAccountTokenCookie(store.get(accountTokenCookieName("verify"))?.value);
+  if (delivered === null) {
+    return { ok: false, message: INVALID_TOKEN_MESSAGE, retryable: false };
+  }
+  if (typeof deliveryId !== "string" || deliveryId !== delivered.deliveryId) {
+    // Another link replaced this flow's cookie. Fail closed without clearing
+    // the newer delivery's authority.
+    return { ok: false, message: ACCOUNT_LINK_CHANGED_MESSAGE, retryable: false };
+  }
+  if (typeof password !== "string" || password.length === 0) {
+    return { ok: false, message: RESET_PASSWORD_POLICY_MESSAGE, retryable: true };
   }
 
   try {
-    const result = await verifyEmail(token);
+    const result = await verifyEmail(delivered.token, password);
     if (result.ok) {
+      clearAccountToken(store, "verify");
       return { ok: true, message: verifyMessage(result) };
     }
-    return { ok: false, message: verifyMessage(result) };
+
+    const retryable = result.kind !== "invalid_token";
+    if (!retryable) {
+      clearAccountToken(store, "verify");
+    }
+    return { ok: false, message: verifyMessage(result), retryable };
   } catch {
-    return { ok: false, message: UNAVAILABLE_MESSAGE };
+    return { ok: false, message: UNAVAILABLE_MESSAGE, retryable: true };
   }
 }
 
@@ -273,11 +302,17 @@ export async function requestPasswordResetAction(formData: FormData): Promise<Ac
 }
 
 export async function resetPasswordAction(
-  token: string,
   password: string,
+  deliveryId: string,
 ): Promise<PasswordResetActionResult> {
-  if (typeof token !== "string" || !TOKEN_PATTERN.test(token)) {
+  const store = await cookies();
+  const delivered = decodeAccountTokenCookie(store.get(accountTokenCookieName("reset"))?.value);
+  if (delivered === null) {
     return { ok: false, message: RESET_PASSWORD_INVALID_TOKEN_MESSAGE };
+  }
+  if (typeof deliveryId !== "string" || deliveryId !== delivered.deliveryId) {
+    // Fail closed without clearing the newer delivery's authority.
+    return { ok: false, message: ACCOUNT_LINK_CHANGED_MESSAGE };
   }
 
   if (typeof password !== "string" || password.length === 0) {
@@ -285,9 +320,23 @@ export async function resetPasswordAction(
   }
 
   try {
-    const result = await resetPassword(token, password);
+    const result = await resetPassword(delivered.token, password);
+    if (result.ok || result.kind === "invalid_token") {
+      clearAccountToken(store, "reset");
+    }
     return { ok: result.ok, message: resetPasswordMessage(result) };
   } catch {
     return { ok: false, message: UNAVAILABLE_MESSAGE };
   }
+}
+
+function clearAccountToken(
+  store: Awaited<ReturnType<typeof cookies>>,
+  flow: AccountTokenFlow,
+): void {
+  // Overwrite with an expired value on the same path so the browser drops it.
+  store.set(accountTokenCookieName(flow), "", {
+    ...accountTokenCookieOptions(flow),
+    maxAge: 0,
+  });
 }

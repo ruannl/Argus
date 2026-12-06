@@ -82,9 +82,9 @@ public static class Trust
 
 public sealed record LoginRequest(string? Email, string? Password);
 
-public sealed record RegisterRequest(string? Email, string? Password);
+public sealed record RegisterRequest(string? Email);
 
-public sealed record VerifyRequest(string? Token);
+public sealed record VerifyRequest(string? Token, string? Password);
 
 public sealed record ResendRequest(string? Email);
 

@@ -84,11 +84,11 @@ public sealed class TransactionFaultTests
 
     private static async Task<string> NewSessionAsync(KitFactory factory, HttpClient client, string email)
     {
-        var register = await client.SendAsync(Post("/v1/register", JsonSerializer.Serialize(new { email, password = TestEnvironment.GoodPassword, })));
+        var register = await client.SendAsync(Post("/v1/register", JsonSerializer.Serialize(new { email })));
         Assert.Equal(HttpStatusCode.Accepted, register.StatusCode);
         var verification = factory.Mailer.LastToken("verification", email);
         Assert.False(string.IsNullOrEmpty(verification));
-        var verify = await client.SendAsync(Post("/v1/verify", JsonSerializer.Serialize(new { token = verification })));
+        var verify = await client.SendAsync(Post("/v1/verify", JsonSerializer.Serialize(new { token = verification, password = TestEnvironment.GoodPassword })));
         Assert.Equal(HttpStatusCode.OK, verify.StatusCode);
         var login = await client.SendAsync(Post("/v1/login", JsonSerializer.Serialize(new { email, password = TestEnvironment.GoodPassword, })));
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);

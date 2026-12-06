@@ -242,8 +242,8 @@ forward through separately authorized maintenance.
 dotnet test tests/argus.Server.Tests -warnaserror --filter "FullyQualifiedName~BudgetInputTests"
 dotnet build -c Release -warnaserror
 
-# From the repository root, after verifying a dedicated disposable cluster
-# and exporting its test URL explicitly
+# From the repository root; the launcher provisions a disposable PostgreSQL
+# 16 cluster and verifies its identity before the suite runs
 node scripts/run-backend-tests.mjs --filter "FullyQualifiedName~BudgetSuggestionTests|FullyQualifiedName~BudgetPlanContractTests|FullyQualifiedName~BudgetCategoryContractTests|FullyQualifiedName~BudgetMutationTests|FullyQualifiedName~BudgetReportContractTests|FullyQualifiedName~BudgetReconciliationTests|FullyQualifiedName~FinanceContractTests|FullyQualifiedName~CustomerDbScopeTests|FullyQualifiedName~DatabaseCustomerIsolationTests"
 
 # From frontend/

@@ -63,8 +63,8 @@ public sealed class ResendMailer : IMailer
         return SendAsync(
             recipient,
             "Verify your email address",
-            $"Confirm your email address to finish setting up your account:\n\n{link}\n\nIf you did not create an account, you can ignore this message.",
-            $"<p>Confirm your email address to finish setting up your account:</p><p><a href=\"{WebUtility.HtmlEncode(link)}\">Verify email</a></p><p>If you did not create an account, you can ignore this message.</p>",
+            $"Open this link to choose your password and verify your email address:\n\n{link}\n\nIf you did not request an account, you can ignore this message.",
+            $"<p>Open this link to choose your password and verify your email address:</p><p><a href=\"{WebUtility.HtmlEncode(link)}\">Set password and verify email</a></p><p>If you did not request an account, you can ignore this message.</p>",
             cancellationToken);
     }
 

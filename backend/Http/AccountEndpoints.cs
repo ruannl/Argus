@@ -131,7 +131,7 @@ public sealed class AccountApi(AppSettings settings,
             request.Password is not null && Encoding.UTF8.GetByteCount(request.Password) > 1024
                 ? "\0"
                 : request.Password ?? string.Empty;
-        string hashToVerify = customer?.PasswordHash ?? _dummyPasswordHash.Value;
+        string hashToVerify = customer is { EmailVerifiedAt: not null } ? customer.PasswordHash : _dummyPasswordHash.Value;
         bool passwordMatches = PasswordHasher.Verify(passwordForVerify, hashToVerify);
 
         if (lookupError is not null)
@@ -247,38 +247,20 @@ public sealed class AccountApi(AppSettings settings,
             return Errors.RateLimited();
         }
 
-        if (!policy.ValidatePassword(request.Password))
+        Task responseFloor = Task.Delay(ResendMailer.AntiEnumerationPadMs, CancellationToken.None);
+        var (customerId, rawToken, created, verified) = (await store.IssueVerificationAsync(canonicalEmail, createIfMissing: true, cancellationToken))!.Value;
+        if (rawToken is null)
         {
-            return Errors.InvalidRequest();
+            await SafeMail(() => mailer.SendAlreadyRegisteredAsync(canonicalEmail, settings.FrontendUrl, cancellationToken));
+            _audit.LogInformation("audit.register customer_id={CustomerId} outcome={Outcome}", customerId, verified ? "already_verified" : "not_eligible");
+        }
+        else
+        {
+            await SafeMail(() => mailer.SendVerificationAsync(canonicalEmail, rawToken, settings.FrontendUrl, cancellationToken));
+            _audit.LogInformation("audit.register customer_id={CustomerId} outcome={Outcome}", customerId, created ? "created" : "token_rotated");
         }
 
-        bool? pwnedResult = await ScreenPasswordAsync(request.Password!, cancellationToken);
-        if (pwnedResult is true)
-        {
-            _audit.LogWarning("audit.password_pwned");
-            return Errors.InvalidRequest();
-        }
-        if (pwnedResult is null)
-        {
-            _audit.LogWarning("audit.pwned_check_unavailable");
-        }
-
-        // Exactly one hash before the existence lookup: new accounts persist it,
-        // existing accounts discard it, and timing does not expose which happened.
-        string passwordHash = PasswordHasher.Hash(request.Password!);
-        var (customer, isNew) = await store.InsertCustomerAsync(canonicalEmail, passwordHash, cancellationToken);
-
-        if (customer.EmailVerifiedAt is not null)
-        {
-            await SafeMail(() => mailer.SendAlreadyRegisteredAsync(customer.CanonicalEmail, settings.FrontendUrl, cancellationToken));
-            _audit.LogInformation("audit.register customer_id={CustomerId} outcome={Outcome}", customer.Id, "already_verified");
-            return Results.Json(new { status = "accepted" }, statusCode: 202);
-        }
-
-        string rawToken = isNew ? await store.CreateVerificationTokenAsync(customer.Id, cancellationToken) : await store.RotateVerificationTokenAsync(customer.Id, cancellationToken);
-        await SafeMail(() => mailer.SendVerificationAsync(customer.CanonicalEmail, rawToken, settings.FrontendUrl, cancellationToken));
-        _audit.LogInformation("audit.register customer_id={CustomerId} outcome={Outcome}", customer.Id, isNew ? "created" : "token_rotated");
-
+        await responseFloor;
         return Results.Json(new { status = "accepted" }, statusCode: 202);
     }
 
@@ -317,15 +299,12 @@ public sealed class AccountApi(AppSettings settings,
         // timing. Mail delivery pads itself; this wait overlaps that pad.
         Task responseFloor = Task.Delay(ResendMailer.AntiEnumerationPadMs, CancellationToken.None);
 
-        var customer = await store.FindCustomerByEmailAsync(canonicalEmail, cancellationToken);
-        if (customer is { EmailVerifiedAt: not null })
+        var issuance = await store.IssueVerificationAsync(canonicalEmail, createIfMissing: false, cancellationToken);
+        if (issuance is { } existing)
         {
-            await SafeMail(() => mailer.SendAlreadyRegisteredAsync(customer.CanonicalEmail, settings.FrontendUrl, cancellationToken));
-        }
-        else if (customer is not null)
-        {
-            string rawToken = await store.RotateVerificationTokenAsync(customer.Id, cancellationToken);
-            await SafeMail(() => mailer.SendVerificationAsync(customer.CanonicalEmail, rawToken, settings.FrontendUrl, cancellationToken));
+            await SafeMail(() => existing.RawToken is { } token
+                ? mailer.SendVerificationAsync(canonicalEmail, token, settings.FrontendUrl, cancellationToken)
+                : mailer.SendAlreadyRegisteredAsync(canonicalEmail, settings.FrontendUrl, cancellationToken));
         }
         // Unknown email: no egress, identical accepted response.
 
@@ -411,23 +390,12 @@ public sealed class AccountApi(AppSettings settings,
             return Errors.RateLimited();
         }
 
-        if (!policy.ValidatePassword(request.Password))
+        string? passwordHash = await HashAcceptedPasswordAsync(request.Password, cancellationToken);
+        if (passwordHash is null)
         {
             return Errors.InvalidRequest();
         }
 
-        bool? pwnedResult = await ScreenPasswordAsync(request.Password!, cancellationToken);
-        if (pwnedResult is true)
-        {
-            _audit.LogWarning("audit.password_pwned");
-            return Errors.InvalidRequest();
-        }
-        if (pwnedResult is null)
-        {
-            _audit.LogWarning("audit.pwned_check_unavailable");
-        }
-
-        string passwordHash = PasswordHasher.Hash(request.Password!);
         var customerId = await store.ConsumePasswordResetAsync(tokenHash, passwordHash, cancellationToken);
         if (customerId is null)
         {
@@ -471,7 +439,18 @@ public sealed class AccountApi(AppSettings settings,
             return Errors.RateLimited();
         }
 
-        var customerId = await store.ConsumeVerificationAndActivateAsync(tokenHash, cancellationToken);
+        if (!await store.HasLiveVerificationTokenAsync(tokenHash, cancellationToken))
+        {
+            return Errors.InvalidToken();
+        }
+
+        string? passwordHash = await HashAcceptedPasswordAsync(request.Password, cancellationToken);
+        if (passwordHash is null)
+        {
+            return Errors.InvalidRequest();
+        }
+
+        var customerId = await store.CompleteSignupAsync(tokenHash, passwordHash, cancellationToken);
         if (customerId is null)
         {
             return Errors.InvalidToken();
@@ -520,6 +499,27 @@ public sealed class AccountApi(AppSettings settings,
         _audit.LogInformation("audit.billing_event customer_id={CustomerId} event_kind={EventKind}", customerId, eventType);
 
         return Results.Ok();
+    }
+
+    private async Task<string?> HashAcceptedPasswordAsync(string? password, CancellationToken cancellationToken)
+    {
+        if (!policy.ValidatePassword(password))
+        {
+            return null;
+        }
+
+        bool? pwnedResult = await ScreenPasswordAsync(password!, cancellationToken);
+        if (pwnedResult is true)
+        {
+            _audit.LogWarning("audit.password_pwned");
+            return null;
+        }
+        if (pwnedResult is null)
+        {
+            _audit.LogWarning("audit.pwned_check_unavailable");
+        }
+
+        return PasswordHasher.Hash(password!);
     }
 
     private async Task<bool?> ScreenPasswordAsync(string password, CancellationToken cancellationToken)
