@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import { auth } from "@/auth";
 import {
+  ACCOUNT_DELIVERY_QUERY,
   accountTokenCookieName,
   accountTokenCookieOptions,
   accountTokenFlow,
@@ -14,16 +15,25 @@ import { goalLoginPath } from "@/lib/goal-return";
 
 export default auth((request) => {
   // Verification and reset links arrive once, in the query string. Move the
-  // token into a path-scoped HttpOnly cookie and redirect to the clean URL so
-  // the token never becomes part of the rendered page or its router payload.
+  // token into a path-scoped HttpOnly cookie. Only the delivery identifier goes
+  // in the redirect URL, so the page can check it opened the intended link.
   const delivered = takeDeliveredToken(request.nextUrl.pathname, request.nextUrl.search);
   if (delivered !== null) {
-    const response = NextResponse.redirect(new URL(accountTokenPath(delivered.flow), request.url));
+    const landing = new URL(accountTokenPath(delivered.flow), request.url);
+    const delivery =
+      delivered.token === null
+        ? null
+        : { token: delivered.token, id: deliveryIdForToken(delivered.token) };
+    if (delivery !== null) {
+      landing.searchParams.set(ACCOUNT_DELIVERY_QUERY, delivery.id);
+    }
+
+    const response = NextResponse.redirect(landing);
     response.headers.set("Cache-Control", "no-store");
-    if (delivered.token !== null) {
+    if (delivery !== null) {
       response.cookies.set(
         accountTokenCookieName(delivered.flow),
-        encodeAccountTokenCookie(deliveryIdForToken(delivered.token), delivered.token),
+        encodeAccountTokenCookie(delivery.id, delivery.token),
         accountTokenCookieOptions(delivered.flow),
       );
     }

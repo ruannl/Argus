@@ -124,7 +124,7 @@ export default function ResetPasswordForm({ deliveryId, hasValidToken }: ResetPa
   }
 
   return (
-    <form className="mt-6 space-y-5" onSubmit={handleSubmit}>
+    <form className="mt-6 space-y-5" method="post" onSubmit={handleSubmit}>
       <div>
         <label className="block text-sm font-semibold text-ink" htmlFor="reset-password">
           New password

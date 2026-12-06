@@ -119,12 +119,14 @@ test("reset with a well-formed token moves it out of the rendered page", async (
   const token = "b".repeat(64);
   const delivery = await page.request.get(`/reset?token=${token}`, { maxRedirects: 0 });
   expect(delivery.status()).toBe(307);
-  expect(delivery.headers()["location"]).not.toContain(token);
+  const landing = new URL(delivery.headers()["location"], delivery.url());
+  expect(landing.pathname).toBe("/reset");
+  expect(/^\?delivery=[0-9a-f]{32}$/.test(landing.search)).toBe(true);
+  expect(landing.href).not.toContain(token);
   expect(await delivery.text()).not.toContain(token);
 
   await page.goto(`/reset?token=${token}`);
-  await expect(page).toHaveURL(/\/reset$/);
-  expect(new URL(page.url()).search).toBe("");
+  await expect(page).toHaveURL(landing.href);
   expect(await page.content()).not.toContain(token);
   await expect(page.getByLabel("New password")).toBeVisible();
   await expect(page.getByRole("button", { name: "Reset password" })).toBeVisible();
@@ -231,12 +233,14 @@ test("verify with a well-formed token moves it out of the rendered page", async 
   const token = "c".repeat(64);
   const delivery = await page.request.get(`/verify?token=${token}`, { maxRedirects: 0 });
   expect(delivery.status()).toBe(307);
-  expect(delivery.headers()["location"]).not.toContain(token);
+  const landing = new URL(delivery.headers()["location"], delivery.url());
+  expect(landing.pathname).toBe("/verify");
+  expect(/^\?delivery=[0-9a-f]{32}$/.test(landing.search)).toBe(true);
+  expect(landing.href).not.toContain(token);
   expect(await delivery.text()).not.toContain(token);
 
   await page.goto(`/verify?token=${token}`);
-  await expect(page).toHaveURL(/\/verify$/);
-  expect(new URL(page.url()).search).toBe("");
+  await expect(page).toHaveURL(landing.href);
   expect(await page.content()).not.toContain(token);
   await expect(page.getByLabel("New password")).toBeVisible();
   await expect(page.getByRole("button", { name: "Set password and verify email" })).toBeVisible();

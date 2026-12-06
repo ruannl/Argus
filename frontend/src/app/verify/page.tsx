@@ -1,18 +1,24 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
 
-import { accountTokenCookieName, decodeAccountTokenCookie } from "@/lib/account-token";
+import {
+  ACCOUNT_DELIVERY_QUERY,
+  accountTokenCookieName,
+  matchingAccountDeliveryId,
+  type AccountTokenPageProps,
+} from "@/lib/account-token";
 import { PRODUCT_NAME } from "@/lib/brand";
 
 import ConfirmControl from "./confirm-control";
 
 export const dynamic = "force-dynamic";
 
-export default async function VerifyPage() {
-  const delivered = decodeAccountTokenCookie(
+export default async function VerifyPage({ searchParams }: AccountTokenPageProps) {
+  const deliveryId = matchingAccountDeliveryId(
+    (await searchParams)[ACCOUNT_DELIVERY_QUERY],
     (await cookies()).get(accountTokenCookieName("verify"))?.value,
   );
-  const hasValidToken = delivered !== null;
+  const hasValidToken = deliveryId !== null;
 
   return (
     <main className="min-h-screen overflow-hidden">
@@ -47,10 +53,7 @@ export default async function VerifyPage() {
                 Choose a password to verify your email and activate your account.
               </p>
             ) : null}
-            <ConfirmControl
-              deliveryId={delivered?.deliveryId ?? null}
-              hasValidToken={hasValidToken}
-            />
+            <ConfirmControl deliveryId={deliveryId} hasValidToken={hasValidToken} />
           </div>
         </section>
       </div>

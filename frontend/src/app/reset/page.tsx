@@ -1,16 +1,22 @@
 import { cookies } from "next/headers";
 
-import { accountTokenCookieName, decodeAccountTokenCookie } from "@/lib/account-token";
+import {
+  ACCOUNT_DELIVERY_QUERY,
+  accountTokenCookieName,
+  matchingAccountDeliveryId,
+  type AccountTokenPageProps,
+} from "@/lib/account-token";
 
 import ResetPasswordForm from "./reset-password-form";
 
 export const dynamic = "force-dynamic";
 
-export default async function ResetPage() {
-  const delivered = decodeAccountTokenCookie(
+export default async function ResetPage({ searchParams }: AccountTokenPageProps) {
+  const deliveryId = matchingAccountDeliveryId(
+    (await searchParams)[ACCOUNT_DELIVERY_QUERY],
     (await cookies()).get(accountTokenCookieName("reset"))?.value,
   );
-  const hasValidToken = delivered !== null;
+  const hasValidToken = deliveryId !== null;
 
   return (
     <main className="min-h-screen overflow-hidden">
@@ -35,10 +41,7 @@ export default async function ResetPage() {
                 Choose a new password for your account.
               </p>
             ) : null}
-            <ResetPasswordForm
-              deliveryId={delivered?.deliveryId ?? null}
-              hasValidToken={hasValidToken}
-            />
+            <ResetPasswordForm deliveryId={deliveryId} hasValidToken={hasValidToken} />
           </div>
         </section>
       </div>

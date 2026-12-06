@@ -23,6 +23,15 @@ describe("account token delivery", () => {
     expect(takeDeliveredToken("/reset", "?token=ABC")).toEqual({ flow: "reset", token: null });
   });
 
+  it("rejects ambiguous delivery URLs rather than choosing one token", () => {
+    for (const flow of ["verify", "reset"]) {
+      expect(takeDeliveredToken(`/${flow}`, `?token=${token}&token=${token}`)).toEqual({
+        flow,
+        token: null,
+      });
+    }
+  });
+
   it("ignores other paths and requests without a delivered token", () => {
     expect(takeDeliveredToken("/login", `?token=${token}`)).toBeNull();
     expect(takeDeliveredToken("/verify", "")).toBeNull();

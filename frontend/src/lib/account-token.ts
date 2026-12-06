@@ -5,15 +5,16 @@ import { PRODUCT_SLUG } from "@/lib/brand";
  * token must never reach the rendered page: Next.js includes the request URL
  * in its inlined router payload, so a `?token=` value would be printed inside
  * the HTML. The proxy moves the token into a path-scoped HttpOnly cookie and
- * redirects to the clean page URL instead.
+ * redirects with only a non-secret delivery identifier.
  *
- * One cookie per flow means two open links could otherwise submit against the
- * newest one. The cookie therefore also carries a delivery identifier derived
- * from its own token. Each form sends that identifier back, and the server
- * action refuses the submission when it does not match the current cookie.
+ * One cookie per flow means multiple links share the same cookie slot. The
+ * landing page only renders a form when its delivery matches that cookie.
+ * The server action checks the match again because the cookie can change
+ * between rendering and submission.
  */
 export const ACCOUNT_TOKEN_PATTERN = /^[0-9a-f]{64}$/;
 export const ACCOUNT_DELIVERY_ID_PATTERN = /^[0-9a-f]{32}$/;
+export const ACCOUNT_DELIVERY_QUERY = "delivery";
 
 export const ACCOUNT_LINK_CHANGED_MESSAGE =
   "This form no longer matches the link in this browser. Open the link again.";
@@ -21,6 +22,10 @@ export const ACCOUNT_LINK_CHANGED_MESSAGE =
 export type AccountTokenFlow = "verify" | "reset";
 
 export type TokenDelivery = { token: string; deliveryId: string };
+
+export type AccountTokenPageProps = {
+  searchParams: Promise<{ [ACCOUNT_DELIVERY_QUERY]?: string | string[] }>;
+};
 
 const FLOW_PATH: Record<AccountTokenFlow, string> = {
   verify: "/verify",
@@ -66,9 +71,9 @@ export function accountTokenFlow(pathname: string): AccountTokenFlow | null {
 export type DeliveredToken = { flow: AccountTokenFlow; token: string | null };
 
 /**
- * Reads a token from the delivery query string. A present but malformed value
- * yields `token: null` so the caller can still redirect it away; the page then
- * shows its invalid-link state without ever receiving the value.
+ * Reads a single token from the delivery query string. Malformed or repeated
+ * values yield `token: null` so the proxy can redirect to the invalid-link
+ * state without passing any of those values to the page.
  */
 export function takeDeliveredToken(pathname: string, search: string): DeliveredToken | null {
   const flow = accountTokenFlow(pathname);
@@ -76,12 +81,13 @@ export function takeDeliveredToken(pathname: string, search: string): DeliveredT
     return null;
   }
 
-  const token = new URLSearchParams(search).get("token");
-  if (token === null) {
+  const tokens = new URLSearchParams(search).getAll("token");
+  if (tokens.length === 0) {
     return null;
   }
 
-  return { flow, token: ACCOUNT_TOKEN_PATTERN.test(token) ? token : null };
+  const [token] = tokens;
+  return { flow, token: tokens.length === 1 && ACCOUNT_TOKEN_PATTERN.test(token) ? token : null };
 }
 
 /** Cookie value format: `<deliveryId>:<token>`. The delivery id is not secret. */
@@ -106,4 +112,16 @@ export function decodeAccountTokenCookie(value: string | undefined): TokenDelive
   }
 
   return { token, deliveryId };
+}
+
+/** The page may expose the matching identifier, never the token itself. */
+export function matchingAccountDeliveryId(
+  reference: string | string[] | undefined,
+  cookieValue: string | undefined,
+): string | null {
+  if (typeof reference !== "string") {
+    return null;
+  }
+
+  return decodeAccountTokenCookie(cookieValue)?.deliveryId === reference ? reference : null;
 }
