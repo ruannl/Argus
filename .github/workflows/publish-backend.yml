@@ -32,10 +32,10 @@ jobs:
       ARGUS_BILLING_WEBHOOK_SECRET: 01234567890123456789012345678901
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Build image (no push yet)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: backend
           push: false
@@ -64,7 +64,7 @@ jobs:
           curl -fsS http://127.0.0.1:3001/health
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
