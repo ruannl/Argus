@@ -247,7 +247,7 @@ materialized report cache.
 The reporting tests are selected with:
 
 ```bash
-# Repository root; run only against the dedicated local argus_test database
+# Repository root; the launcher provisions and verifies a fresh disposable cluster
 node scripts/run-backend-tests.mjs --filter '(FullyQualifiedName~Reporting|FullyQualifiedName~SalaryCycleContractTests|FullyQualifiedName~TransactionQueryTests|FullyQualifiedName~PersistenceBoundaryTests)&Category!=Performance'
 node scripts/run-backend-tests.mjs --filter 'FullyQualifiedName~ReportingPerformanceTests&Category=Performance'
 

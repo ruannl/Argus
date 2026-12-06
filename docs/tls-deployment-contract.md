@@ -33,8 +33,9 @@ the certificates, and the network boundary.
    A non-local `ARGUS_DATABASE_URL` without a password, or without
    `sslmode=require`/`verify-full`, is rejected at startup. The URL must be the
    `argus_runtime` login; a superuser, owner or migrator URL is rejected even
-   on localhost. Migrator and test-maintenance credentials are separate
-   maintenance-child values and must never be present in the web host.
+   on localhost. Migrator credentials belong only to maintenance processes;
+   test credentials belong only to the disposable test cluster and test process.
+   Neither belongs in the web host.
 6. **Secrets live in the platform's secret store**, not in committed files,
    image layers, or environment defaults. The container reads configuration
    from environment variables only. Normal startup performs read-only schema

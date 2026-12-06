@@ -32,12 +32,19 @@ These rules apply to every change in this repository, whoever makes it.
 
 1. Work on a non-main branch. `main` is protected: no direct commits or
    pushes; changes land only through pull-request merges.
-2. Merge only after an independent reviewer other than the author approves,
-   all required checks pass, and blocking findings are resolved. Failed,
-   skipped, or missing required checks do not qualify. The pull request must
-   record what changed and why, the exact verification commands and results,
-   known risks, out-of-scope findings, and the disposition of nonblocking
-   notes.
+2. Merge only after all required checks pass and blocking findings are
+   resolved. Require approval from an independent human reviewer other than
+   the author when one is available. While this is an MVP with one active
+   developer and no independent human reviewer available, the author may
+   merge after recording a self-review in the pull request that covers the
+   complete diff, required check results, known risks, out-of-scope findings,
+   and blocking or nonblocking review notes. The self-review must state why
+   no independent reviewer was available. This exception ends when another
+   independent human reviewer becomes available or the project leaves MVP.
+   Failed, skipped, or missing required checks never qualify. The pull
+   request must record what changed and why, the exact verification commands
+   and results, known risks, out-of-scope findings, and the disposition of
+   nonblocking notes.
 3. Commit or change remote state only when explicitly authorized, including
    through a named workflow. Inspection is read-only. Never reactivate
    user-closed items or rewrite published history without explicit permission.
@@ -114,9 +121,9 @@ optional ones can be set later, and local development starts without a real
 Resend key because the bootstrap writes a placeholder.
 
 The setup action is `node scripts/bootstrap-dev.mjs`. It creates the
-development and isolation-test databases, provisions the owner/migrator/
-restricted-runtime roles, writes a runtime-only `backend/.env`, ignored
-`backend/.env.test` and `backend/.env.maintenance` files and `frontend/.env`
+development database, provisions the owner/migrator/restricted-runtime roles,
+writes a runtime-only `backend/.env`, ignored `backend/.env.maintenance`
+and `frontend/.env`
 without overwriting values that already exist, runs migrate/seed in separate
 maintenance children, and seeds two local accounts. Because it changes the
 project, summarize the collected values and ask the user to proceed first; run
@@ -139,9 +146,9 @@ npm run dev
 With every prerequisite present, these commands are all it takes to start
 local development: the backend serves on `http://127.0.0.1:3001` and the
 frontend on `http://127.0.0.1:3000`. The bootstrap is idempotent and safe to
-re-run; it creates the development and isolation-test databases, provisions
-the three database roles, writes a runtime-only `backend/.env`, ignored
-`backend/.env.test` and `backend/.env.maintenance` files and `frontend/.env`
+re-run; it creates the development database, provisions the three database
+roles, writes a runtime-only `backend/.env`, ignored `backend/.env.maintenance`
+and `frontend/.env`
 without overwriting values that already exist, applies the migrations in a
 migrator child, and seeds two verified accounts. Re-running it preserves your
 secrets, role passwords and accounts. Normal backend startup validates the
@@ -176,13 +183,13 @@ authentication.
   variables only; runtime `backend/.env` is auto-loaded for local development
   and real environment variables win. Unprefixed aliases are ignored, a
   non-local database URL must carry a password and require TLS, and the normal
-  host must use the restricted runtime login. `backend/.env.test` and
-  `backend/.env.maintenance` are read only by their explicit test/maintenance
-  entry points, never by the web host.
-- Isolation tests require exactly `ARGUS_TEST_DATABASE_URL` and fail
-  closed without it. Unit tests never need a database. `node
-  scripts/run-backend-tests.mjs` reads the ignored test file and supplies only
-  that value to the test process.
+  host must use the restricted runtime login. `backend/.env.maintenance` is
+  read only by the explicit maintenance entry points, never by the web host.
+- Run isolation tests from the repository root with
+  `node scripts/run-backend-tests.mjs` and Docker. It creates a fresh
+  PostgreSQL cluster on a temporary loopback port; the test harness verifies
+  the server's cluster identifier and per-run name. It ignores existing test
+  URLs and does not load `.env.test`. Unit tests never need a database.
 - `dotnet run -- migrate` applies migrations/backfill and `dotnet run -- seed`
   creates the two local dev accounts; both require the separate migrator login
   acting as owner and exit without serving. Seed is idempotent and never resets
@@ -237,7 +244,9 @@ differences from the Rust sibling kit.
 
 ## Verification
 
-Run these before you push. CI runs the same battery.
+Run these before you push. CI coverage depends on the event: pushes run the
+full isolation and performance suites, while pull requests run a focused
+expiry regression in addition to the checks described below.
 
 ```bash
 # Backend
@@ -246,7 +255,7 @@ dotnet format argus.Server.csproj --verify-no-changes
 dotnet format style argus.Server.csproj --diagnostics IDE0005 --severity info --verify-no-changes
 dotnet format tests/argus.Server.Tests/argus.Server.Tests.csproj --verify-no-changes
 dotnet format style tests/argus.Server.Tests/argus.Server.Tests.csproj --diagnostics IDE0005 --severity info --verify-no-changes
-dotnet test tests/argus.Server.Tests -warnaserror
+node ../scripts/run-backend-tests.mjs
 dotnet build -c Release -warnaserror
 
 # Frontend
@@ -258,16 +267,21 @@ npm run build
 npm run test:e2e
 ```
 
-`dotnet test` excludes tests marked `Category=Performance`, which seed up to
-50,000 rows. CI runs them in a separate step; run them locally with
-`dotnet test tests/argus.Server.Tests -warnaserror --filter "Category=Performance"`.
-`dotnet test` needs `ARGUS_TEST_DATABASE_URL` for the isolation tests;
-the bootstrap creates that database and writes it to `backend/.env`. Export
-the value before running the tests. The suite truncates finance tables and
-creates its own rows, so the URL must name the dedicated `argus_test`
-database — never the development `argus` database or production.
-`npm run test:e2e` needs chromium installed. `.github/workflows/ci.yml` runs
-this battery on push and pull request to `main`.
+The default run excludes tests marked `Category=Performance`, which seed up
+to 50,000 rows. CI runs them in a separate step; from the repository root,
+run `node scripts/run-backend-tests.mjs --filter "Category=Performance"`.
+The suite changes cluster-wide roles and truncates finance tables. A separate
+database on a development or production cluster is not safe.
+`npm run test:e2e` needs chromium installed. CI runs the full backend,
+performance and frontend battery on pushes to `main`; pull requests run the
+backend format and release-build gate plus the focused bootstrap, disposable
+cluster and account-contract checks, and still run the script and frontend
+jobs including Playwright. Pull requests also run
+`CustomerDbScopeTests.FinalAdmissionRejectsExpiryAfterTentativeWriteAndRollsItBack`
+on the GitHub-hosted merge candidate. The required Backend job accepts only a
+fresh report for that run containing exactly one executed, passing result
+linked to that exact class and method. A local pass does not prove that the
+hosted candidate ran the regression.
 
 ## Kit source only (maintainers)
 

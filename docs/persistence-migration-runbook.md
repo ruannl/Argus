@@ -44,10 +44,10 @@ destructive database reset is authorized by this runbook.
 
 ## Target and safety rules
 
-- Use a disposable local PostgreSQL instance or database for adoption and
-  performance work. The isolation test database must be a dedicated local
-  `argus_test`-equivalent database; the suite truncates it. Never point
-  `ARGUS_TEST_DATABASE_URL` at the development `argus` database or production.
+- Use a disposable local PostgreSQL instance for adoption and performance
+  work. Use the Docker cluster that `node scripts/run-backend-tests.mjs`
+  provisions and verifies for the isolation suite; the suite changes
+  cluster-wide roles and truncates data.
 - Keep protected copies outside the repository: `pg_dump` data and schema-only
   files, plus the restore-check manifests, belong in a disposable operator
   directory, not in Git, logs or shared memory.
@@ -127,12 +127,11 @@ in the same command. Historical runbook timings are not the baseline.
 
 ### Reproduce the baseline
 
-From `backend/`, with `ARGUS_TEST_DATABASE_URL` pointing at a dedicated
-disposable performance database:
+From `backend/`, with Docker available:
 
 ```text
-dotnet test tests/argus.Server.Tests --filter "FullyQualifiedName~PersistencePerformanceTests|FullyQualifiedName~TwentyThousandRowMeasurementRecordsTimingsAndPlan|FullyQualifiedName~TenThousandRowGenericImportPreparesWithoutCombinatorialWork" --logger "console;verbosity=detailed" -warnaserror
-dotnet test tests/argus.Server.Tests -warnaserror
+node ../scripts/run-backend-tests.mjs --filter "FullyQualifiedName~PersistencePerformanceTests|FullyQualifiedName~TwentyThousandRowMeasurementRecordsTimingsAndPlan|FullyQualifiedName~TenThousandRowGenericImportPreparesWithoutCombinatorialWork" --logger "console;verbosity=detailed"
+node ../scripts/run-backend-tests.mjs
 dotnet format argus.Server.csproj --verify-no-changes
 dotnet format style argus.Server.csproj --diagnostics IDE0005 --severity info --verify-no-changes
 dotnet format tests/argus.Server.Tests/argus.Server.Tests.csproj --verify-no-changes

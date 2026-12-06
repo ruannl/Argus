@@ -10,7 +10,7 @@
 | Resend API key (`ARGUS_RESEND_API_KEY`) | `backend/.env`, Resend dashboard | Sends verification and reset email |
 | Runtime database password (`argus_runtime`) | `backend/.env` `ARGUS_DATABASE_URL` | Normal web database access |
 | Migrator database password (`argus_migrator`) | ignored `backend/.env.maintenance` or a maintenance-child environment | Offline migrate/seed |
-| Test-maintenance database password | ignored `backend/.env.test` or a scoped test-process environment | Isolation test fixtures |
+| Test-maintenance database password | generated anew by the disposable test-cluster launcher | Isolation test fixtures |
 
 No secret is ever committed. `.env` files are git-ignored; the packed kit
 archive excludes `.env` and key/certificate material. The origin record
@@ -75,12 +75,10 @@ separately; never copy a migrator or test URL into `backend/.env`.
 
 ### Test-maintenance login
 
-1. Change the fixture/test login password, or rotate the dedicated synthetic
-   role in the disposable test database.
-2. Update only ignored `backend/.env.test` (or the scoped test-process
-   environment).
-3. Run `node scripts/run-backend-tests.mjs`; the normal host must never read
-   that file.
+Run `node scripts/run-backend-tests.mjs` to create a fresh cluster with a new
+password. There is no test password to rotate in the project. Old `.env.test`
+files are ignored; if one contains a still-valid credential from the old
+setup, rotation follows the policy for the system that issued that credential.
 
 The database URL for every non-local host must include a password and TLS.
 Rotate after suspected exposure, and treat any runtime environment containing
