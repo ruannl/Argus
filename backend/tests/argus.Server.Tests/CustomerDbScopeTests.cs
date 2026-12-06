@@ -119,10 +119,21 @@ public sealed class CustomerDbScopeTests
     public async Task FinalAdmissionRejectsExpiryAfterTentativeWriteAndRollsItBack()
     {
         await using ScopeFixture fixture = await ScopeFixture.CreateAsync();
-        await fixture.ExecuteAdminAsync($"""
-            UPDATE sessions SET expires_at = clock_timestamp() + INTERVAL '3 seconds', last_seen_at = clock_timestamp()
-            WHERE token_hash = '{fixture.SessionAHash}';
-            """);
+        await using NpgsqlConnection admin = await OpenAdminAsync(fixture);
+        DateTime expiresAt;
+        await using (NpgsqlCommand updateExpiry = admin.CreateCommand())
+        {
+            updateExpiry.CommandText = """
+                UPDATE sessions
+                SET expires_at = clock_timestamp() + INTERVAL '3 seconds',
+                    last_seen_at = clock_timestamp()
+                WHERE token_hash = @token_hash
+                RETURNING expires_at
+                """;
+            updateExpiry.Parameters.AddWithValue("token_hash", fixture.SessionAHash);
+            expiresAt = Assert.IsType<DateTime>(await updateExpiry.ExecuteScalarAsync());
+        }
+
         Guid accountId = Guid.NewGuid();
         await using var scope = await CustomerDbScope.OpenExclusiveAsync(
             fixture.ContextFactory,
@@ -135,11 +146,10 @@ public sealed class CustomerDbScopeTests
             VALUES ({categoryId}, {fixture.CustomerA}, 'expiry category', 'expiry category', 'Expense', FALSE, FALSE, FALSE, 1, clock_timestamp(), clock_timestamp());
             UPDATE customers SET categories_seeded_at = clock_timestamp() WHERE id = {fixture.CustomerA};
             """);
-        await Task.Delay(TimeSpan.FromMilliseconds(3500));
+        await WaitForDatabaseTimeAsync(admin, expiresAt);
 
         await Assert.ThrowsAsync<FinanceAuthorityException>(() => scope.CommitAsync());
 
-        await using var admin = await OpenAdminAsync(fixture);
         await using (var accountCount = admin.CreateCommand())
         {
             accountCount.CommandText = $"SELECT COUNT(*)::bigint FROM financial_accounts WHERE id = '{accountId}'";
@@ -242,6 +252,17 @@ public sealed class CustomerDbScopeTests
             PersistenceTestSupport.SchemaUrl(fixture.DatabaseUrl, fixture.Schema)));
         await connection.OpenAsync();
         return connection;
+    }
+
+    // Wait on PostgreSQL's clock so a host-clock adjustment cannot end a
+    // client-side delay before the database reaches the session expiry.
+    private static async Task WaitForDatabaseTimeAsync(NpgsqlConnection observer, DateTime expiresAt)
+    {
+        await using NpgsqlCommand command = observer.CreateCommand();
+        command.CommandText = "SELECT pg_sleep_until(@expiry)";
+        command.CommandTimeout = 60;
+        command.Parameters.AddWithValue("expiry", expiresAt.AddSeconds(1));
+        await command.ExecuteNonQueryAsync();
     }
 
     private sealed class ScopeFixture : IAsyncDisposable
