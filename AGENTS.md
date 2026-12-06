@@ -32,12 +32,19 @@ These rules apply to every change in this repository, whoever makes it.
 
 1. Work on a non-main branch. `main` is protected: no direct commits or
    pushes; changes land only through pull-request merges.
-2. Merge only after an independent reviewer other than the author approves,
-   all required checks pass, and blocking findings are resolved. Failed,
-   skipped, or missing required checks do not qualify. The pull request must
-   record what changed and why, the exact verification commands and results,
-   known risks, out-of-scope findings, and the disposition of nonblocking
-   notes.
+2. Merge only after all required checks pass and blocking findings are
+   resolved. Require approval from an independent human reviewer other than
+   the author when one is available. While this is an MVP with one active
+   developer and no independent human reviewer available, the author may
+   merge after recording a self-review in the pull request that covers the
+   complete diff, required check results, known risks, out-of-scope findings,
+   and blocking or nonblocking review notes. The self-review must state why
+   no independent reviewer was available. This exception ends when another
+   independent human reviewer becomes available or the project leaves MVP.
+   Failed, skipped, or missing required checks never qualify. The pull
+   request must record what changed and why, the exact verification commands
+   and results, known risks, out-of-scope findings, and the disposition of
+   nonblocking notes.
 3. Commit or change remote state only when explicitly authorized, including
    through a named workflow. Inspection is read-only. Never reactivate
    user-closed items or rewrite published history without explicit permission.
@@ -237,7 +244,9 @@ differences from the Rust sibling kit.
 
 ## Verification
 
-Run these before you push. CI runs the same battery.
+Run these before you push. CI coverage depends on the event: pushes run the
+full isolation and performance suites, while pull requests run a focused
+expiry regression in addition to the checks described below.
 
 ```bash
 # Backend
@@ -267,7 +276,12 @@ database on a development or production cluster is not safe.
 performance and frontend battery on pushes to `main`; pull requests run the
 backend format and release-build gate plus the focused bootstrap, disposable
 cluster and account-contract checks, and still run the script and frontend
-jobs including Playwright.
+jobs including Playwright. Pull requests also run
+`CustomerDbScopeTests.FinalAdmissionRejectsExpiryAfterTentativeWriteAndRollsItBack`
+on the GitHub-hosted merge candidate. The required Backend job accepts only a
+fresh report for that run containing exactly one executed, passing result
+linked to that exact class and method. A local pass does not prove that the
+hosted candidate ran the regression.
 
 ## Kit source only (maintainers)
 

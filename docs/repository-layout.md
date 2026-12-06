@@ -252,10 +252,18 @@ displayed ranges.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on push and pull request to `main`:
-backend format checks, isolation tests against PostgreSQL 16, and a release
-build; a transitive dependency vulnerability scan; frontend audit, lint,
-unit tests, production build, and Playwright end-to-end tests.
+`.github/workflows/ci.yml` runs on push and pull request to `main`. The
+Backend job runs format checks, the focused bootstrap/disposable-cluster/
+account-contract checks, and a release build for both events. Pull requests
+also run
+`CustomerDbScopeTests.FinalAdmissionRejectsExpiryAfterTentativeWriteAndRollsItBack`
+on the hosted merge candidate and require a fresh TRX report with exactly one
+executed, passing result linked to that exact test definition. The full
+PostgreSQL isolation and performance suites remain push-only. The workflow
+also runs a transitive dependency vulnerability scan, frontend audit, lint,
+unit tests, production build, Playwright end-to-end tests and Node contract
+scripts. A local pass is not evidence that the hosted candidate ran the
+expiry regression.
 `.github/workflows/kit-verify.yml` runs the kit-declaration checks.
 `.github/workflows/publish-backend.yml` is manual (`workflow_dispatch`) and
 never publishes on push.
