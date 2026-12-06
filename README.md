@@ -78,7 +78,8 @@ package manifest or solution file; run commands inside `backend/` or
 None of these is installed for you.
 
 - **.NET 10 SDK** — builds and runs the backend.
-- **Node 22 and npm** — runs the bootstrap and the Next.js frontend.
+- **Node.js 26.x and npm** — runs the bootstrap, repository scripts, and the
+  Next.js frontend. The root `.nvmrc` selects the same major as CI.
 - **PostgreSQL** — either a running Docker container named `postgres_db`, or a
   local PostgreSQL with `psql` and `createdb` on `PATH`.
 - **openssl** — the bootstrap uses it to generate local secrets.
