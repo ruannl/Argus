@@ -8,7 +8,9 @@ same sequence printed by the CLI and by the bootstrap itself.
 None of these is installed for you.
 
 - **.NET 10 SDK (dotnet)** — builds and runs the backend.
-- **Node 22 and npm** — runs the bootstrap and the Next.js frontend.
+- **Node.js 26.x and npm** — runs the bootstrap, repository scripts, and the
+  Next.js frontend. The root `.nvmrc` selects the same major as CI. Check
+  `node --version` before running the bootstrap.
 - **PostgreSQL** — a running Docker container named `postgres_db`, or a local
   PostgreSQL with `psql` and `createdb` on `PATH`.
 - **openssl** — used to generate local secrets.
