@@ -245,9 +245,9 @@ differences from the Rust sibling kit.
 
 ## Verification
 
-Run these before you push. CI coverage depends on the event: pushes run the
-full isolation and performance suites, while pull requests run a focused
-expiry regression in addition to the checks described below.
+Run these before you push. CI runs the full isolation and performance
+suites on pull requests and pushes to `main`. Pull requests also run a
+focused expiry regression on GitHub's merge candidate.
 
 ```bash
 # Backend
@@ -273,16 +273,23 @@ to 50,000 rows. CI runs them in a separate step; from the repository root,
 run `node scripts/run-backend-tests.mjs --filter "Category=Performance"`.
 The suite changes cluster-wide roles and truncates finance tables. A separate
 database on a development or production cluster is not safe.
-`npm run test:e2e` needs chromium installed. CI runs the full backend,
-performance and frontend battery on pushes to `main`; pull requests run the
-backend format and release-build gate plus the focused bootstrap, disposable
-cluster and account-contract checks, and still run the script and frontend
-jobs including Playwright. Pull requests also run
+`npm run test:e2e` needs chromium installed. CI runs the backend isolation,
+backend performance, and backend format/focused checks/release build in
+separate parallel jobs on both events. The required Backend check fails unless
+all three pass. The script and frontend jobs, including Playwright, still run
+on both events. Pull requests also run
 `CustomerDbScopeTests.FinalAdmissionRejectsExpiryAfterTentativeWriteAndRollsItBack`
-on the GitHub-hosted merge candidate. The required Backend job accepts only a
+on the GitHub-hosted merge candidate. The focused backend job accepts only a
 fresh report for that run containing exactly one executed, passing result
 linked to that exact class and method. A local pass does not prove that the
 hosted candidate ran the regression.
+
+The manual backend publication workflow verifies the exact image against a
+disposable PostgreSQL 16 database before registry login or push. Test an
+already built local image without publishing with
+`bash scripts/smoke-backend-image.sh <local-image-id>` on Linux with local
+Docker, Node.js 26, and exclusive use of port 3001 for the entire run. Do not
+run it concurrently with another smoke test or a development server.
 
 ## Kit source only (maintainers)
 
