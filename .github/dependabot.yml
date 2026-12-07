@@ -1,5 +1,7 @@
 version: 2
 
+# Major updates for packages that need a coordinated migration are ignored
+# here. Remove an ignore when that migration is planned.
 updates:
   - package-ecosystem: "npm"
     directory: "/frontend"
@@ -8,7 +10,12 @@ updates:
       day: "monday"
       time: "04:00"
       timezone: "UTC"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vitest"
+        update-types: ["version-update:semver-major"]
     groups:
       npm-runtime:
         patterns: ["*"]
@@ -23,10 +30,19 @@ updates:
     directory: "/backend"
     schedule:
       interval: "weekly"
-      day: "monday"
+      day: "tuesday"
       time: "04:00"
       timezone: "UTC"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "Npgsql"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Npgsql.EntityFrameworkCore.PostgreSQL"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.EntityFrameworkCore*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "dotnet-ef"
+        update-types: ["version-update:semver-major"]
     groups:
       nuget-minor-patch:
         patterns: ["*"]
@@ -36,10 +52,19 @@ updates:
     directory: "/backend/tests/argus.Server.Tests"
     schedule:
       interval: "weekly"
-      day: "monday"
+      day: "tuesday"
       time: "04:00"
       timezone: "UTC"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "Npgsql"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Npgsql.EntityFrameworkCore.PostgreSQL"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.EntityFrameworkCore*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "dotnet-ef"
+        update-types: ["version-update:semver-major"]
     groups:
       nuget-tests-minor-patch:
         patterns: ["*"]
@@ -49,9 +74,11 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-      day: "monday"
+      day: "wednesday"
       time: "04:00"
       timezone: "UTC"
+    open-pull-requests-limit: 3
     groups:
       github-actions:
         patterns: ["*"]
+        update-types: ["minor", "patch"]
