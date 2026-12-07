@@ -25,8 +25,8 @@ public abstract class ApiTestBase(KitFactory factory) : IClassFixture<KitFactory
 
     protected async Task ResetDatabaseAsync()
     {
-        var db = Factory.CreateDb();
-        await using var connection = await db.OpenAsync();
+        string? url = Environment.GetEnvironmentVariable("ARGUS_TEST_DATABASE_URL");
+        await using NpgsqlConnection connection = await DisposableTestCluster.OpenVerifiedAdminAsync(url);
         await using var command = connection.CreateCommand();
         command.CommandText =
             "TRUNCATE import_review_rows, import_reviews, import_commit_receipts, import_quota_locks, " +
@@ -189,10 +189,9 @@ public abstract class ApiTestBase(KitFactory factory) : IClassFixture<KitFactory
 
     protected static string UniqueEmail() => $"user-{Guid.NewGuid():N}@example.test";
 
-    protected async Task<string> RegisterAsync(string email, string? password = null)
+    protected async Task<string> RegisterAsync(string email)
     {
-        password ??= TestEnvironment.GoodPassword;
-        var response = await SendAsync(Post("/v1/register", Json(new { email, password })));
+        var response = await SendAsync(Post("/v1/register", Json(new { email })));
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var token = Factory.Mailer.LastToken("verification", email);
         Assert.False(string.IsNullOrEmpty(token), "verification token was not captured");
@@ -200,17 +199,18 @@ public abstract class ApiTestBase(KitFactory factory) : IClassFixture<KitFactory
         return token!;
     }
 
-    protected async Task VerifyAsync(string token)
+    protected async Task VerifyAsync(string token, string? password = null)
     {
-        var response = await SendAsync(Post("/v1/verify", Json(new { token })));
+        password ??= TestEnvironment.GoodPassword;
+        var response = await SendAsync(Post("/v1/verify", Json(new { token, password })));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
     protected async Task<string> RegisterVerifyLoginAsync(string email, string? password = null)
     {
         password ??= TestEnvironment.GoodPassword;
-        var verificationToken = await RegisterAsync(email, password);
-        await VerifyAsync(verificationToken);
+        var verificationToken = await RegisterAsync(email);
+        await VerifyAsync(verificationToken, password);
 
         var login = await SendAsync(Post("/v1/login", Json(new { email, password })));
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);

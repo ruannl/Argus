@@ -20,33 +20,19 @@ jobs:
     defaults:
       run:
         working-directory: backend
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: argus_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d argus_test"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    env:
-      ARGUS_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/argus_test
-      ARGUS_API_SECRET: 01234567890123456789012345678901
-      ARGUS_FRONTEND_URL: http://127.0.0.1:3000
-      ARGUS_RESEND_API_KEY: re_test_key_with_at_least_20_bytes
-      ARGUS_RESEND_FROM: local@example.com
-      ARGUS_BILLING_WEBHOOK_SECRET: 01234567890123456789012345678901
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+
+      - name: Report Node.js version
+        run: node --version
 
       - name: Format check (server)
         run: |
@@ -63,11 +49,11 @@ jobs:
       # keep PR feedback under three minutes. Delete the `if` lines to re-enable.
       - name: Isolation tests (real PostgreSQL, excluding performance)
         if: github.event_name == 'push'
-        run: dotnet test tests/argus.Server.Tests -warnaserror
+        run: node ../scripts/run-backend-tests.mjs
 
       - name: Persistence performance tests (real PostgreSQL)
         if: github.event_name == 'push'
-        run: dotnet test tests/argus.Server.Tests -warnaserror --filter "Category=Performance"
+        run: node ../scripts/run-backend-tests.mjs --filter "Category=Performance"
 
       - name: Install PostgreSQL client
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
@@ -75,21 +61,159 @@ jobs:
       - name: Bootstrap and restricted-host process integration
         env:
           ARGUS_BOOTSTRAP_HOST_INTEGRATION: "1"
-          ARGUS_BOOTSTRAP_DOCKER_CONTAINER: "none"
-        run: dotnet test tests/argus.Server.Tests -warnaserror --filter "FullyQualifiedName~BootstrapHostIntegrationTests"
+        run: >-
+          node ../scripts/run-backend-tests.mjs --filter
+          "FullyQualifiedName~BootstrapHostIntegrationTests|FullyQualifiedName~DisposableTestClusterTests|FullyQualifiedName~AccountContractTests"
 
       - name: Release build
         run: dotnet build -c Release -warnaserror
+
+      - name: Session expiry regression (pull requests only)
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${GITHUB_SHA:-}" ]]; then
+            echo "GITHUB_SHA is unavailable" >&2
+            exit 1
+          fi
+
+          candidate="$(git rev-parse HEAD)"
+          if [[ "$candidate" != "$GITHUB_SHA" ]]; then
+            echo "Checkout does not match the hosted candidate SHA" >&2
+            exit 1
+          fi
+          tree="$(git rev-parse "${candidate}^{tree}")"
+          printf 'Candidate commit: %s\nCandidate tree: %s\n' "$candidate" "$tree"
+
+          results="$(mktemp -d)"
+          trap 'rm -rf -- "$results"' EXIT
+
+          started=$SECONDS
+          if timeout --signal=TERM --kill-after=45s 10m node ../scripts/run-backend-tests.mjs \
+            --filter 'FullyQualifiedName=argus.Server.Tests.CustomerDbScopeTests.FinalAdmissionRejectsExpiryAfterTentativeWriteAndRollsItBack' \
+            --results-directory "$results" --logger 'trx;LogFileName=expiry.trx'; then
+            test_status=0
+          else
+            test_status=$?
+          fi
+          elapsed=$((SECONDS - started))
+          printf 'Session expiry regression elapsed: %ss\n' "$elapsed"
+          if ((test_status != 0)); then
+            printf 'Session expiry regression failed (launcher status %s)\n' "$test_status" >&2
+            exit "$test_status"
+          fi
+
+          timeout --signal=TERM --kill-after=5s 30s python3 - "$results/expiry.trx" <<'PY'
+          import sys
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          namespace = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"
+          expected_test = "argus.Server.Tests.CustomerDbScopeTests.FinalAdmissionRejectsExpiryAfterTentativeWriteAndRollsItBack"
+          expected_class = "argus.Server.Tests.CustomerDbScopeTests"
+          expected_method = "FinalAdmissionRejectsExpiryAfterTentativeWriteAndRollsItBack"
+          expected_counters = {
+              "total": "1",
+              "executed": "1",
+              "passed": "1",
+              "failed": "0",
+              "error": "0",
+              "timeout": "0",
+              "aborted": "0",
+              "inconclusive": "0",
+              "passedButRunAborted": "0",
+              "notRunnable": "0",
+              "notExecuted": "0",
+              "disconnected": "0",
+              "warning": "0",
+              "completed": "0",
+              "inProgress": "0",
+              "pending": "0",
+          }
+
+          def reject(reason):
+              print(f"TRX verification failed: {reason}", file=sys.stderr)
+              raise SystemExit(1)
+
+          if len(sys.argv) != 2:
+              reject("report path is missing")
+
+          report_path = Path(sys.argv[1])
+          if report_path.is_symlink() or not report_path.is_file():
+              reject("report is missing or is not a regular file")
+          try:
+              report = report_path.read_bytes()
+          except OSError:
+              reject("report is unreadable")
+          if b"<!DOCTYPE" in report.upper() or b"<!ENTITY" in report.upper():
+              reject("DTD and entity declarations are not allowed")
+          try:
+              root = ET.fromstring(report)
+          except ET.ParseError:
+              reject("report is malformed XML")
+
+          def qualified(name):
+              return f"{{{namespace}}}{name}"
+
+          def children(parent, name):
+              return [child for child in list(parent) if child.tag == qualified(name)]
+
+          def one(parent, name):
+              matches = children(parent, name)
+              if len(matches) != 1:
+                  reject(f"expected exactly one {name} element")
+              return matches[0]
+
+          if root.tag != qualified("TestRun"):
+              reject("root is not a VSTest TRX report")
+          summary = one(root, "ResultSummary")
+          if summary.get("outcome") != "Completed":
+              reject("test run did not complete")
+          counters = one(summary, "Counters")
+          if counters.attrib != expected_counters:
+              reject("counters do not describe exactly one passing test")
+
+          results = one(root, "Results")
+          result = one(results, "UnitTestResult")
+          if len(list(results)) != 1:
+              reject("report contains more than one result")
+          definitions = one(root, "TestDefinitions")
+          definition = one(definitions, "UnitTest")
+          if len(list(definitions)) != 1:
+              reject("report contains more than one test definition")
+
+          if result.get("outcome") != "Passed":
+              reject("the regression result did not pass")
+          if result.get("testName") != expected_test:
+              reject("the result name does not match the expiry regression")
+          test_id = result.get("testId")
+          if not test_id or definition.get("id") != test_id:
+              reject("the result is not linked to its test definition")
+          if definition.get("name") != expected_test:
+              reject("the linked test definition has the wrong name")
+          method = one(definition, "TestMethod")
+          if (
+              method.get("className") != expected_class
+              or method.get("name") != expected_method
+          ):
+              reject("the linked test definition has the wrong class or method")
+
+          print(f"Verified expiry test: {expected_test} (1 executed, 1 passed)")
+          PY
 
   scripts:
     name: Node contract scripts
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version-file: .nvmrc
+
+      - name: Report Node.js version
+        run: node --version
 
       - name: Contract tests
         run: >-
@@ -106,9 +230,9 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
 
@@ -130,13 +254,18 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+
+      - name: Report Node.js and npm versions
+        run: |
+          node --version
+          npm --version
 
       - name: Dependency audit
         run: npx audit-ci@^7 --config ./audit-ci.jsonc

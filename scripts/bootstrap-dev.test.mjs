@@ -85,13 +85,12 @@ test("bootstrap writes runtime-only backend/.env and delivers secrets per child"
 
   assert.equal(result.ok, true, lines.join("\n"));
   const backendEnv = fs.readFileSync(path.join(root, "backend", ".env"), "utf8");
-  const testEnv = fs.readFileSync(path.join(root, "backend", ".env.test"), "utf8");
   const maintenanceEnv = fs.readFileSync(path.join(root, "backend", ".env.maintenance"), "utf8");
   assert.match(backendEnv, /ARGUS_DATABASE_URL=postgres:\/\/argus_runtime:/);
   assert.doesNotMatch(backendEnv, /ARGUS_TEST_DATABASE_URL|ARGUS_MAINTENANCE_DATABASE_URL/);
-  assert.match(testEnv, /ARGUS_TEST_DATABASE_URL=postgres:\/\/postgres:/);
+  assert.equal(fs.existsSync(path.join(root, "backend", ".env.test")), false);
+  assert.equal(calls.some((call) => call.options.input?.includes("argus_test")), false);
   assert.match(maintenanceEnv, /ARGUS_DATABASE_URL=postgres:\/\/argus_migrator:/);
-  assert.equal(fs.statSync(path.join(root, "backend", ".env.test")).mode & 0o777, 0o600);
   assert.equal(fs.statSync(path.join(root, "backend", ".env.maintenance")).mode & 0o777, 0o600);
 
   const runs = dotnetRuns(calls);
@@ -158,7 +157,7 @@ test("bootstrap blocks a legacy runtime .env that still carries the test URL", (
   });
 
   assert.equal(result.ok, false);
-  assert.match(result.message, /relocate it/);
+  assert.match(result.message, /remove it from the runtime file/);
   assert.equal(dotnetRuns(calls).length, 0);
 });
 

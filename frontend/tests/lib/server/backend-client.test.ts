@@ -212,9 +212,10 @@ describe("server backend client", () => {
       new Response(JSON.stringify({ status: "accepted" }), { status: 202 }),
     );
 
-    await expect(registerAccount("customer@example.test", "a-compliant-password")).resolves.toEqual(
-      { ok: true, value: { status: "accepted" } },
-    );
+    await expect(registerAccount("customer@example.test")).resolves.toEqual({
+      ok: true,
+      value: { status: "accepted" },
+    });
     expect(fetchMock).toHaveBeenCalledWith("http://backend.test/v1/register", {
       method: "POST",
       headers: {
@@ -223,7 +224,7 @@ describe("server backend client", () => {
         [APPLICATION_SECRET_HEADER]: "application-secret",
         [FRONTEND_ORIGIN_HEADER]: "http://frontend.test",
       },
-      body: JSON.stringify({ email: "customer@example.test", password: "a-compliant-password" }),
+      body: JSON.stringify({ email: "customer@example.test" }),
       cache: "no-store",
     });
   });
@@ -233,7 +234,8 @@ describe("server backend client", () => {
       new Response(JSON.stringify({ status: "verified" }), { status: 200 }),
     );
 
-    await expect(verifyEmail("a".repeat(64))).resolves.toEqual({
+    const password = "a-compliant-password";
+    await expect(verifyEmail("a".repeat(64), password)).resolves.toEqual({
       ok: true,
       value: { status: "verified" },
     });
@@ -245,7 +247,7 @@ describe("server backend client", () => {
         [APPLICATION_SECRET_HEADER]: "application-secret",
         [FRONTEND_ORIGIN_HEADER]: "http://frontend.test",
       },
-      body: JSON.stringify({ token: "a".repeat(64) }),
+      body: JSON.stringify({ token: "a".repeat(64), password }),
       cache: "no-store",
     });
   });
@@ -444,7 +446,7 @@ describe("server backend client", () => {
       new Response(JSON.stringify({ error: "invalid_request" }), { status: 400 }),
     );
 
-    await expect(registerAccount("not-an-email", "short")).resolves.toEqual({
+    await expect(registerAccount("not-an-email")).resolves.toEqual({
       ok: false,
       kind: "invalid_request",
     });
@@ -455,7 +457,7 @@ describe("server backend client", () => {
       new Response(JSON.stringify({ error: "invalid_token" }), { status: 400 }),
     );
 
-    await expect(verifyEmail("a".repeat(64))).resolves.toEqual({
+    await expect(verifyEmail("a".repeat(64), "a-compliant-password")).resolves.toEqual({
       ok: false,
       kind: "invalid_token",
     });
@@ -476,7 +478,7 @@ describe("server backend client", () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ error: "other" }), { status: 400 }),
     );
-    await expect(registerAccount("customer@example.test", "password")).resolves.toEqual({
+    await expect(registerAccount("customer@example.test")).resolves.toEqual({
       ok: false,
       kind: "unavailable",
     });
@@ -490,13 +492,16 @@ describe("server backend client", () => {
     });
 
     fetchMock.mockResolvedValueOnce(new Response("not json", { status: 400 }));
-    await expect(verifyEmail("a".repeat(64))).resolves.toEqual({ ok: false, kind: "unavailable" });
+    await expect(verifyEmail("a".repeat(64), "a-compliant-password")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
   });
 
   it("returns unavailable instead of throwing for missing environment", async () => {
     vi.stubEnv("ARGUS_BACKEND_URL", "");
 
-    await expect(registerAccount("customer@example.test", "password")).resolves.toEqual({
+    await expect(registerAccount("customer@example.test")).resolves.toEqual({
       ok: false,
       kind: "unavailable",
     });
@@ -506,7 +511,10 @@ describe("server backend client", () => {
   it("returns unavailable instead of throwing when fetch rejects", async () => {
     fetchMock.mockRejectedValue(new Error("network failure with secret details"));
 
-    await expect(verifyEmail("a".repeat(64))).resolves.toEqual({ ok: false, kind: "unavailable" });
+    await expect(verifyEmail("a".repeat(64), "a-compliant-password")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
   });
 });
 

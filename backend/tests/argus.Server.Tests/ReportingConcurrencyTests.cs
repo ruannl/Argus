@@ -155,12 +155,12 @@ public sealed class ReportingConcurrencyTests
     private static async Task<string> RegisterAndLoginAsync(HttpClient client, KitFactory factory, string email)
     {
         var password = TestEnvironment.GoodPassword;
-        using (HttpResponseMessage register = await SendAsync(client, Post("/v1/register", Json(new { email, password }))))
+        using (HttpResponseMessage register = await SendAsync(client, Post("/v1/register", Json(new { email }))))
         {
             Assert.Equal(HttpStatusCode.Accepted, register.StatusCode);
         }
         string token = factory.Mailer.LastToken("verification", email)!;
-        using (HttpResponseMessage verify = await SendAsync(client, Post("/v1/verify", Json(new { token }))))
+        using (HttpResponseMessage verify = await SendAsync(client, Post("/v1/verify", Json(new { token, password }))))
         {
             Assert.Equal(HttpStatusCode.OK, verify.StatusCode);
         }

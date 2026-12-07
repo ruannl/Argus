@@ -78,7 +78,8 @@ package manifest or solution file; run commands inside `backend/` or
 None of these is installed for you.
 
 - **.NET 10 SDK** — builds and runs the backend.
-- **Node 22 and npm** — runs the bootstrap and the Next.js frontend.
+- **Node.js 26.x and npm** — runs the bootstrap, repository scripts, and the
+  Next.js frontend. The root `.nvmrc` selects the same major as CI.
 - **PostgreSQL** — either a running Docker container named `postgres_db`, or a
   local PostgreSQL with `psql` and `createdb` on `PATH`.
 - **openssl** — the bootstrap uses it to generate local secrets.
@@ -91,10 +92,10 @@ From the repository root:
 node scripts/bootstrap-dev.mjs
 ```
 
-The bootstrap creates the development and isolation-test databases, provisions
+The bootstrap creates the development database, provisions
 the owner/migrator/restricted-runtime roles, writes a runtime-only `backend/.env`,
-keeps test and maintenance credentials in the ignored `backend/.env.test` and
-`backend/.env.maintenance` files, runs migrations and seed in separate
+keeps migrator credentials in the ignored `backend/.env.maintenance` file,
+runs migrations and seed in separate
 maintenance processes, and writes `frontend/.env` without overwriting existing
 values. It is idempotent and safe to re-run.
 
@@ -131,9 +132,8 @@ must carry a password and require TLS.
   account passwords. Set them before the first bootstrap run. Re-running the
   bootstrap never resets an existing account.
 - `ARGUS_DATABASE_URL` in `backend/.env` is the restricted runtime login only.
-  Test-maintenance credentials live in ignored `backend/.env.test`; migrator
-  credentials live in ignored `backend/.env.maintenance`. The normal host reads
-  neither of those files.
+  Migrator credentials live in ignored `backend/.env.maintenance`; the normal
+  host does not read it. Test credentials exist only for the life of each run.
 
 Never commit a real secret. `.env` files are git-ignored; `.env.example`
 templates are committable and carry no secrets. Frontend environment values
@@ -152,7 +152,7 @@ dotnet format argus.Server.csproj --verify-no-changes
 dotnet format style argus.Server.csproj --diagnostics IDE0005 --severity info --verify-no-changes
 dotnet format tests/argus.Server.Tests/argus.Server.Tests.csproj --verify-no-changes
 dotnet format style tests/argus.Server.Tests/argus.Server.Tests.csproj --diagnostics IDE0005 --severity info --verify-no-changes
-dotnet test tests/argus.Server.Tests -warnaserror
+node ../scripts/run-backend-tests.mjs
 dotnet build -c Release -warnaserror
 
 # Frontend
@@ -166,15 +166,15 @@ npm run build
 npm run test:e2e
 ```
 
-The default `dotnet test` run excludes tests marked `Category=Performance`,
-which seed up to 50,000 rows. CI runs them separately; run them locally with
-`dotnet test tests/argus.Server.Tests -warnaserror --filter "Category=Performance"`.
-`dotnet test` needs `ARGUS_TEST_DATABASE_URL` for the isolation tests. Run
-`node scripts/run-backend-tests.mjs` to read the ignored `backend/.env.test`
-and deliver only that value to the test process; an already scoped environment
-value wins. The suite truncates finance tables and creates its own rows, so the
-URL must name the dedicated `argus_test` database, never the development
-`argus` database or production. `npm run test:e2e` needs chromium installed.
+The default run excludes tests marked `Category=Performance`, which seed up to
+50,000 rows. Run them separately with
+`node scripts/run-backend-tests.mjs --filter "Category=Performance"` from the
+repository root. The launcher requires Docker. It creates a disposable
+PostgreSQL 16 cluster and gives the test process only that cluster's credentials
+and proof of identity; it ignores old `.env.test` files and configured test
+URLs. The suite changes cluster-wide roles and truncates tables. Never run it
+on development or production, even in a database called `argus_test`.
+`npm run test:e2e` needs Chromium installed.
 
 ## Documentation
 
