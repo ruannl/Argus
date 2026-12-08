@@ -37,7 +37,7 @@ describe("admin page", () => {
     vi.mocked(redirect).mockReset();
   });
 
-  it("renders the ADMIN banner and account state for an admin session", async () => {
+  it("renders the restricted Admin area read-only for an admin session", async () => {
     vi.mocked(auth).mockResolvedValue({
       expires: "2030-01-01T00:00:00.000Z",
       authenticated: true,
@@ -47,10 +47,14 @@ describe("admin page", () => {
 
     render(await AdminPage());
 
-    expect(screen.getByText("ADMIN")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Admin" })).toBeInTheDocument();
+    expect(screen.getByText("Restricted area")).toBeInTheDocument();
     expect(screen.getByText("admin@example.test")).toBeInTheDocument();
     expect(screen.getByText("Admin account")).toBeInTheDocument();
     expect(screen.queryByText("account-id")).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Customer home" })).toHaveAttribute("href", "/home");
     expect(redirect).not.toHaveBeenCalled();
   });
 

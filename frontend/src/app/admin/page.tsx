@@ -11,11 +11,33 @@ export const dynamic = "force-dynamic";
 
 function ExpiredSession() {
   return (
-    <main className="min-h-screen px-5 py-8 sm:px-8 lg:px-12">
-      <div className="mx-auto max-w-3xl rounded-[2rem] border border-line bg-surface p-6 card-shadow sm:p-10">
+    <main className="admin-page min-h-screen">
+      <div className="admin-card">
+        <div className="admin-restricted-band">
+          <RestrictedMark />
+          <span>Restricted area</span>
+        </div>
+        <h1 className="mt-5">Admin</h1>
         <ClearSession />
       </div>
     </main>
+  );
+}
+
+function RestrictedMark() {
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      focusable="false"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="1.8"
+      viewBox="0 0 24 24"
+    >
+      <path d="M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5z" />
+    </svg>
   );
 }
 
@@ -43,24 +65,18 @@ export default async function AdminPage() {
   }
 
   return (
-    <main className="min-h-screen px-5 py-8 sm:px-8 lg:px-12">
-      <div className="mx-auto max-w-3xl rounded-[2rem] border border-line bg-surface p-6 card-shadow sm:p-10">
-        <div className="flex flex-wrap items-start justify-between gap-5">
-          <div>
-            <p className="inline-flex rounded-full border border-warning-line bg-warning-soft px-3 py-1 text-xs font-bold tracking-[0.14em] text-warning-text uppercase">
-              ADMIN
-            </p>
-            <h1 className="mt-4 text-4xl leading-tight font-semibold tracking-[-0.05em] text-ink sm:text-5xl">
-              Admin
-            </h1>
-          </div>
-          <a
-            className="inline-flex items-center justify-center rounded-full border border-line px-5 py-2.5 text-sm font-bold text-ink transition hover:border-ink hover:text-ink"
-            href="/home"
-          >
+    <main className="admin-page min-h-screen">
+      <div className="admin-card">
+        <div className="admin-restricted-band">
+          <RestrictedMark />
+          <span>Restricted area</span>
+        </div>
+        <header className="admin-heading">
+          <h1>Admin</h1>
+          <a className="admin-secondary-action" href="/home">
             Customer home
           </a>
-        </div>
+        </header>
 
         <AccountDetails account={account} />
       </div>

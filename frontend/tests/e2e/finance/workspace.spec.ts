@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { AUDIENCE_OUTCOME_DETAIL } from "@/lib/landing-content";
 import { ids } from "./fixture-backend";
 
 async function scenario(page: Page, name: string) {
@@ -315,8 +316,18 @@ for (const theme of ["light", "dark"]) {
         await expect(
           page.getByRole("heading", { level: 1, name: title, exact: true }),
         ).toBeVisible();
+        await expect(page.getByTestId("landing-example")).toHaveCount(0);
+        await expect(page.locator("body")).not.toContainText("R24,000");
+        await expect(page.locator("body")).not.toContainText(AUDIENCE_OUTCOME_DETAIL);
         const nav = page.getByRole("navigation", { name: "Workspace", exact: true });
-        for (const name of ["Overview", "Transactions", "Imports", "Settings"]) {
+        for (const name of [
+          "Overview",
+          "Transactions",
+          "Imports",
+          "Goals",
+          "Budgets",
+          "Settings",
+        ]) {
           await expect(nav.getByRole("link", { name, exact: true })).toBeVisible();
         }
         await fits(page);
@@ -478,15 +489,26 @@ for (const theme of ["light", "dark"]) {
             const secondary = getComputedStyle(document.querySelector(".finance-page-heading p")!);
             const dark = document.documentElement.classList.contains("dark");
             return {
-              fieldText: ratio(rgb(field.color), rgb(field.backgroundColor)),
-              fieldBoundary: ratio(rgb(field.borderColor), rgb(field.backgroundColor)),
-              navText: ratio(rgb(nav.color), rgb(nav.backgroundColor)),
-              primaryText: ratio(rgb(primary.color), rgb(primary.backgroundColor)),
-              secondaryGlass: ratio(rgb(secondary.color), dark ? [42, 62, 91] : [245, 247, 251]),
+              ratios: {
+                fieldText: ratio(rgb(field.color), rgb(field.backgroundColor)),
+                fieldBoundary: ratio(rgb(field.borderColor), rgb(field.backgroundColor)),
+                navText: ratio(rgb(nav.color), rgb(nav.backgroundColor)),
+                primaryText: ratio(rgb(primary.color), rgb(primary.backgroundColor)),
+                primaryBoundary: ratio(rgb(primary.borderColor), rgb(primary.backgroundColor)),
+                secondaryGlass: ratio(rgb(secondary.color), dark ? [42, 62, 91] : [245, 247, 251]),
+              },
+              primaryColors: {
+                background: primary.backgroundColor,
+                foreground: primary.color,
+              },
             };
           });
-          for (const [role, value] of Object.entries(samples))
-            expect(value, role).toBeGreaterThanOrEqual(role === "fieldBoundary" ? 3 : 4.5);
+          for (const [role, value] of Object.entries(samples.ratios))
+            expect(value, role).toBeGreaterThanOrEqual(
+              role === "fieldBoundary" || role === "primaryBoundary" ? 3 : 4.5,
+            );
+          expect(samples.primaryColors.background).toBe("rgb(154, 194, 255)");
+          expect(samples.primaryColors.foreground).toBe("rgb(11, 33, 69)");
           if (theme === "dark") {
             const material = await page.evaluate(() => {
               const app = document.querySelector(".finance-app");
@@ -988,4 +1010,38 @@ for (const theme of ["light", "dark"]) {
     await fits(page);
     await context.close();
   });
+}
+
+for (const theme of ["light", "dark"]) {
+  for (const width of [320, 375, 1440]) {
+    test(`${theme} ${width}px: Admin remains restricted and read-only`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await login(page, theme);
+      await page.goto("/admin");
+
+      await expect(
+        page.getByRole("heading", { level: 1, name: "Admin", exact: true }),
+      ).toBeVisible();
+      const restriction = page.getByText("Restricted area", { exact: true });
+      await expect(restriction).toBeVisible();
+      expect((await comparisonContrast(restriction, "--ink")).ratio).toBeGreaterThanOrEqual(4.5);
+      await expect(page.getByText("synthetic@example.test", { exact: true })).toBeVisible();
+      const customerHome = page.getByRole("link", { name: "Customer home" });
+      await expect(customerHome).toHaveAttribute("href", "/home");
+      await expect(page.locator("form")).toHaveCount(0);
+      await expect(page.getByRole("textbox")).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Switch between light and dark theme" }),
+      ).toHaveCount(1);
+      await expect(page.locator(".finance-workspace")).toHaveCount(0);
+      await expect(page.locator("body")).not.toContainText("R24,000");
+      await fits(page);
+
+      await page.keyboard.press("Tab");
+      await expect(customerHome).toBeFocused();
+      expect(await customerHome.evaluate((element) => getComputedStyle(element).outlineWidth)).toBe(
+        "3px",
+      );
+    });
+  }
 }

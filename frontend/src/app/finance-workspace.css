@@ -1,4 +1,4 @@
-/* Finance only. Public, authentication and admin surfaces retain their tokens. */
+/* Finance-only layout and density rules; shared role colors come from globals.css. */
 html:has(.finance-workspace),
 body:has(.finance-workspace) {
   background: #f5f7fb;
@@ -15,18 +15,18 @@ html.dark:has(.finance-workspace),
   background: #0b1120;
 }
 body:has(.finance-workspace) [data-theme-toggle] {
-  border-color: #64748b;
+  border-color: var(--control-edge);
 }
 body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--accent-text);
   outline-offset: 3px;
   box-shadow: none;
 }
 .dark body:has(.finance-workspace) [data-theme-toggle] {
-  border-color: #94a3b8;
+  border-color: var(--control-edge);
 }
 .dark body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
-  outline-color: #93c5fd;
+  outline-color: var(--accent-text);
 }
 .finance-workspace :is(a, button, input, select, textarea, summary, [tabindex]) {
   scroll-margin-block: 1rem 5rem;
@@ -61,19 +61,18 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
 }
 
 .finance-workspace {
-  --page-surface: #f5f7fb;
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
+  --accent: #29528c;
+  --accent-hover: #1f406e;
   --accent-ink: #ffffff;
-  --accent-text: #2563eb;
-  --accent-soft: #eff6ff;
-  --accent-soft-line: #2563eb;
-  --accent-soft-ink: #1e40af;
-  --accent-ring: #2563eb;
-  --success-soft: #eff6ff;
-  --success-line: #1e3a8a;
-  --success-ink: #1e3a8a;
-  --control-line: #64748b;
+  --accent-text: #29528c;
+  --accent-soft: #dfecff;
+  --accent-soft-line: #29528c;
+  --accent-soft-ink: #29528c;
+  --accent-ring: #29528c;
+  --success-soft: #edf4fc;
+  --success-line: #245484;
+  --success-ink: #245484;
+  --control-line: var(--control-edge);
   --chart-1: #2563eb;
   --chart-2: #0d9488;
   --chart-3: #b45309;
@@ -100,26 +99,25 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
 }
 
 .dark .finance-workspace {
-  --page-surface: #0b1120;
   background-image: radial-gradient(
     ellipse 70% 50% at 5% 0%,
     rgba(86, 123, 180, 0.14),
     transparent 75%
   );
   --muted: #a0aec3;
-  --line: #334155;
-  --accent: #93c5fd;
+  --line: #344660;
+  --accent: #9ac2ff;
   --accent-hover: #bfdbfe;
-  --accent-ink: #0b1a33;
-  --accent-text: #93c5fd;
-  --accent-soft: #10233f;
-  --accent-soft-line: #93c5fd;
-  --accent-soft-ink: #bfdbfe;
-  --accent-ring: #93c5fd;
+  --accent-ink: #0b2145;
+  --accent-text: #9ac2ff;
+  --accent-soft: #213758;
+  --accent-soft-line: #879ab4;
+  --accent-soft-ink: #dcecff;
+  --accent-ring: #9ac2ff;
   --success-soft: #0a2a20;
   --success-line: #34d399;
   --success-ink: #a7f3d0;
-  --control-line: #7fa8d8;
+  --control-line: var(--control-edge);
   --chart-1: #6fb3ff;
   --chart-2: #22e0c4;
   --chart-3: #ffc94d;
@@ -267,7 +265,7 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   cursor: pointer;
 }
 .finance-workspace .inline-suggestion-chip:not(:disabled):hover {
-  border-color: var(--suggestion-ink);
+  border-color: var(--accent-hover);
 }
 
 .finance-workspace :is(button, a).border-line {
@@ -290,13 +288,14 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   border-color: var(--warning-ink);
   background: var(--warning-soft);
 }
-.finance-workspace :is(button, a):is(.bg-ink, .primary-link, .finance-primary) {
-  color: var(--accent-ink);
-  background: var(--accent);
-  border: 1px solid var(--accent);
+.finance-workspace :is(button, a):is(.bg-ink, .bg-accent, .primary-link, .finance-primary) {
+  color: var(--primary-button-ink);
+  background: var(--primary-button-fill);
+  border: 1px solid var(--primary-button-edge);
 }
-.finance-workspace :is(button, a):is(.bg-ink, .primary-link, .finance-primary):hover {
-  background: var(--accent-hover);
+.finance-workspace :is(button, a):is(.bg-ink, .bg-accent, .primary-link, .finance-primary):hover {
+  border-color: var(--primary-button-edge);
+  background: var(--primary-button-hover);
 }
 .finance-workspace button[aria-pressed="true"] {
   background: var(--accent-soft);
@@ -376,6 +375,48 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   color: var(--accent-soft-ink);
   box-shadow: inset 0 -2px 0 var(--accent-text);
 }
+.finance-workspace .finance-goal-list-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+}
+.finance-workspace .finance-goal-list-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0.625rem 0.6875rem 0.5rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.5;
+  text-decoration: none;
+  white-space: normal;
+}
+.finance-workspace .finance-goal-list-link[aria-current="page"],
+.finance-workspace .finance-goal-list-link[aria-current="page"]:hover {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  box-shadow: inset 0 -2px 0 var(--accent-text);
+  font-weight: 600;
+}
+.finance-workspace .finance-goal-list-link[aria-current="page"]:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.finance-workspace .finance-goal-list-link:not([aria-current="page"]):hover {
+  background: var(--surface-elevated);
+  color: var(--accent-text);
+}
 .finance-workspace .finance-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -428,7 +469,7 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   color: var(--accent-text);
 }
 .finance-workspace .suggested-tag-chip:not(:disabled):hover {
-  border-color: var(--accent-text);
+  border-color: var(--accent-hover);
   background: var(--surface-elevated);
 }
 .finance-waiting {

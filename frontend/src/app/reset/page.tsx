@@ -19,13 +19,13 @@ export default async function ResetPage({ searchParams }: AccountTokenPageProps)
   const hasValidToken = deliveryId !== null;
 
   return (
-    <main className="min-h-screen overflow-hidden">
-      <div className="mx-auto flex min-h-screen w-full max-w-3xl flex-col px-5 py-6 sm:px-8 sm:py-8 lg:px-12">
+    <main className="account-page min-h-screen">
+      <div className="account-page-inner mx-auto flex min-h-screen w-full max-w-3xl flex-col px-5 py-6 sm:px-8 sm:py-8 lg:px-12">
         <section
           aria-labelledby="reset-password-title"
-          className="my-auto rounded-[2rem] border border-line bg-surface p-6 card-shadow sm:p-10"
+          className="account-card my-auto rounded-[2rem] border border-line bg-surface p-6 card-shadow sm:p-10"
         >
-          <p className="text-sm font-semibold tracking-[0.14em] text-accent-text uppercase">
+          <p className="account-eyebrow text-sm font-semibold tracking-[0.14em] text-accent-text uppercase">
             Account recovery
           </p>
           <h1
@@ -37,7 +37,7 @@ export default async function ResetPage({ searchParams }: AccountTokenPageProps)
 
           <div className="mt-8">
             {hasValidToken ? (
-              <p className="text-base leading-7 text-muted sm:text-lg sm:leading-8">
+              <p className="account-description text-base leading-7 text-muted sm:text-lg sm:leading-8">
                 Choose a new password for your account.
               </p>
             ) : null}

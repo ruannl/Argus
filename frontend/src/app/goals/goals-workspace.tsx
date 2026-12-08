@@ -599,17 +599,17 @@ export default function GoalsWorkspace({
         recovery={recovery}
       />
 
-      <nav aria-label="Goal lists" className="mt-6 flex flex-wrap items-center gap-2">
+      <nav aria-label="Goal lists" className="finance-goal-list-nav mt-6">
         <Link
           aria-current={status === "active" ? "page" : undefined}
-          className="rounded-full border border-line px-4 py-2 text-sm font-bold text-ink aria-[current=page]:bg-accent aria-[current=page]:text-accent-ink"
+          className="finance-goal-list-link"
           href={goalHref({ status: "active", recover: recoverId })}
         >
           Active goals
         </Link>
         <Link
           aria-current={status === "archived" ? "page" : undefined}
-          className="rounded-full border border-line px-4 py-2 text-sm font-bold text-ink aria-[current=page]:bg-accent aria-[current=page]:text-accent-ink"
+          className="finance-goal-list-link"
           href={goalHref({ status: "archived", recover: recoverId })}
         >
           Archived goals
