@@ -33,16 +33,10 @@ export default function ForgotPasswordForm() {
   if (state.status === "success") {
     return (
       <div className="mt-8 space-y-6">
-        <p
-          aria-live="polite"
-          className="rounded-2xl bg-success-soft px-5 py-4 text-base leading-7 font-semibold text-success-ink"
-        >
+        <p aria-live="polite" className="account-feedback account-feedback-success font-semibold">
           {state.message}
         </p>
-        <Link
-          className="inline-flex w-full items-center justify-center rounded-full bg-ink px-6 py-3.5 text-base font-bold text-page transition hover:bg-ink-hover"
-          href="/login"
-        >
+        <Link className="argus-primary-action account-primary-action" href="/login">
           Sign in
         </Link>
       </div>
@@ -57,7 +51,7 @@ export default function ForgotPasswordForm() {
         </label>
         <input
           autoComplete="email"
-          className="mt-2 block w-full rounded-2xl border border-line bg-surface px-4 py-3 text-base text-ink outline-none transition placeholder:text-faint focus:border-accent focus:ring-4 focus:ring-accent-ring"
+          className="account-input mt-2 block w-full"
           defaultValue={state.email}
           id="forgot-password-email"
           name="email"
@@ -69,13 +63,15 @@ export default function ForgotPasswordForm() {
       {state.message ? (
         <p
           aria-live="polite"
-          className="rounded-2xl bg-elevated px-5 py-4 text-base leading-7 font-semibold text-ink"
+          className={`account-feedback ${
+            state.status === "error" ? "account-feedback-error" : "account-feedback-neutral"
+          } font-semibold`}
         >
           {state.message}
         </p>
       ) : null}
       <button
-        className="inline-flex w-full items-center justify-center rounded-full bg-accent px-6 py-3.5 text-base font-bold text-accent-ink transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60"
+        className="argus-primary-action account-primary-action disabled:cursor-not-allowed disabled:opacity-60"
         disabled={pending}
         type="submit"
       >

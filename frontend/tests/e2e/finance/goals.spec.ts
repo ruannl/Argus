@@ -182,3 +182,49 @@ test("goal forms stay keyboard-operable and fit narrow screens in both themes", 
     }
   }
 });
+
+test("selected goal-list links keep readable contrast and a current rule on hover", async ({
+  page,
+}) => {
+  for (const theme of ["light", "dark"]) {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await login(page, theme);
+
+    for (const [route, label] of [
+      ["/goals", "Active goals"],
+      ["/goals?status=archived", "Archived goals"],
+    ] as const) {
+      await page.goto(route);
+      const current = page
+        .getByRole("navigation", { name: "Goal lists" })
+        .getByRole("link", { name: label, exact: true });
+      await expect(current).toHaveAttribute("aria-current", "page");
+      await current.hover();
+
+      const hoverStyle = await current.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const luminance = (color: string) =>
+          (color.match(/\d+(?:\.\d+)?/g) ?? [])
+            .slice(0, 3)
+            .map(Number)
+            .map((channel) => channel / 255)
+            .map((channel) =>
+              channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4,
+            )
+            .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
+        const [lighter, darker] = [luminance(style.color), luminance(style.backgroundColor)].sort(
+          (a, b) => b - a,
+        );
+        return {
+          contrast: (lighter + 0.05) / (darker + 0.05),
+          boxShadow: style.boxShadow,
+          textDecoration: style.textDecorationLine,
+        };
+      });
+
+      expect(hoverStyle.contrast).toBeGreaterThanOrEqual(4.5);
+      expect(hoverStyle.textDecoration).toContain("underline");
+      expect(hoverStyle.boxShadow).not.toBe("none");
+    }
+  }
+});
