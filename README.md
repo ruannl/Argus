@@ -176,6 +176,18 @@ URLs. The suite changes cluster-wide roles and truncates tables. Never run it
 on development or production, even in a database called `argus_test`.
 `npm run test:e2e` needs Chromium installed.
 
+Before merge, CI runs the full PostgreSQL isolation suite, the performance
+suite, and the existing focused backend checks in parallel. The required
+Backend check passes only when all three jobs pass.
+
+To check a backend image locally without publishing, run
+`bash scripts/smoke-backend-image.sh <local-image-id>` on Linux with local
+Docker, Node.js 26, and exclusive use of port 3001 for the entire run. Do not
+run it alongside a development server or another smoke test. The script
+creates its own PostgreSQL database, checks that the image refuses to start
+before migration, and checks that the same image starts healthy with a
+restricted login after migration.
+
 ## Documentation
 
 - [docs/product-brief.md](docs/product-brief.md) — product intent, target

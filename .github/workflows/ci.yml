@@ -17,6 +17,51 @@ jobs:
   backend:
     name: Backend (format, tests, release build)
     runs-on: ubuntu-latest
+    needs: [backend-focused, backend-isolation, backend-performance]
+    if: ${{ always() }}
+    steps:
+      - name: Require all backend jobs to pass
+        env:
+          FOCUSED: ${{ needs.backend-focused.result }}
+          ISOLATION: ${{ needs.backend-isolation.result }}
+          PERFORMANCE: ${{ needs.backend-performance.result }}
+        run: |
+          printf 'Focused: %s; isolation: %s; performance: %s\n' "$FOCUSED" "$ISOLATION" "$PERFORMANCE"
+          if [[ "$FOCUSED" != success || "$ISOLATION" != success || "$PERFORMANCE" != success ]]; then
+            exit 1
+          fi
+
+  backend-isolation:
+    name: Backend PostgreSQL isolation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+      - name: Isolation tests (real PostgreSQL, excluding performance)
+        run: node scripts/run-backend-tests.mjs
+
+  backend-performance:
+    name: Backend PostgreSQL performance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+      - name: Persistence performance tests (real PostgreSQL)
+        run: node scripts/run-backend-tests.mjs --filter "Category=Performance"
+
+  backend-focused:
+    name: Backend format, focused tests and release build
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
@@ -43,17 +88,6 @@ jobs:
         run: |
           dotnet format tests/argus.Server.Tests/argus.Server.Tests.csproj --verify-no-changes
           dotnet format style tests/argus.Server.Tests/argus.Server.Tests.csproj --diagnostics IDE0005 --severity info --verify-no-changes
-
-      # TEMPORARILY PR-SKIPPED (2026-11-27): the full isolation and performance
-      # suites still run on pushes to main, but are skipped for pull requests to
-      # keep PR feedback under three minutes. Delete the `if` lines to re-enable.
-      - name: Isolation tests (real PostgreSQL, excluding performance)
-        if: github.event_name == 'push'
-        run: node ../scripts/run-backend-tests.mjs
-
-      - name: Persistence performance tests (real PostgreSQL)
-        if: github.event_name == 'push'
-        run: node ../scripts/run-backend-tests.mjs --filter "Category=Performance"
 
       - name: Install PostgreSQL client
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
@@ -222,6 +256,7 @@ jobs:
           scripts/adopt-db-objects.test.mjs
           scripts/bootstrap-dev.test.mjs
           scripts/run-backend-tests.test.mjs
+          scripts/smoke-backend-image.test.mjs
 
   security:
     name: Dependency vulnerability check

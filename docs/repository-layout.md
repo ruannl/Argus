@@ -252,18 +252,28 @@ displayed ranges.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on push and pull request to `main`. The
-Backend job runs format checks, the focused bootstrap/disposable-cluster/
-account-contract checks, and a release build for both events. Pull requests
-also run
+`.github/workflows/ci.yml` runs on push and pull request to `main`. The required
+Backend check passes only when three parallel jobs succeed: PostgreSQL
+isolation, PostgreSQL performance, and the existing format, focused
+bootstrap/disposable-cluster/account-contract checks and release build.
+Pull requests also run
 `CustomerDbScopeTests.FinalAdmissionRejectsExpiryAfterTentativeWriteAndRollsItBack`
 on the hosted merge candidate and require a fresh TRX report with exactly one
-executed, passing result linked to that exact test definition. The full
-PostgreSQL isolation and performance suites remain push-only. The workflow
+executed, passing result linked to that exact test definition. The workflow
 also runs a transitive dependency vulnerability scan, frontend audit, lint,
 unit tests, production build, Playwright end-to-end tests and Node contract
 scripts. A local pass is not evidence that the hosted candidate ran the
 expiry regression.
 `.github/workflows/kit-verify.yml` runs the kit-declaration checks.
 `.github/workflows/publish-backend.yml` is manual (`workflow_dispatch`) and
-never publishes on push.
+never publishes on push. It builds and loads the image without pushing, then
+passes its image ID to `bash scripts/smoke-backend-image.sh <local-image-id>`.
+The script creates and verifies a fresh loopback-only PostgreSQL 16 target.
+The image must refuse to start with the restricted login before migration.
+A separate migrator invocation prepares the database; the same image must
+then start with the restricted login, report exact Docker status `healthy`,
+run as UID 10001 and return HTTP 200 from `/health`. Only a passing smoke
+allows registry login and publication of that image. The script can be run
+locally on an isolated Linux runner with local Docker, Node.js 26 and exclusive
+use of port 3001 for the entire smoke. Do not run it with another smoke or a
+development server. It does not publish or reuse development configuration.
