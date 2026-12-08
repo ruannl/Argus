@@ -21,10 +21,7 @@ export default function ClearSession({ returnTo = null }: { returnTo?: string | 
   }, [returnTo]);
 
   return (
-    <p
-      aria-live="polite"
-      className="rounded-2xl bg-warning-soft px-5 py-4 text-base leading-7 font-semibold text-warning-ink"
-    >
+    <p aria-live="polite" className="account-feedback account-feedback-warning font-semibold">
       Your session has expired. Please sign in again.
     </p>
   );

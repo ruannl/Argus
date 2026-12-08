@@ -31,7 +31,9 @@ export default function ConfirmControl({ deliveryId, hasValidToken }: ConfirmCon
     return (
       <div className="mt-6 space-y-4">
         <p
-          className={`rounded-2xl px-5 py-4 text-base leading-7 font-semibold ${successful ? "bg-success-soft text-success-ink" : "bg-elevated text-ink"}`}
+          className={`account-feedback font-semibold ${
+            successful ? "account-feedback-success" : "account-feedback-error"
+          }`}
           ref={terminalRef}
           role={successful ? "status" : "alert"}
           tabIndex={-1}
@@ -39,10 +41,7 @@ export default function ConfirmControl({ deliveryId, hasValidToken }: ConfirmCon
           {terminalMessage}
         </p>
         {successful ? (
-          <Link
-            className="inline-flex w-full items-center justify-center rounded-full bg-ink px-6 py-3.5 text-base font-bold text-page transition hover:bg-ink-hover"
-            href="/login"
-          >
+          <Link className="argus-primary-action account-primary-action" href="/login">
             Sign in
           </Link>
         ) : (
@@ -56,7 +55,7 @@ export default function ConfirmControl({ deliveryId, hasValidToken }: ConfirmCon
 
   if (!hasValidToken) {
     return (
-      <p className="rounded-2xl bg-elevated px-5 py-4 text-base leading-7 font-semibold text-ink">
+      <p className="account-feedback account-feedback-warning font-semibold">
         This verification link is invalid or has expired.
       </p>
     );
@@ -106,7 +105,7 @@ export default function ConfirmControl({ deliveryId, hasValidToken }: ConfirmCon
         <input
           aria-describedby="verify-password-hint"
           autoComplete="new-password"
-          className="mt-2 block w-full rounded-2xl border border-line bg-surface px-4 py-3 text-base text-ink outline-none transition placeholder:text-faint focus:border-accent focus:ring-4 focus:ring-accent-ring"
+          className="account-input mt-2 block w-full"
           id="verify-password"
           minLength={12}
           name="password"
@@ -119,13 +118,13 @@ export default function ConfirmControl({ deliveryId, hasValidToken }: ConfirmCon
         </p>
       </div>
       {error ? (
-        <p role="alert" className="rounded-2xl bg-elevated px-5 py-4 text-base text-ink">
+        <p role="alert" className="account-feedback account-feedback-error">
           {error}
         </p>
       ) : null}
       <button
         aria-busy={pending}
-        className="inline-flex w-full items-center justify-center rounded-full bg-accent px-6 py-3.5 text-base font-bold text-accent-ink transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60"
+        className="argus-primary-action account-primary-action disabled:cursor-not-allowed disabled:opacity-60"
         disabled={pending}
         type="submit"
       >

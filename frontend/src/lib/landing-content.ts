@@ -1,46 +1,67 @@
 /**
- * Static landing-page copy for Argus. The layout, auth entry points, and the
- * workspace shell keep working with new copy, but the export names are used by
- * the unit and end-to-end tests.
+ * Static landing-page copy and invented illustration values for Argus.
+ * The example is deliberately independent of customer data.
  */
 
-export const PRODUCT_TAGLINE = "See where your money goes";
+export const PRODUCT_TAGLINE = "South African personal finance";
 
 export const AUDIENCE_OUTCOME_LEAD = "See where your money goes.";
 
 export const AUDIENCE_OUTCOME_DETAIL =
-  "Make sense of your money. See the patterns. Understand your financial behaviour. Import your South African ZAR bank statements, classify transactions by category and tag, and explore period overviews and bar charts that reconcile to every transaction.";
+  "Manually import a statement exported from a South African bank or credit-card account. Review and categorise the transactions, then explore totals alongside the transactions behind them.";
 
-export const PRIMARY_CTA_LABEL = "Start with your statements";
+export const PRIMARY_CTA_LABEL = "Create an account";
 
-export const STATUS_EXAMPLE =
-  "ZAR workspace · Manual statement import · Reconciled to every transaction";
+export const STATUS_EXAMPLE = "Invented example";
 
-export const FEATURE_HIGHLIGHTS = [
+const PROCESS_STEPS = [
   {
-    heading: "Import your statements",
-    description:
-      "Bring in FNB CSV or ZIP statements and Standard Bank PDF statements, or map a generic CSV. Every row is validated and reviewed before it is committed.",
+    heading: "Import a statement",
+    description: "Use a statement you exported from a South African bank or credit-card account.",
   },
   {
-    heading: "Classify every transaction",
-    description:
-      "Group transactions by category and tag. A system Uncategorised bucket means nothing is ever lost, and a kind change asks for confirmation first.",
+    heading: "Review and categorise",
+    description: "Check the transactions and organise them with categories and tags.",
   },
   {
-    heading: "Totals that reconcile",
-    description:
-      "Period overviews and bar-first charts for Money in, Money out, and Net, reconciled to every transaction in your ZAR workspace.",
+    heading: "Explore your totals",
+    description: "See the entries behind each total.",
   },
 ] as const;
 
-export const HOW_IT_WORKS_STEPS = [
-  "Create your account",
-  "Add your ZAR financial accounts",
-  "Import a bank or credit-card statement",
-  "Classify transactions by category and tag",
-  "Explore period overviews and bar charts",
-] as const;
+export const FEATURE_HIGHLIGHTS = PROCESS_STEPS;
+
+export const HOW_IT_WORKS_STEPS = PROCESS_STEPS.map(({ heading }) => heading);
+
+export const LANDING_EXAMPLE = {
+  period: "November 2026",
+  currency: "ZAR",
+  moneyIn: 24_000,
+  categories: [
+    { name: "Housing", value: 8_900 },
+    {
+      name: "Groceries",
+      value: 2_480,
+      transactions: [
+        { date: "10 Nov", description: "Supermarket", value: -1_460 },
+        { date: "24 Nov", description: "Fresh market", value: -1_020 },
+      ],
+    },
+    { name: "Transport", value: 1_650 },
+    { name: "Other", value: 4_320 },
+  ],
+} as const;
+
+export function formatExampleRand(amount: number): string {
+  if (!Number.isSafeInteger(amount)) {
+    throw new Error("The invented landing-page example uses whole-rand amounts.");
+  }
+
+  const groupedAmount = Math.abs(amount)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${amount < 0 ? "−" : ""}R${groupedAmount}`;
+}
 
 export const FORBIDDEN_UI_PHRASES = [
   // Marketing-claim rules for the public landing page. The unit and e2e suites

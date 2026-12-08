@@ -11,7 +11,7 @@ function displayTimestamp(value: string | null): string {
  */
 export default function AccountDetails({ account }: { account: CurrentAccount }) {
   return (
-    <dl className="mt-10 grid gap-5 sm:grid-cols-2">
+    <dl className="admin-account-details mt-10 grid gap-5 sm:grid-cols-2">
       <div>
         <dt className="text-sm font-semibold text-muted">Email</dt>
         <dd className="mt-1 text-base font-semibold text-ink">{account.email}</dd>
