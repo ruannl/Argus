@@ -1936,7 +1936,14 @@ export type ImportErrorKind =
   | "unavailable";
 
 export type ImportRequestResult<T> =
-  { ok: true; value: T } | { ok: false; kind: ImportErrorKind; existingImportIds?: string[] };
+  | { ok: true; value: T }
+  | {
+      ok: false;
+      kind: ImportErrorKind;
+      existingImportIds?: string[];
+      /** The acting backend session was rejected; this is not an import outcome. */
+      authRequired?: boolean;
+    };
 
 export type ImportParserConfig = {
   format?: "fnb" | "standard_bank" | "generic" | null;
@@ -2174,6 +2181,9 @@ export type ImportDeleteResult = {
   deleted_transaction_count: number;
 };
 
+const IMPORT_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const IMPORT_SUMMARY_HASH_PATTERN = /^[0-9a-f]{32,128}$/i;
+
 const IMPORT_ERROR_KINDS = new Set<string>([
   "invalid_request",
   "file_too_large",
@@ -2217,9 +2227,54 @@ function importHeaders(sessionToken: string, hasJsonBody: boolean): Record<strin
   return headers;
 }
 
+function isImportReviewSummary(value: unknown): value is ImportReviewSummary {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === "string" &&
+    IMPORT_UUID_PATTERN.test(value.id) &&
+    typeof value.financial_account_id === "string" &&
+    typeof value.source_kind === "string" &&
+    (typeof value.start_date === "string" || value.start_date === null) &&
+    (typeof value.end_date === "string" || value.end_date === null) &&
+    Number.isSafeInteger(value.version) &&
+    (value.version as number) >= 1 &&
+    typeof value.summary_hash === "string" &&
+    IMPORT_SUMMARY_HASH_PATTERN.test(value.summary_hash) &&
+    typeof value.total_rows === "number" &&
+    typeof value.imported_count === "number" &&
+    typeof value.suppressed_count === "number" &&
+    typeof value.skipped_count === "number" &&
+    typeof value.invalid_unskipped_count === "number" &&
+    typeof value.within_file_pending_count === "number" &&
+    typeof value.possible_duplicate_count === "number" &&
+    typeof value.exact_override_count === "number" &&
+    typeof value.categorised_count === "number" &&
+    typeof value.status === "string" &&
+    typeof value.expires_at === "string" &&
+    typeof value.statement_override === "boolean" &&
+    typeof value.statement_override_count === "number"
+  );
+}
+
+function isImportCommitResult(value: unknown): value is ImportCommitResult {
+  if (!isRecord(value) || typeof value.replayed !== "boolean" || !isRecord(value.statement)) {
+    return false;
+  }
+  return (
+    typeof value.statement.id === "string" &&
+    IMPORT_UUID_PATTERN.test(value.statement.id) &&
+    typeof value.statement.version === "number" &&
+    typeof value.statement.total_rows === "number" &&
+    typeof value.statement.imported_count === "number"
+  );
+}
+
 async function classifyImportFailure(
   response: Response,
-): Promise<{ kind: ImportErrorKind; existingImportIds?: string[] }> {
+): Promise<{ kind: ImportErrorKind; existingImportIds?: string[]; authRequired?: boolean }> {
+  if (response.status === 401) {
+    return { kind: "unavailable", authRequired: true };
+  }
   if (response.status === 429) {
     return { kind: "rate_limited" };
   }
@@ -2269,11 +2324,80 @@ async function classifyImportFailure(
   return { kind: "unavailable" };
 }
 
+/**
+ * The commit endpoint's error statuses are fixed by its store mapping. A known
+ * error word in a body with a different status is not an authoritative result
+ * and must stay unavailable.
+ */
+const COMMIT_ERROR_STATUSES: Partial<Record<ImportErrorKind, readonly number[]>> = {
+  not_found: [404],
+  review_expired: [410],
+  import_deleted: [410],
+  review_stale: [409],
+  version_conflict: [409],
+  statement_repeat: [409],
+  idempotency_conflict: [409],
+  account_archived: [409],
+  identity_conflict: [409],
+  tag_unavailable: [409],
+  category_unavailable: [409],
+  invalid_request: [400],
+  invalid_rows: [400],
+  no_included_rows: [400],
+  duplicate_decision_required: [400],
+  processing_limit: [400],
+  file_too_large: [413],
+  unsupported_format: [415],
+};
+
+function commitErrorStatusMatches(status: number, kind: ImportErrorKind): boolean {
+  return COMMIT_ERROR_STATUSES[kind]?.includes(status) ?? false;
+}
+
+/**
+ * A commit outcome needs a body that names the result. A bare status, 429 or
+ * unparseable body cannot prove that the exact attempt committed or rolled
+ * back, so those remain unavailable rather than becoming terminal results.
+ */
+async function classifyCommitFailure(response: Response): Promise<ImportRequestResult<never>> {
+  if (response.status === 401) {
+    return { ok: false, kind: "unavailable", authRequired: true };
+  }
+  if (response.status === 429) {
+    return { ok: false, kind: "unavailable" };
+  }
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return { ok: false, kind: "unavailable" };
+  }
+  if (!isRecord(body) || typeof body.error !== "string" || !IMPORT_ERROR_KINDS.has(body.error)) {
+    return { ok: false, kind: "unavailable" };
+  }
+
+  const kind = body.error as ImportErrorKind;
+  if (!commitErrorStatusMatches(response.status, kind)) {
+    return { ok: false, kind: "unavailable" };
+  }
+
+  const existing = body.existing_import_ids;
+  return {
+    ok: false,
+    kind,
+    existingImportIds: Array.isArray(existing)
+      ? existing.filter((value): value is string => typeof value === "string")
+      : undefined,
+  };
+}
+
 async function importRequest<T>(
   sessionToken: string,
   method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
   body?: Record<string, unknown>,
+  options?: { requireProof?: boolean; validate?: (value: unknown) => value is T },
 ): Promise<ImportRequestResult<T>> {
   if (!sessionToken) {
     return { ok: false, kind: "unavailable" };
@@ -2290,10 +2414,17 @@ async function importRequest<T>(
     }
     const response = await fetch(`${backendUrl()}${path}`, init);
     if (!response.ok) {
+      if (options?.requireProof) {
+        return await classifyCommitFailure(response);
+      }
       const failure = await classifyImportFailure(response);
       return { ok: false, ...failure };
     }
-    return { ok: true, value: (await response.json()) as T };
+    const value: unknown = await response.json();
+    if (options?.validate !== undefined && !options.validate(value)) {
+      return { ok: false, kind: "unavailable" };
+    }
+    return { ok: true, value: value as T };
   } catch {
     return { ok: false, kind: "unavailable" };
   }
@@ -2406,6 +2537,49 @@ export async function getImportReview(
   );
 }
 
+/**
+ * Whether the current session can prove it owns a review for the
+ * commit-not-found fallback. Only a well-formed 200 summary for this exact
+ * review, or a 410 body that explicitly says `review_expired`, is proof.
+ * A bare 410, a 404, a 500 carrying an error word, a malformed 200, a
+ * transport failure or a different review id all stay ambiguous.
+ */
+export type ImportReviewOwnership = "owned" | "expired" | "ambiguous";
+
+export async function getImportReviewOwnership(
+  sessionToken: string,
+  reviewId: string,
+): Promise<ImportReviewOwnership> {
+  try {
+    const response = await fetch(
+      `${backendUrl()}/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}?page=1&page_size=1&sort_direction=asc`,
+      { method: "GET", headers: importHeaders(sessionToken, false), cache: "no-store" },
+    );
+    // Only the endpoint's normal 200 is ownership proof. A well-shaped body
+    // paired with 201, 202 or 206 is not that endpoint's success response.
+    if (response.status === 200) {
+      const value: unknown = await response.json();
+      if (!isRecord(value) || !isRecord(value.summary) || !isImportReviewSummary(value.summary)) {
+        return "ambiguous";
+      }
+      return value.summary.id === reviewId ? "owned" : "ambiguous";
+    }
+    if (response.status === 410) {
+      try {
+        const body: unknown = await response.json();
+        if (isRecord(body) && body.error === "review_expired") {
+          return "expired";
+        }
+      } catch {
+        // A bare or malformed 410 is not ownership proof.
+      }
+    }
+    return "ambiguous";
+  } catch {
+    return "ambiguous";
+  }
+}
+
 export async function patchImportReview(
   sessionToken: string,
   reviewId: string,
@@ -2425,6 +2599,7 @@ export async function patchImportReview(
     "PATCH",
     `/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}`,
     body,
+    { validate: isImportReviewSummary },
   );
 }
 
@@ -2438,6 +2613,7 @@ export async function refreshImportReview(
     "POST",
     `/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}/refresh`,
     { expected_review_version: expectedReviewVersion },
+    { validate: isImportReviewSummary },
   );
 }
 
@@ -2455,6 +2631,7 @@ export async function commitImportReview(
       expected_review_version: expectedReviewVersion,
       confirmed_summary_hash: confirmedSummaryHash,
     },
+    { requireProof: true, validate: isImportCommitResult },
   );
 }
 

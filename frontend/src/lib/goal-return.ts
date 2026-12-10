@@ -4,6 +4,8 @@
  * a name, amount, date input, customer id, session or secret.
  */
 
+import { IMPORT_REVIEW_PAGE_SIZE_VALUES } from "@/lib/import-review-view";
+
 const RECOVER_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CURSOR_PATTERN = /^[A-Za-z0-9_-]{1,96}$/;
 const DETAIL_PATH_PATTERN =
@@ -140,6 +142,123 @@ export function parseGoalReturnPath(value: string | null | undefined): string | 
     status: status === "archived" ? "archived" : "active",
     cursor,
   });
+}
+
+const REVIEW_PATH_PATTERN =
+  /^\/imports\/review\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const REVIEW_ALLOWED_KEYS = new Set([
+  "page",
+  "page_size",
+  "sort_direction",
+  "duplicates",
+  "repeats",
+  "untagged",
+]);
+const REVIEW_BASE = "http://review-return.invalid";
+
+/**
+ * Validates and canonicalizes a same-origin import-review link. The review
+ * path carries only a public locator and the table's view options; anything
+ * external, repeated, malformed or private returns null.
+ */
+export function parseReviewReturnPath(value: string | null | undefined): string | null {
+  if (!value || value.length > 512 || !value.startsWith("/imports/review/")) {
+    return null;
+  }
+  if (
+    value.startsWith("//") ||
+    value.includes("\\") ||
+    value.includes("#") ||
+    value.includes("@")
+  ) {
+    return null;
+  }
+
+  let url: URL;
+  try {
+    url = new URL(value, REVIEW_BASE);
+  } catch {
+    return null;
+  }
+  if (url.origin !== REVIEW_BASE) {
+    return null;
+  }
+
+  const match = REVIEW_PATH_PATTERN.exec(url.pathname);
+  if (!match) {
+    return null;
+  }
+
+  const seen = new Set<string>();
+  for (const key of url.searchParams.keys()) {
+    if (!REVIEW_ALLOWED_KEYS.has(key) || seen.has(key)) {
+      return null;
+    }
+    seen.add(key);
+  }
+
+  const page = url.searchParams.get("page");
+  if (page !== null && !/^[1-9][0-9]{0,5}$/.test(page)) {
+    return null;
+  }
+  const pageSize = url.searchParams.get("page_size");
+  if (pageSize !== null && !IMPORT_REVIEW_PAGE_SIZE_VALUES.has(pageSize)) {
+    return null;
+  }
+  const sortDirection = url.searchParams.get("sort_direction");
+  if (sortDirection !== null && sortDirection !== "asc" && sortDirection !== "desc") {
+    return null;
+  }
+  const duplicates = url.searchParams.get("duplicates");
+  if (duplicates !== null && duplicates !== "possible" && duplicates !== "exclude") {
+    return null;
+  }
+  const repeats = url.searchParams.get("repeats");
+  if (repeats !== null && repeats !== "file") {
+    return null;
+  }
+  const untagged = url.searchParams.get("untagged");
+  if (untagged !== null && untagged !== "true") {
+    return null;
+  }
+
+  const params = new URLSearchParams();
+  if (page !== null) {
+    params.set("page", String(Number.parseInt(page, 10)));
+  }
+  if (pageSize !== null) {
+    params.set("page_size", pageSize);
+  }
+  if (sortDirection !== null) {
+    params.set("sort_direction", sortDirection);
+  }
+  if (duplicates !== null) {
+    params.set("duplicates", duplicates);
+  }
+  if (repeats !== null) {
+    params.set("repeats", repeats);
+  }
+  if (untagged !== null) {
+    params.set("untagged", untagged);
+  }
+
+  const query = params.toString();
+  return `/imports/review/${match[1].toLowerCase()}${query.length > 0 ? `?${query}` : ""}`;
+}
+
+/**
+ * The sign-in destination for an absent session. Goal and import-review
+ * return links are preserved; every other path keeps the existing `/login`.
+ */
+export function parseReturnPath(value: string | null | undefined): string | null {
+  return parseReviewReturnPath(value) ?? parseGoalReturnPath(value);
+}
+
+export function loginPath(pathname: string, search: string): string {
+  const reviewReturn = parseReviewReturnPath(`${pathname}${search}`);
+  return reviewReturn === null
+    ? goalLoginPath(pathname, search)
+    : `/login?returnTo=${encodeURIComponent(reviewReturn)}`;
 }
 
 /**

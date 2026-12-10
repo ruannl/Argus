@@ -537,7 +537,9 @@ for (const theme of ["light", "dark"]) {
                 .getByRole("button", { name: "Search", exact: true })
                 .evaluate((el) => el.getBoundingClientRect().height),
             ).toBe(36);
-          await expect(page.getByText("Confirmed", { exact: true })).toBeVisible();
+          await expect(
+            page.locator('td[data-label="Classification"] [data-confirmed="true"]').first(),
+          ).toBeVisible();
           await expect(
             page.locator('td[data-label="Classification"]').filter({ hasText: "Unconfirmed" }),
           ).toBeVisible();
@@ -742,7 +744,9 @@ for (const theme of ["light", "dark"]) {
     await expect(page.getByRole("main").getByRole("alert")).toContainText(
       "Some accounts, categories, or tags could not be loaded",
     );
-    await expect(page.getByText("Confirmed", { exact: true })).toBeVisible();
+    await expect(
+      page.locator('td[data-label="Classification"] [data-confirmed="true"]').first(),
+    ).toBeVisible();
     await fits(page);
     await scenario(page, "ready");
     await page.goto("/transactions");

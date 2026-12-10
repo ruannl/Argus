@@ -1,0 +1,1765 @@
+{
+  "run_id": "0fabd81a-d290-4251-aa6b-27548d4c1bc8",
+  "prepared_at": "2026-12-09T08:41:12.017Z",
+  "source_kind": "generic_csv",
+  "backend_url": "http://127.0.0.1:3101",
+  "frontend_origin": "http://127.0.0.1:3100",
+  "account_format_history": "first_import cases use new accounts with no prior import; later_statement cases use separate accounts with one committed prior generic CSV import",
+  "alias_tag": {
+    "id": "ad3e7bb5-0542-450c-a760-c3aed278081b",
+    "display_name": "T31 ALIAS TAG 0FABD81A",
+    "is_archived": false
+  },
+  "categories": {
+    "groceries": {
+      "id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+      "display_name": "Groceries",
+      "kind": "Expense",
+      "is_system": false,
+      "is_default": true,
+      "is_archived": false,
+      "transaction_count": 13,
+      "created_at": "2026-12-09T08:15:40.4249110Z",
+      "updated_at": "2026-12-09T08:15:40.4249110Z"
+    },
+    "dining": {
+      "id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+      "display_name": "Dining and takeaways",
+      "kind": "Expense",
+      "is_system": false,
+      "is_default": true,
+      "is_archived": false,
+      "transaction_count": 42,
+      "created_at": "2026-12-09T08:15:40.4249110Z",
+      "updated_at": "2026-12-09T08:15:40.4249110Z"
+    },
+    "travel": {
+      "id": "0417928a-a465-40b8-ad72-17687018834f",
+      "display_name": "Travel",
+      "kind": "Expense",
+      "is_system": false,
+      "is_default": true,
+      "is_archived": false,
+      "transaction_count": 4,
+      "created_at": "2026-12-09T08:15:40.4249110Z",
+      "updated_at": "2026-12-09T08:15:40.4249110Z"
+    },
+    "uncategorised": {
+      "id": "67b07da6-399d-47de-aa2a-be3c96ee97c4",
+      "display_name": "Uncategorised",
+      "kind": "Uncategorised",
+      "is_system": true,
+      "is_default": true,
+      "is_archived": false,
+      "transaction_count": 739,
+      "created_at": "2026-12-09T08:15:40.4249110Z",
+      "updated_at": "2026-12-09T08:15:40.4249110Z"
+    }
+  },
+  "first_import": {
+    "total_rows": 8,
+    "dates": [
+      "2025-02-21",
+      "2025-02-28"
+    ],
+    "cases": [
+      {
+        "case_key": "T1F",
+        "task": "accept_suggestion",
+        "scenario": "first_import",
+        "account_id": "96bee8ec-24e9-45c9-ba0a-17db38dfaab1",
+        "account_display_name": "T31 accept suggestion first 0FABD81A",
+        "review_id": "5b62f8cb-ccff-4f00-8301-01ebcb1830a1",
+        "review_version": 1,
+        "review_hash": "ccda92a268f3203514b08983e556aba0cf8fc343689c9ebd9898aa50b877a8f6",
+        "total_rows": 8,
+        "dates": [
+          "2025-02-21",
+          "2025-02-28"
+        ],
+        "alias_display": "T1F0FABD81A ALIAS",
+        "descriptions": {
+          "alias": "T1F0FABD81A ALIAS",
+          "noEvidence": "T1F0FABD81A NO EVIDENCE",
+          "shared": [
+            "T1F0FABD81A SHARED A",
+            "T1F0FABD81A SHARED B",
+            "T1F0FABD81A SHARED C"
+          ],
+          "plain": [
+            "T1F0FABD81A PLAIN A",
+            "T1F0FABD81A PLAIN B"
+          ],
+          "adjacent": [
+            "T1F0FABD81A ADJACENT A",
+            "T1F0FABD81A ADJACENT B"
+          ]
+        },
+        "alias_row": {
+          "description": "T1F0FABD81A ALIAS",
+          "suggested_category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+          "suggested_tag_ids": [
+            "ad3e7bb5-0542-450c-a760-c3aed278081b"
+          ],
+          "category_decided": false
+        },
+        "previous_imports": [],
+        "prior_import": null,
+        "targets": [
+          {
+            "description": "T1F0FABD81A ALIAS",
+            "category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+            "category_name": "Groceries"
+          }
+        ],
+        "untouched": [
+          "T1F0FABD81A NO EVIDENCE",
+          "T1F0FABD81A SHARED A"
+        ],
+        "no_evidence": "T1F0FABD81A NO EVIDENCE",
+        "statement_id": "cd248dd0-b19a-41ca-9e43-c30a540530b3",
+        "final": [
+          {
+            "description": "T1F0FABD81A ALIAS",
+            "role": "target",
+            "category": "Groceries (Expense) Confirmed",
+            "confirmed": true,
+            "unconfirmed": false
+          },
+          {
+            "description": "T1F0FABD81A NO EVIDENCE",
+            "role": "untouched",
+            "category": "Uncategorised",
+            "confirmed": false,
+            "unconfirmed": false
+          },
+          {
+            "description": "T1F0FABD81A SHARED A",
+            "role": "untouched",
+            "category": "Uncategorised",
+            "confirmed": false,
+            "unconfirmed": false
+          }
+        ],
+        "ledger": {
+          "case_key": "T1F",
+          "task": "accept_suggestion",
+          "scenario": "first_import",
+          "review_id": "5b62f8cb-ccff-4f00-8301-01ebcb1830a1",
+          "category": 1,
+          "navigation": 1,
+          "commit": 1,
+          "verification": 0,
+          "classification_total": 2,
+          "steps": [
+            {
+              "bucket": "commit",
+              "action": "commit import",
+              "detail": "ordinary import commit, excluded from classification"
+            },
+            {
+              "bucket": "navigation",
+              "action": "open statement transactions",
+              "detail": "http://localhost:3100/imports/cd248dd0-b19a-41ca-9e43-c30a540530b3"
+            },
+            {
+              "bucket": "category",
+              "action": "confirm suggested category",
+              "detail": "T1F0FABD81A ALIAS"
+            }
+          ]
+        }
+      },
+      {
+        "case_key": "T2F",
+        "task": "shared_category",
+        "scenario": "first_import",
+        "account_id": "8ae47147-161b-4c3d-9380-2d50d8c644fc",
+        "account_display_name": "T31 shared category first 0FABD81A",
+        "review_id": "d9247210-4063-4846-a6ce-6aed9d5dad5e",
+        "review_version": 1,
+        "review_hash": "0189e3b0ad204f9df24987492955b46a7d480bfb99dec56cc27c6ca5c659db17",
+        "total_rows": 8,
+        "dates": [
+          "2025-02-21",
+          "2025-02-28"
+        ],
+        "alias_display": "T2F0FABD81A ALIAS",
+        "descriptions": {
+          "alias": "T2F0FABD81A ALIAS",
+          "noEvidence": "T2F0FABD81A NO EVIDENCE",
+          "shared": [
+            "T2F0FABD81A SHARED A",
+            "T2F0FABD81A SHARED B",
+            "T2F0FABD81A SHARED C"
+          ],
+          "plain": [
+            "T2F0FABD81A PLAIN A",
+            "T2F0FABD81A PLAIN B"
+          ],
+          "adjacent": [
+            "T2F0FABD81A ADJACENT A",
+            "T2F0FABD81A ADJACENT B"
+          ]
+        },
+        "alias_row": {
+          "description": "T2F0FABD81A ALIAS",
+          "suggested_category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+          "suggested_tag_ids": [
+            "ad3e7bb5-0542-450c-a760-c3aed278081b"
+          ],
+          "category_decided": false
+        },
+        "previous_imports": [],
+        "prior_import": null,
+        "targets": [
+          {
+            "description": "T2F0FABD81A SHARED A",
+            "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+            "category_name": "Dining and takeaways"
+          },
+          {
+            "description": "T2F0FABD81A SHARED B",
+            "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+            "category_name": "Dining and takeaways"
+          },
+          {
+            "description": "T2F0FABD81A SHARED C",
+            "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+            "category_name": "Dining and takeaways"
+          }
+        ],
+        "untouched": [
+          "T2F0FABD81A ALIAS"
+        ],
+        "no_evidence": "T2F0FABD81A NO EVIDENCE",
+        "statement_id": "047de312-0ad0-4f90-adb6-4ae10d7339b4",
+        "final": [
+          {
+            "description": "T2F0FABD81A SHARED A",
+            "role": "target",
+            "category": "Dining and takeaways (Expense) Confirmed",
+            "confirmed": true,
+            "unconfirmed": false
+          },
+          {
+            "description": "T2F0FABD81A SHARED B",
+            "role": "target",
+            "category": "Dining and takeaways (Expense) Confirmed",
+            "confirmed": true,
+            "unconfirmed": false
+          },
+          {
+            "description": "T2F0FABD81A SHARED C",
+            "role": "target",
+            "category": "Dining and takeaways (Expense) Confirmed",
+            "confirmed": true,
+            "unconfirmed": false
+          },
+          {
+            "description": "T2F0FABD81A ALIAS",
+            "role": "untouched",
+            "category": "Groceries (Expense) Unconfirmed",
+            "confirmed": false,
+            "unconfirmed": true
+          },
+          {
+            "description": "T2F0FABD81A NO EVIDENCE",
+            "role": "no_evidence",
+            "category": "Uncategorised",
+            "confirmed": false,
+            "unconfirmed": false
+          }
+        ],
+        "ledger": {
+          "case_key": "T2F",
+          "task": "shared_category",
+          "scenario": "first_import",
+          "review_id": "d9247210-4063-4846-a6ce-6aed9d5dad5e",
+          "category": 6,
+          "navigation": 0,
+          "commit": 1,
+          "verification": 1,
+          "classification_total": 6,
+          "steps": [
+            {
+              "bucket": "category",
+              "action": "open category picker",
+              "detail": "T2F0FABD81A SHARED A"
+            },
+            {
+              "bucket": "category",
+              "action": "choose category",
+              "detail": "T2F0FABD81A SHARED A -> Dining and takeaways"
+            },
+            {
+              "bucket": "category",
+              "action": "open category picker",
+              "detail": "T2F0FABD81A SHARED B"
+            },
+            {
+              "bucket": "category",
+              "action": "choose category",
+              "detail": "T2F0FABD81A SHARED B -> Dining and takeaways"
+            },
+            {
+              "bucket": "category",
+              "action": "open category picker",
+              "detail": "T2F0FABD81A SHARED C"
+            },
+            {
+              "bucket": "category",
+              "action": "choose category",
+              "detail": "T2F0FABD81A SHARED C -> Dining and takeaways"
+            },
+            {
+              "bucket": "commit",
+              "action": "commit import",
+              "detail": "ordinary import commit, excluded from classification"
+            },
+            {
+              "bucket": "verification",
+              "action": "open statement transactions",
+              "detail": "http://localhost:3100/imports/047de312-0ad0-4f90-adb6-4ae10d7339b4"
+            }
+          ]
+        }
+      },
+      {
+        "case_key": "T3F",
+        "task": "adjacent_categories",
+        "scenario": "first_import",
+        "account_id": "88360466-6177-4bae-a48d-2577cb943907",
+        "account_display_name": "T31 adjacent categories first 0FABD81A",
+        "review_id": "b16cbaa7-1117-4aaf-b6a2-3106068d181b",
+        "review_version": 1,
+        "review_hash": "53d7cbe63b1f8a1c66096ef9293573c7e1d1040ebd0ed662b898951dbc74683e",
+        "total_rows": 8,
+        "dates": [
+          "2025-02-21",
+          "2025-02-28"
+        ],
+        "alias_display": "T3F0FABD81A ALIAS",
+        "descriptions": {
+          "alias": "T3F0FABD81A ALIAS",
+          "noEvidence": "T3F0FABD81A NO EVIDENCE",
+          "shared": [
+            "T3F0FABD81A SHARED A",
+            "T3F0FABD81A SHARED B",
+            "T3F0FABD81A SHARED C"
+          ],
+          "plain": [
+            "T3F0FABD81A PLAIN A",
+            "T3F0FABD81A PLAIN B"
+          ],
+          "adjacent": [
+            "T3F0FABD81A ADJACENT A",
+            "T3F0FABD81A ADJACENT B"
+          ]
+        },
+        "alias_row": {
+          "description": "T3F0FABD81A ALIAS",
+          "suggested_category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+          "suggested_tag_ids": [
+            "ad3e7bb5-0542-450c-a760-c3aed278081b"
+          ],
+          "category_decided": false
+        },
+        "previous_imports": [],
+        "prior_import": null,
+        "targets": [
+          {
+            "description": "T3F0FABD81A ADJACENT A",
+            "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+            "category_name": "Dining and takeaways"
+          },
+          {
+            "description": "T3F0FABD81A ADJACENT B",
+            "category_id": "0417928a-a465-40b8-ad72-17687018834f",
+            "category_name": "Travel"
+          }
+        ],
+        "untouched": [
+          "T3F0FABD81A ALIAS"
+        ],
+        "no_evidence": "T3F0FABD81A NO EVIDENCE",
+        "statement_id": "43f91219-e34c-4972-aab1-c3ab41be8b50",
+        "final": [
+          {
+            "description": "T3F0FABD81A ADJACENT A",
+            "role": "target",
+            "category": "Dining and takeaways (Expense) Confirmed",
+            "confirmed": true,
+            "unconfirmed": false
+          },
+          {
+            "description": "T3F0FABD81A ADJACENT B",
+            "role": "target",
+            "category": "Travel (Expense) Confirmed",
+            "confirmed": true,
+            "unconfirmed": false
+          },
+          {
+            "description": "T3F0FABD81A ALIAS",
+            "role": "untouched",
+            "category": "Groceries (Expense) Unconfirmed",
+            "confirmed": false,
+            "unconfirmed": true
+          },
+          {
+            "description": "T3F0FABD81A NO EVIDENCE",
+            "role": "no_evidence",
+            "category": "Uncategorised",
+            "confirmed": false,
+            "unconfirmed": false
+          }
+        ],
+        "ledger": {
+          "case_key": "T3F",
+          "task": "adjacent_categories",
+          "scenario": "first_import",
+          "review_id": "b16cbaa7-1117-4aaf-b6a2-3106068d181b",
+          "category": 4,
+          "navigation": 0,
+          "commit": 1,
+          "verification": 1,
+          "classification_total": 4,
+          "steps": [
+            {
+              "bucket": "category",
+              "action": "open category picker",
+              "detail": "T3F0FABD81A ADJACENT A"
+            },
+            {
+              "bucket": "category",
+              "action": "choose category",
+              "detail": "T3F0FABD81A ADJACENT A -> Dining and takeaways"
+            },
+            {
+              "bucket": "category",
+              "action": "open category picker",
+              "detail": "T3F0FABD81A ADJACENT B"
+            },
+            {
+              "bucket": "category",
+              "action": "choose category",
+              "detail": "T3F0FABD81A ADJACENT B -> Travel"
+            },
+            {
+              "bucket": "commit",
+              "action": "commit import",
+              "detail": "ordinary import commit, excluded from classification"
+            },
+            {
+              "bucket": "verification",
+              "action": "open statement transactions",
+              "detail": "http://localhost:3100/imports/43f91219-e34c-4972-aab1-c3ab41be8b50"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "later_statement": {
+    "total_rows": 120,
+    "dates": [
+      "2025-02-01",
+      "2025-02-28"
+    ],
+    "cases": [
+      {
+        "case_key": "T1L",
+        "task": "accept_suggestion",
+        "scenario": "later_statement",
+        "account_id": "c63b850d-c45f-4a1e-8f2f-202ff34da6c4",
+        "account_display_name": "T31 accept suggestion later 0FABD81A",
+        "review_id": "77b71e58-b5ae-40dc-8c2e-08cfe0eebb17",
+        "review_version": 1,
+        "review_hash": "2bd0cd85ab81fc6fc34fb12be0a9655c3d17efbda51a0b20388144afb525c0ba",
+        "total_rows": 120,
+        "dates": [
+          "2025-02-01",
+          "2025-02-28"
+        ],
+        "alias_display": "T1L0FABD81A ALIAS",
+        "descriptions": {
+          "alias": "T1L0FABD81A ALIAS",
+          "noEvidence": "T1L0FABD81A NO EVIDENCE",
+          "shared": [
+            "T1L0FABD81A SHARED A",
+            "T1L0FABD81A SHARED B",
+            "T1L0FABD81A SHARED C"
+          ],
+          "plain": [
+            "T1L0FABD81A PLAIN A",
+            "T1L0FABD81A PLAIN B"
+          ],
+          "adjacent": [
+            "T1L0FABD81A ADJACENT A",
+            "T1L0FABD81A ADJACENT B"
+          ]
+        },
+        "alias_row": {
+          "description": "T1L0FABD81A ALIAS",
+          "suggested_category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+          "suggested_tag_ids": [
+            "ad3e7bb5-0542-450c-a760-c3aed278081b"
+          ],
+          "category_decided": false
+        },
+        "previous_imports": [
+          {
+            "id": "49d6f6fb-d688-49e8-b9b3-7f33b983258a",
+            "source_type": "generic_csv",
+            "start_date": "2025-01-10",
+            "end_date": "2025-01-11"
+          }
+        ],
+        "prior_import": {
+          "review_id": "51578771-bc1c-4cc2-8c02-9c09d3a305c5",
+          "statement_id": "49d6f6fb-d688-49e8-b9b3-7f33b983258a",
+          "total_rows": 2,
+          "start_date": "2025-01-10",
+          "end_date": "2025-01-11"
+        },
+        "targets": [
+          {
+            "description": "T1L0FABD81A ALIAS",
+            "category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+            "category_name": "Groceries"
+          }
+        ],
+        "untouched": [
+          "T1L0FABD81A NO EVIDENCE",
+          "T1L0FABD81A SHARED A"
+        ],
+        "no_evidence": "T1L0FABD81A NO EVIDENCE",
+        "statement_id": "d2940afb-58c8-4f45-ba1e-71baf6fc829f",
+        "final": [
+          {
+            "description": "T1L0FABD81A ALIAS",
+            "role": "target",
+            "category": "Groceries (Expense) Confirmed",
+            "confirmed": true,
+            "unconfirmed": false
+          },
+          {
+            "description": "T1L0FABD81A NO EVIDENCE",
+            "role": "untouched",
+            "category": "Uncategorised",
+            "confirmed": false,
+            "unconfirmed": false
+          },
+          {
+            "description": "T1L0FABD81A SHARED A",
+            "role": "untouched",
+            "category": "Uncategorised",
+            "confirmed": false,
+            "unconfirmed": false
+          }
+        ],
+        "ledger": {
+          "case_key": "T1L",
+          "task": "accept_suggestion",
+          "scenario": "later_statement",
+          "review_id": "77b71e58-b5ae-40dc-8c2e-08cfe0eebb17",
+          "category": 1,
+          "navigation": 1,
+          "commit": 1,
+          "verification": 0,
+          "classification_total": 2,
+          "steps": [
+            {
+              "bucket": "commit",
+              "action": "commit import",
+              "detail": "ordinary import commit, excluded from classification"
+            },
+            {
+              "bucket": "navigation",
+              "action": "open statement transactions",
+              "detail": "http://localhost:3100/imports/d2940afb-58c8-4f45-ba1e-71baf6fc829f"
+            },
+            {
+              "bucket": "category",
+              "action": "confirm suggested category",
+              "detail": "T1L0FABD81A ALIAS"
+            }
+          ]
+        }
+      },
+      {
+        "case_key": "T2L",
+        "task": "shared_category",
+        "scenario": "later_statement",
+        "account_id": "320beabe-712f-488f-b468-9b7c7108bc28",
+        "account_display_name": "T31 shared category later 0FABD81A",
+        "review_id": "cb857c61-32cc-49fc-b847-ae37d9321e4a",
+        "review_version": 1,
+        "review_hash": "b5fcdab7a88728ec7b9729765294c55709b630ab56e643f1b49872a17061298c",
+        "total_rows": 120,
+        "dates": [
+          "2025-02-01",
+          "2025-02-28"
+        ],
+        "alias_display": "T2L0FABD81A ALIAS",
+        "descriptions": {
+          "alias": "T2L0FABD81A ALIAS",
+          "noEvidence": "T2L0FABD81A NO EVIDENCE",
+          "shared": [
+            "T2L0FABD81A SHARED A",
+            "T2L0FABD81A SHARED B",
+            "T2L0FABD81A SHARED C"
+          ],
+          "plain": [
+            "T2L0FABD81A PLAIN A",
+            "T2L0FABD81A PLAIN B"
+          ],
+          "adjacent": [
+            "T2L0FABD81A ADJACENT A",
+            "T2L0FABD81A ADJACENT B"
+          ]
+        },
+        "alias_row": {
+          "description": "T2L0FABD81A ALIAS",
+          "suggested_category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+          "suggested_tag_ids": [
+            "ad3e7bb5-0542-450c-a760-c3aed278081b"
+          ],
+          "category_decided": false
+        },
+        "previous_imports": [
+          {
+            "id": "6ce4e82f-47ea-4177-b7cd-6622d7f5b3e6",
+            "source_type": "generic_csv",
+            "start_date": "2025-01-11",
+            "end_date": "2025-01-12"
+          }
+        ],
+        "prior_import": {
+          "review_id": "2ba5e614-3350-41fc-9ed3-5ba5a34f8c16",
+          "statement_id": "6ce4e82f-47ea-4177-b7cd-6622d7f5b3e6",
+          "total_rows": 2,
+          "start_date": "2025-01-11",
+          "end_date": "2025-01-12"
+        },
+        "targets": [
+          {
+            "description": "T2L0FABD81A SHARED A",
+            "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+            "category_name": "Dining and takeaways"
+          },
+          {
+            "description": "T2L0FABD81A SHARED B",
+            "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+            "category_name": "Dining and takeaways"
+          },
+          {
+            "description": "T2L0FABD81A SHARED C",
+            "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+            "category_name": "Dining and takeaways"
+          }
+        ],
+        "untouched": [
+          "T2L0FABD81A ALIAS"
+        ],
+        "no_evidence": "T2L0FABD81A NO EVIDENCE",
+        "statement_id": "e4bd11ce-7505-4586-9162-b83782c5ee35",
+        "final": [
+          {
+            "description": "T2L0FABD81A SHARED A",
+            "role": "target",
+            "category": "Dining and takeaways (Expense) Confirmed",
+            "confirmed": true,
+            "unconfirmed": false
+          },
+          {
+            "description": "T2L0FABD81A SHARED B",
+            "role": "target",
+            "category": "Dining and takeaways (Expense) Confirmed",
+            "confirmed": true,
+            "unconfirmed": false
+          },
+          {
+            "description": "T2L0FABD81A SHARED C",
+            "role": "target",
+            "category": "Dining and takeaways (Expense) Confirmed",
+            "confirmed": true,
+            "unconfirmed": false
+          },
+          {
+            "description": "T2L0FABD81A ALIAS",
+            "role": "untouched",
+            "category": "Groceries (Expense) Unconfirmed",
+            "confirmed": false,
+            "unconfirmed": true
+          },
+          {
+            "description": "T2L0FABD81A NO EVIDENCE",
+            "role": "no_evidence",
+            "category": "Uncategorised",
+            "confirmed": false,
+            "unconfirmed": false
+          }
+        ],
+        "ledger": {
+          "case_key": "T2L",
+          "task": "shared_category",
+          "scenario": "later_statement",
+          "review_id": "cb857c61-32cc-49fc-b847-ae37d9321e4a",
+          "category": 6,
+          "navigation": 1,
+          "commit": 1,
+          "verification": 1,
+          "classification_total": 7,
+          "steps": [
+            {
+              "bucket": "navigation",
+              "action": "open review page 3",
+              "detail": "targets are on the third review page"
+            },
+            {
+              "bucket": "category",
+              "action": "open category picker",
+              "detail": "T2L0FABD81A SHARED A"
+            },
+            {
+              "bucket": "category",
+              "action": "choose category",
+              "detail": "T2L0FABD81A SHARED A -> Dining and takeaways"
+            },
+            {
+              "bucket": "category",
+              "action": "open category picker",
+              "detail": "T2L0FABD81A SHARED B"
+            },
+            {
+              "bucket": "category",
+              "action": "choose category",
+              "detail": "T2L0FABD81A SHARED B -> Dining and takeaways"
+            },
+            {
+              "bucket": "category",
+              "action": "open category picker",
+              "detail": "T2L0FABD81A SHARED C"
+            },
+            {
+              "bucket": "category",
+              "action": "choose category",
+              "detail": "T2L0FABD81A SHARED C -> Dining and takeaways"
+            },
+            {
+              "bucket": "commit",
+              "action": "commit import",
+              "detail": "ordinary import commit, excluded from classification"
+            },
+            {
+              "bucket": "verification",
+              "action": "open statement transactions",
+              "detail": "http://localhost:3100/imports/e4bd11ce-7505-4586-9162-b83782c5ee35"
+            }
+          ]
+        }
+      },
+      {
+        "case_key": "T3L",
+        "task": "adjacent_categories",
+        "scenario": "later_statement",
+        "account_id": "87548b35-1704-4f7d-b6b8-8909400131d1",
+        "account_display_name": "T31 adjacent categories later 0FABD81A",
+        "review_id": "598d6b3c-b9d0-4263-8d71-8a84284ea1c3",
+        "review_version": 1,
+        "review_hash": "eb201a9238190e13ccaaf1958e4c85d7f1e71dac40eafe30be2c538c7c1fbf01",
+        "total_rows": 120,
+        "dates": [
+          "2025-02-01",
+          "2025-02-28"
+        ],
+        "alias_display": "T3L0FABD81A ALIAS",
+        "descriptions": {
+          "alias": "T3L0FABD81A ALIAS",
+          "noEvidence": "T3L0FABD81A NO EVIDENCE",
+          "shared": [
+            "T3L0FABD81A SHARED A",
+            "T3L0FABD81A SHARED B",
+            "T3L0FABD81A SHARED C"
+          ],
+          "plain": [
+            "T3L0FABD81A PLAIN A",
+            "T3L0FABD81A PLAIN B"
+          ],
+          "adjacent": [
+            "T3L0FABD81A ADJACENT A",
+            "T3L0FABD81A ADJACENT B"
+          ]
+        },
+        "alias_row": {
+          "description": "T3L0FABD81A ALIAS",
+          "suggested_category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+          "suggested_tag_ids": [
+            "ad3e7bb5-0542-450c-a760-c3aed278081b"
+          ],
+          "category_decided": false
+        },
+        "previous_imports": [
+          {
+            "id": "0e0b31f7-3403-44a3-9c5d-1164f7e9840b",
+            "source_type": "generic_csv",
+            "start_date": "2025-01-12",
+            "end_date": "2025-01-13"
+          }
+        ],
+        "prior_import": {
+          "review_id": "f3d6519b-661c-4e9a-915e-1fa835d161ed",
+          "statement_id": "0e0b31f7-3403-44a3-9c5d-1164f7e9840b",
+          "total_rows": 2,
+          "start_date": "2025-01-12",
+          "end_date": "2025-01-13"
+        },
+        "targets": [
+          {
+            "description": "T3L0FABD81A ADJACENT A",
+            "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+            "category_name": "Dining and takeaways"
+          },
+          {
+            "description": "T3L0FABD81A ADJACENT B",
+            "category_id": "0417928a-a465-40b8-ad72-17687018834f",
+            "category_name": "Travel"
+          }
+        ],
+        "untouched": [
+          "T3L0FABD81A ALIAS"
+        ],
+        "no_evidence": "T3L0FABD81A NO EVIDENCE",
+        "statement_id": "aec64968-5a7c-42e5-b873-f35d85c68aa7",
+        "final": [
+          {
+            "description": "T3L0FABD81A ADJACENT A",
+            "role": "target",
+            "category": "Dining and takeaways (Expense) Confirmed",
+            "confirmed": true,
+            "unconfirmed": false
+          },
+          {
+            "description": "T3L0FABD81A ADJACENT B",
+            "role": "target",
+            "category": "Travel (Expense) Confirmed",
+            "confirmed": true,
+            "unconfirmed": false
+          },
+          {
+            "description": "T3L0FABD81A ALIAS",
+            "role": "untouched",
+            "category": "Groceries (Expense) Unconfirmed",
+            "confirmed": false,
+            "unconfirmed": true
+          },
+          {
+            "description": "T3L0FABD81A NO EVIDENCE",
+            "role": "no_evidence",
+            "category": "Uncategorised",
+            "confirmed": false,
+            "unconfirmed": false
+          }
+        ],
+        "ledger": {
+          "case_key": "T3L",
+          "task": "adjacent_categories",
+          "scenario": "later_statement",
+          "review_id": "598d6b3c-b9d0-4263-8d71-8a84284ea1c3",
+          "category": 4,
+          "navigation": 1,
+          "commit": 1,
+          "verification": 1,
+          "classification_total": 5,
+          "steps": [
+            {
+              "bucket": "navigation",
+              "action": "open review page 3",
+              "detail": "targets are on the third review page"
+            },
+            {
+              "bucket": "category",
+              "action": "open category picker",
+              "detail": "T3L0FABD81A ADJACENT A"
+            },
+            {
+              "bucket": "category",
+              "action": "choose category",
+              "detail": "T3L0FABD81A ADJACENT A -> Dining and takeaways"
+            },
+            {
+              "bucket": "category",
+              "action": "open category picker",
+              "detail": "T3L0FABD81A ADJACENT B"
+            },
+            {
+              "bucket": "category",
+              "action": "choose category",
+              "detail": "T3L0FABD81A ADJACENT B -> Travel"
+            },
+            {
+              "bucket": "commit",
+              "action": "commit import",
+              "detail": "ordinary import commit, excluded from classification"
+            },
+            {
+              "bucket": "verification",
+              "action": "open statement transactions",
+              "detail": "http://localhost:3100/imports/aec64968-5a7c-42e5-b873-f35d85c68aa7"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "cases": [
+    {
+      "case_key": "T1F",
+      "task": "accept_suggestion",
+      "scenario": "first_import",
+      "account_id": "96bee8ec-24e9-45c9-ba0a-17db38dfaab1",
+      "account_display_name": "T31 accept suggestion first 0FABD81A",
+      "review_id": "5b62f8cb-ccff-4f00-8301-01ebcb1830a1",
+      "review_version": 1,
+      "review_hash": "ccda92a268f3203514b08983e556aba0cf8fc343689c9ebd9898aa50b877a8f6",
+      "total_rows": 8,
+      "dates": [
+        "2025-02-21",
+        "2025-02-28"
+      ],
+      "alias_display": "T1F0FABD81A ALIAS",
+      "descriptions": {
+        "alias": "T1F0FABD81A ALIAS",
+        "noEvidence": "T1F0FABD81A NO EVIDENCE",
+        "shared": [
+          "T1F0FABD81A SHARED A",
+          "T1F0FABD81A SHARED B",
+          "T1F0FABD81A SHARED C"
+        ],
+        "plain": [
+          "T1F0FABD81A PLAIN A",
+          "T1F0FABD81A PLAIN B"
+        ],
+        "adjacent": [
+          "T1F0FABD81A ADJACENT A",
+          "T1F0FABD81A ADJACENT B"
+        ]
+      },
+      "alias_row": {
+        "description": "T1F0FABD81A ALIAS",
+        "suggested_category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+        "suggested_tag_ids": [
+          "ad3e7bb5-0542-450c-a760-c3aed278081b"
+        ],
+        "category_decided": false
+      },
+      "previous_imports": [],
+      "prior_import": null,
+      "targets": [
+        {
+          "description": "T1F0FABD81A ALIAS",
+          "category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+          "category_name": "Groceries"
+        }
+      ],
+      "untouched": [
+        "T1F0FABD81A NO EVIDENCE",
+        "T1F0FABD81A SHARED A"
+      ],
+      "no_evidence": "T1F0FABD81A NO EVIDENCE",
+      "statement_id": "cd248dd0-b19a-41ca-9e43-c30a540530b3",
+      "final": [
+        {
+          "description": "T1F0FABD81A ALIAS",
+          "role": "target",
+          "category": "Groceries (Expense) Confirmed",
+          "confirmed": true,
+          "unconfirmed": false
+        },
+        {
+          "description": "T1F0FABD81A NO EVIDENCE",
+          "role": "untouched",
+          "category": "Uncategorised",
+          "confirmed": false,
+          "unconfirmed": false
+        },
+        {
+          "description": "T1F0FABD81A SHARED A",
+          "role": "untouched",
+          "category": "Uncategorised",
+          "confirmed": false,
+          "unconfirmed": false
+        }
+      ],
+      "ledger": {
+        "case_key": "T1F",
+        "task": "accept_suggestion",
+        "scenario": "first_import",
+        "review_id": "5b62f8cb-ccff-4f00-8301-01ebcb1830a1",
+        "category": 1,
+        "navigation": 1,
+        "commit": 1,
+        "verification": 0,
+        "classification_total": 2,
+        "steps": [
+          {
+            "bucket": "commit",
+            "action": "commit import",
+            "detail": "ordinary import commit, excluded from classification"
+          },
+          {
+            "bucket": "navigation",
+            "action": "open statement transactions",
+            "detail": "http://localhost:3100/imports/cd248dd0-b19a-41ca-9e43-c30a540530b3"
+          },
+          {
+            "bucket": "category",
+            "action": "confirm suggested category",
+            "detail": "T1F0FABD81A ALIAS"
+          }
+        ]
+      }
+    },
+    {
+      "case_key": "T1L",
+      "task": "accept_suggestion",
+      "scenario": "later_statement",
+      "account_id": "c63b850d-c45f-4a1e-8f2f-202ff34da6c4",
+      "account_display_name": "T31 accept suggestion later 0FABD81A",
+      "review_id": "77b71e58-b5ae-40dc-8c2e-08cfe0eebb17",
+      "review_version": 1,
+      "review_hash": "2bd0cd85ab81fc6fc34fb12be0a9655c3d17efbda51a0b20388144afb525c0ba",
+      "total_rows": 120,
+      "dates": [
+        "2025-02-01",
+        "2025-02-28"
+      ],
+      "alias_display": "T1L0FABD81A ALIAS",
+      "descriptions": {
+        "alias": "T1L0FABD81A ALIAS",
+        "noEvidence": "T1L0FABD81A NO EVIDENCE",
+        "shared": [
+          "T1L0FABD81A SHARED A",
+          "T1L0FABD81A SHARED B",
+          "T1L0FABD81A SHARED C"
+        ],
+        "plain": [
+          "T1L0FABD81A PLAIN A",
+          "T1L0FABD81A PLAIN B"
+        ],
+        "adjacent": [
+          "T1L0FABD81A ADJACENT A",
+          "T1L0FABD81A ADJACENT B"
+        ]
+      },
+      "alias_row": {
+        "description": "T1L0FABD81A ALIAS",
+        "suggested_category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+        "suggested_tag_ids": [
+          "ad3e7bb5-0542-450c-a760-c3aed278081b"
+        ],
+        "category_decided": false
+      },
+      "previous_imports": [
+        {
+          "id": "49d6f6fb-d688-49e8-b9b3-7f33b983258a",
+          "source_type": "generic_csv",
+          "start_date": "2025-01-10",
+          "end_date": "2025-01-11"
+        }
+      ],
+      "prior_import": {
+        "review_id": "51578771-bc1c-4cc2-8c02-9c09d3a305c5",
+        "statement_id": "49d6f6fb-d688-49e8-b9b3-7f33b983258a",
+        "total_rows": 2,
+        "start_date": "2025-01-10",
+        "end_date": "2025-01-11"
+      },
+      "targets": [
+        {
+          "description": "T1L0FABD81A ALIAS",
+          "category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+          "category_name": "Groceries"
+        }
+      ],
+      "untouched": [
+        "T1L0FABD81A NO EVIDENCE",
+        "T1L0FABD81A SHARED A"
+      ],
+      "no_evidence": "T1L0FABD81A NO EVIDENCE",
+      "statement_id": "d2940afb-58c8-4f45-ba1e-71baf6fc829f",
+      "final": [
+        {
+          "description": "T1L0FABD81A ALIAS",
+          "role": "target",
+          "category": "Groceries (Expense) Confirmed",
+          "confirmed": true,
+          "unconfirmed": false
+        },
+        {
+          "description": "T1L0FABD81A NO EVIDENCE",
+          "role": "untouched",
+          "category": "Uncategorised",
+          "confirmed": false,
+          "unconfirmed": false
+        },
+        {
+          "description": "T1L0FABD81A SHARED A",
+          "role": "untouched",
+          "category": "Uncategorised",
+          "confirmed": false,
+          "unconfirmed": false
+        }
+      ],
+      "ledger": {
+        "case_key": "T1L",
+        "task": "accept_suggestion",
+        "scenario": "later_statement",
+        "review_id": "77b71e58-b5ae-40dc-8c2e-08cfe0eebb17",
+        "category": 1,
+        "navigation": 1,
+        "commit": 1,
+        "verification": 0,
+        "classification_total": 2,
+        "steps": [
+          {
+            "bucket": "commit",
+            "action": "commit import",
+            "detail": "ordinary import commit, excluded from classification"
+          },
+          {
+            "bucket": "navigation",
+            "action": "open statement transactions",
+            "detail": "http://localhost:3100/imports/d2940afb-58c8-4f45-ba1e-71baf6fc829f"
+          },
+          {
+            "bucket": "category",
+            "action": "confirm suggested category",
+            "detail": "T1L0FABD81A ALIAS"
+          }
+        ]
+      }
+    },
+    {
+      "case_key": "T2F",
+      "task": "shared_category",
+      "scenario": "first_import",
+      "account_id": "8ae47147-161b-4c3d-9380-2d50d8c644fc",
+      "account_display_name": "T31 shared category first 0FABD81A",
+      "review_id": "d9247210-4063-4846-a6ce-6aed9d5dad5e",
+      "review_version": 1,
+      "review_hash": "0189e3b0ad204f9df24987492955b46a7d480bfb99dec56cc27c6ca5c659db17",
+      "total_rows": 8,
+      "dates": [
+        "2025-02-21",
+        "2025-02-28"
+      ],
+      "alias_display": "T2F0FABD81A ALIAS",
+      "descriptions": {
+        "alias": "T2F0FABD81A ALIAS",
+        "noEvidence": "T2F0FABD81A NO EVIDENCE",
+        "shared": [
+          "T2F0FABD81A SHARED A",
+          "T2F0FABD81A SHARED B",
+          "T2F0FABD81A SHARED C"
+        ],
+        "plain": [
+          "T2F0FABD81A PLAIN A",
+          "T2F0FABD81A PLAIN B"
+        ],
+        "adjacent": [
+          "T2F0FABD81A ADJACENT A",
+          "T2F0FABD81A ADJACENT B"
+        ]
+      },
+      "alias_row": {
+        "description": "T2F0FABD81A ALIAS",
+        "suggested_category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+        "suggested_tag_ids": [
+          "ad3e7bb5-0542-450c-a760-c3aed278081b"
+        ],
+        "category_decided": false
+      },
+      "previous_imports": [],
+      "prior_import": null,
+      "targets": [
+        {
+          "description": "T2F0FABD81A SHARED A",
+          "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+          "category_name": "Dining and takeaways"
+        },
+        {
+          "description": "T2F0FABD81A SHARED B",
+          "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+          "category_name": "Dining and takeaways"
+        },
+        {
+          "description": "T2F0FABD81A SHARED C",
+          "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+          "category_name": "Dining and takeaways"
+        }
+      ],
+      "untouched": [
+        "T2F0FABD81A ALIAS"
+      ],
+      "no_evidence": "T2F0FABD81A NO EVIDENCE",
+      "statement_id": "047de312-0ad0-4f90-adb6-4ae10d7339b4",
+      "final": [
+        {
+          "description": "T2F0FABD81A SHARED A",
+          "role": "target",
+          "category": "Dining and takeaways (Expense) Confirmed",
+          "confirmed": true,
+          "unconfirmed": false
+        },
+        {
+          "description": "T2F0FABD81A SHARED B",
+          "role": "target",
+          "category": "Dining and takeaways (Expense) Confirmed",
+          "confirmed": true,
+          "unconfirmed": false
+        },
+        {
+          "description": "T2F0FABD81A SHARED C",
+          "role": "target",
+          "category": "Dining and takeaways (Expense) Confirmed",
+          "confirmed": true,
+          "unconfirmed": false
+        },
+        {
+          "description": "T2F0FABD81A ALIAS",
+          "role": "untouched",
+          "category": "Groceries (Expense) Unconfirmed",
+          "confirmed": false,
+          "unconfirmed": true
+        },
+        {
+          "description": "T2F0FABD81A NO EVIDENCE",
+          "role": "no_evidence",
+          "category": "Uncategorised",
+          "confirmed": false,
+          "unconfirmed": false
+        }
+      ],
+      "ledger": {
+        "case_key": "T2F",
+        "task": "shared_category",
+        "scenario": "first_import",
+        "review_id": "d9247210-4063-4846-a6ce-6aed9d5dad5e",
+        "category": 6,
+        "navigation": 0,
+        "commit": 1,
+        "verification": 1,
+        "classification_total": 6,
+        "steps": [
+          {
+            "bucket": "category",
+            "action": "open category picker",
+            "detail": "T2F0FABD81A SHARED A"
+          },
+          {
+            "bucket": "category",
+            "action": "choose category",
+            "detail": "T2F0FABD81A SHARED A -> Dining and takeaways"
+          },
+          {
+            "bucket": "category",
+            "action": "open category picker",
+            "detail": "T2F0FABD81A SHARED B"
+          },
+          {
+            "bucket": "category",
+            "action": "choose category",
+            "detail": "T2F0FABD81A SHARED B -> Dining and takeaways"
+          },
+          {
+            "bucket": "category",
+            "action": "open category picker",
+            "detail": "T2F0FABD81A SHARED C"
+          },
+          {
+            "bucket": "category",
+            "action": "choose category",
+            "detail": "T2F0FABD81A SHARED C -> Dining and takeaways"
+          },
+          {
+            "bucket": "commit",
+            "action": "commit import",
+            "detail": "ordinary import commit, excluded from classification"
+          },
+          {
+            "bucket": "verification",
+            "action": "open statement transactions",
+            "detail": "http://localhost:3100/imports/047de312-0ad0-4f90-adb6-4ae10d7339b4"
+          }
+        ]
+      }
+    },
+    {
+      "case_key": "T2L",
+      "task": "shared_category",
+      "scenario": "later_statement",
+      "account_id": "320beabe-712f-488f-b468-9b7c7108bc28",
+      "account_display_name": "T31 shared category later 0FABD81A",
+      "review_id": "cb857c61-32cc-49fc-b847-ae37d9321e4a",
+      "review_version": 1,
+      "review_hash": "b5fcdab7a88728ec7b9729765294c55709b630ab56e643f1b49872a17061298c",
+      "total_rows": 120,
+      "dates": [
+        "2025-02-01",
+        "2025-02-28"
+      ],
+      "alias_display": "T2L0FABD81A ALIAS",
+      "descriptions": {
+        "alias": "T2L0FABD81A ALIAS",
+        "noEvidence": "T2L0FABD81A NO EVIDENCE",
+        "shared": [
+          "T2L0FABD81A SHARED A",
+          "T2L0FABD81A SHARED B",
+          "T2L0FABD81A SHARED C"
+        ],
+        "plain": [
+          "T2L0FABD81A PLAIN A",
+          "T2L0FABD81A PLAIN B"
+        ],
+        "adjacent": [
+          "T2L0FABD81A ADJACENT A",
+          "T2L0FABD81A ADJACENT B"
+        ]
+      },
+      "alias_row": {
+        "description": "T2L0FABD81A ALIAS",
+        "suggested_category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+        "suggested_tag_ids": [
+          "ad3e7bb5-0542-450c-a760-c3aed278081b"
+        ],
+        "category_decided": false
+      },
+      "previous_imports": [
+        {
+          "id": "6ce4e82f-47ea-4177-b7cd-6622d7f5b3e6",
+          "source_type": "generic_csv",
+          "start_date": "2025-01-11",
+          "end_date": "2025-01-12"
+        }
+      ],
+      "prior_import": {
+        "review_id": "2ba5e614-3350-41fc-9ed3-5ba5a34f8c16",
+        "statement_id": "6ce4e82f-47ea-4177-b7cd-6622d7f5b3e6",
+        "total_rows": 2,
+        "start_date": "2025-01-11",
+        "end_date": "2025-01-12"
+      },
+      "targets": [
+        {
+          "description": "T2L0FABD81A SHARED A",
+          "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+          "category_name": "Dining and takeaways"
+        },
+        {
+          "description": "T2L0FABD81A SHARED B",
+          "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+          "category_name": "Dining and takeaways"
+        },
+        {
+          "description": "T2L0FABD81A SHARED C",
+          "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+          "category_name": "Dining and takeaways"
+        }
+      ],
+      "untouched": [
+        "T2L0FABD81A ALIAS"
+      ],
+      "no_evidence": "T2L0FABD81A NO EVIDENCE",
+      "statement_id": "e4bd11ce-7505-4586-9162-b83782c5ee35",
+      "final": [
+        {
+          "description": "T2L0FABD81A SHARED A",
+          "role": "target",
+          "category": "Dining and takeaways (Expense) Confirmed",
+          "confirmed": true,
+          "unconfirmed": false
+        },
+        {
+          "description": "T2L0FABD81A SHARED B",
+          "role": "target",
+          "category": "Dining and takeaways (Expense) Confirmed",
+          "confirmed": true,
+          "unconfirmed": false
+        },
+        {
+          "description": "T2L0FABD81A SHARED C",
+          "role": "target",
+          "category": "Dining and takeaways (Expense) Confirmed",
+          "confirmed": true,
+          "unconfirmed": false
+        },
+        {
+          "description": "T2L0FABD81A ALIAS",
+          "role": "untouched",
+          "category": "Groceries (Expense) Unconfirmed",
+          "confirmed": false,
+          "unconfirmed": true
+        },
+        {
+          "description": "T2L0FABD81A NO EVIDENCE",
+          "role": "no_evidence",
+          "category": "Uncategorised",
+          "confirmed": false,
+          "unconfirmed": false
+        }
+      ],
+      "ledger": {
+        "case_key": "T2L",
+        "task": "shared_category",
+        "scenario": "later_statement",
+        "review_id": "cb857c61-32cc-49fc-b847-ae37d9321e4a",
+        "category": 6,
+        "navigation": 1,
+        "commit": 1,
+        "verification": 1,
+        "classification_total": 7,
+        "steps": [
+          {
+            "bucket": "navigation",
+            "action": "open review page 3",
+            "detail": "targets are on the third review page"
+          },
+          {
+            "bucket": "category",
+            "action": "open category picker",
+            "detail": "T2L0FABD81A SHARED A"
+          },
+          {
+            "bucket": "category",
+            "action": "choose category",
+            "detail": "T2L0FABD81A SHARED A -> Dining and takeaways"
+          },
+          {
+            "bucket": "category",
+            "action": "open category picker",
+            "detail": "T2L0FABD81A SHARED B"
+          },
+          {
+            "bucket": "category",
+            "action": "choose category",
+            "detail": "T2L0FABD81A SHARED B -> Dining and takeaways"
+          },
+          {
+            "bucket": "category",
+            "action": "open category picker",
+            "detail": "T2L0FABD81A SHARED C"
+          },
+          {
+            "bucket": "category",
+            "action": "choose category",
+            "detail": "T2L0FABD81A SHARED C -> Dining and takeaways"
+          },
+          {
+            "bucket": "commit",
+            "action": "commit import",
+            "detail": "ordinary import commit, excluded from classification"
+          },
+          {
+            "bucket": "verification",
+            "action": "open statement transactions",
+            "detail": "http://localhost:3100/imports/e4bd11ce-7505-4586-9162-b83782c5ee35"
+          }
+        ]
+      }
+    },
+    {
+      "case_key": "T3F",
+      "task": "adjacent_categories",
+      "scenario": "first_import",
+      "account_id": "88360466-6177-4bae-a48d-2577cb943907",
+      "account_display_name": "T31 adjacent categories first 0FABD81A",
+      "review_id": "b16cbaa7-1117-4aaf-b6a2-3106068d181b",
+      "review_version": 1,
+      "review_hash": "53d7cbe63b1f8a1c66096ef9293573c7e1d1040ebd0ed662b898951dbc74683e",
+      "total_rows": 8,
+      "dates": [
+        "2025-02-21",
+        "2025-02-28"
+      ],
+      "alias_display": "T3F0FABD81A ALIAS",
+      "descriptions": {
+        "alias": "T3F0FABD81A ALIAS",
+        "noEvidence": "T3F0FABD81A NO EVIDENCE",
+        "shared": [
+          "T3F0FABD81A SHARED A",
+          "T3F0FABD81A SHARED B",
+          "T3F0FABD81A SHARED C"
+        ],
+        "plain": [
+          "T3F0FABD81A PLAIN A",
+          "T3F0FABD81A PLAIN B"
+        ],
+        "adjacent": [
+          "T3F0FABD81A ADJACENT A",
+          "T3F0FABD81A ADJACENT B"
+        ]
+      },
+      "alias_row": {
+        "description": "T3F0FABD81A ALIAS",
+        "suggested_category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+        "suggested_tag_ids": [
+          "ad3e7bb5-0542-450c-a760-c3aed278081b"
+        ],
+        "category_decided": false
+      },
+      "previous_imports": [],
+      "prior_import": null,
+      "targets": [
+        {
+          "description": "T3F0FABD81A ADJACENT A",
+          "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+          "category_name": "Dining and takeaways"
+        },
+        {
+          "description": "T3F0FABD81A ADJACENT B",
+          "category_id": "0417928a-a465-40b8-ad72-17687018834f",
+          "category_name": "Travel"
+        }
+      ],
+      "untouched": [
+        "T3F0FABD81A ALIAS"
+      ],
+      "no_evidence": "T3F0FABD81A NO EVIDENCE",
+      "statement_id": "43f91219-e34c-4972-aab1-c3ab41be8b50",
+      "final": [
+        {
+          "description": "T3F0FABD81A ADJACENT A",
+          "role": "target",
+          "category": "Dining and takeaways (Expense) Confirmed",
+          "confirmed": true,
+          "unconfirmed": false
+        },
+        {
+          "description": "T3F0FABD81A ADJACENT B",
+          "role": "target",
+          "category": "Travel (Expense) Confirmed",
+          "confirmed": true,
+          "unconfirmed": false
+        },
+        {
+          "description": "T3F0FABD81A ALIAS",
+          "role": "untouched",
+          "category": "Groceries (Expense) Unconfirmed",
+          "confirmed": false,
+          "unconfirmed": true
+        },
+        {
+          "description": "T3F0FABD81A NO EVIDENCE",
+          "role": "no_evidence",
+          "category": "Uncategorised",
+          "confirmed": false,
+          "unconfirmed": false
+        }
+      ],
+      "ledger": {
+        "case_key": "T3F",
+        "task": "adjacent_categories",
+        "scenario": "first_import",
+        "review_id": "b16cbaa7-1117-4aaf-b6a2-3106068d181b",
+        "category": 4,
+        "navigation": 0,
+        "commit": 1,
+        "verification": 1,
+        "classification_total": 4,
+        "steps": [
+          {
+            "bucket": "category",
+            "action": "open category picker",
+            "detail": "T3F0FABD81A ADJACENT A"
+          },
+          {
+            "bucket": "category",
+            "action": "choose category",
+            "detail": "T3F0FABD81A ADJACENT A -> Dining and takeaways"
+          },
+          {
+            "bucket": "category",
+            "action": "open category picker",
+            "detail": "T3F0FABD81A ADJACENT B"
+          },
+          {
+            "bucket": "category",
+            "action": "choose category",
+            "detail": "T3F0FABD81A ADJACENT B -> Travel"
+          },
+          {
+            "bucket": "commit",
+            "action": "commit import",
+            "detail": "ordinary import commit, excluded from classification"
+          },
+          {
+            "bucket": "verification",
+            "action": "open statement transactions",
+            "detail": "http://localhost:3100/imports/43f91219-e34c-4972-aab1-c3ab41be8b50"
+          }
+        ]
+      }
+    },
+    {
+      "case_key": "T3L",
+      "task": "adjacent_categories",
+      "scenario": "later_statement",
+      "account_id": "87548b35-1704-4f7d-b6b8-8909400131d1",
+      "account_display_name": "T31 adjacent categories later 0FABD81A",
+      "review_id": "598d6b3c-b9d0-4263-8d71-8a84284ea1c3",
+      "review_version": 1,
+      "review_hash": "eb201a9238190e13ccaaf1958e4c85d7f1e71dac40eafe30be2c538c7c1fbf01",
+      "total_rows": 120,
+      "dates": [
+        "2025-02-01",
+        "2025-02-28"
+      ],
+      "alias_display": "T3L0FABD81A ALIAS",
+      "descriptions": {
+        "alias": "T3L0FABD81A ALIAS",
+        "noEvidence": "T3L0FABD81A NO EVIDENCE",
+        "shared": [
+          "T3L0FABD81A SHARED A",
+          "T3L0FABD81A SHARED B",
+          "T3L0FABD81A SHARED C"
+        ],
+        "plain": [
+          "T3L0FABD81A PLAIN A",
+          "T3L0FABD81A PLAIN B"
+        ],
+        "adjacent": [
+          "T3L0FABD81A ADJACENT A",
+          "T3L0FABD81A ADJACENT B"
+        ]
+      },
+      "alias_row": {
+        "description": "T3L0FABD81A ALIAS",
+        "suggested_category_id": "211357dd-7864-4b2f-84d3-dcb7087ca759",
+        "suggested_tag_ids": [
+          "ad3e7bb5-0542-450c-a760-c3aed278081b"
+        ],
+        "category_decided": false
+      },
+      "previous_imports": [
+        {
+          "id": "0e0b31f7-3403-44a3-9c5d-1164f7e9840b",
+          "source_type": "generic_csv",
+          "start_date": "2025-01-12",
+          "end_date": "2025-01-13"
+        }
+      ],
+      "prior_import": {
+        "review_id": "f3d6519b-661c-4e9a-915e-1fa835d161ed",
+        "statement_id": "0e0b31f7-3403-44a3-9c5d-1164f7e9840b",
+        "total_rows": 2,
+        "start_date": "2025-01-12",
+        "end_date": "2025-01-13"
+      },
+      "targets": [
+        {
+          "description": "T3L0FABD81A ADJACENT A",
+          "category_id": "d2a35003-c0b6-4979-a1b0-fd6f0b2bcb5a",
+          "category_name": "Dining and takeaways"
+        },
+        {
+          "description": "T3L0FABD81A ADJACENT B",
+          "category_id": "0417928a-a465-40b8-ad72-17687018834f",
+          "category_name": "Travel"
+        }
+      ],
+      "untouched": [
+        "T3L0FABD81A ALIAS"
+      ],
+      "no_evidence": "T3L0FABD81A NO EVIDENCE",
+      "statement_id": "aec64968-5a7c-42e5-b873-f35d85c68aa7",
+      "final": [
+        {
+          "description": "T3L0FABD81A ADJACENT A",
+          "role": "target",
+          "category": "Dining and takeaways (Expense) Confirmed",
+          "confirmed": true,
+          "unconfirmed": false
+        },
+        {
+          "description": "T3L0FABD81A ADJACENT B",
+          "role": "target",
+          "category": "Travel (Expense) Confirmed",
+          "confirmed": true,
+          "unconfirmed": false
+        },
+        {
+          "description": "T3L0FABD81A ALIAS",
+          "role": "untouched",
+          "category": "Groceries (Expense) Unconfirmed",
+          "confirmed": false,
+          "unconfirmed": true
+        },
+        {
+          "description": "T3L0FABD81A NO EVIDENCE",
+          "role": "no_evidence",
+          "category": "Uncategorised",
+          "confirmed": false,
+          "unconfirmed": false
+        }
+      ],
+      "ledger": {
+        "case_key": "T3L",
+        "task": "adjacent_categories",
+        "scenario": "later_statement",
+        "review_id": "598d6b3c-b9d0-4263-8d71-8a84284ea1c3",
+        "category": 4,
+        "navigation": 1,
+        "commit": 1,
+        "verification": 1,
+        "classification_total": 5,
+        "steps": [
+          {
+            "bucket": "navigation",
+            "action": "open review page 3",
+            "detail": "targets are on the third review page"
+          },
+          {
+            "bucket": "category",
+            "action": "open category picker",
+            "detail": "T3L0FABD81A ADJACENT A"
+          },
+          {
+            "bucket": "category",
+            "action": "choose category",
+            "detail": "T3L0FABD81A ADJACENT A -> Dining and takeaways"
+          },
+          {
+            "bucket": "category",
+            "action": "open category picker",
+            "detail": "T3L0FABD81A ADJACENT B"
+          },
+          {
+            "bucket": "category",
+            "action": "choose category",
+            "detail": "T3L0FABD81A ADJACENT B -> Travel"
+          },
+          {
+            "bucket": "commit",
+            "action": "commit import",
+            "detail": "ordinary import commit, excluded from classification"
+          },
+          {
+            "bucket": "verification",
+            "action": "open statement transactions",
+            "detail": "http://localhost:3100/imports/aec64968-5a7c-42e5-b873-f35d85c68aa7"
+          }
+        ]
+      }
+    }
+  ],
+  "limits": [
+    "Setup used the real backend API, not direct database inserts.",
+    "Each case has distinct synthetic descriptions so one committed case cannot suppress another through the customer-scoped duplicate policy.",
+    "The native category picker is opened by a pointer click and the option is then selected programmatically; the browser automation cannot click the operating-system popup.",
+    "Reviews are prepared one case at a time; the measured review is committed by the browser before the next case is prepared."
+  ],
+  "base_url": "http://localhost:3100",
+  "harness": "Temporary Phase 1 harness: the current workflow is driven through the existing review category selects and the Transactions single-row category confirmation. The alternate 3100/3101 origin is operator-approved."
+}

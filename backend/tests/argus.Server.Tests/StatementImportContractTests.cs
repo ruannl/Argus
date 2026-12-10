@@ -940,6 +940,488 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
     }
 
     [Fact]
+    public async Task CategoryOnlyMultiRowAssignmentWritesExactlyItsExplicitTargets()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var categoryBody = await BodyAsync(await SendAsync(Get("/v1/finance/categories", session: session)));
+        Guid CategoryId(string name) =>
+            categoryBody.GetProperty("categories").EnumerateArray()
+                .Single(item => item.GetProperty("display_name").GetString() == name)
+                .GetProperty("id").GetGuid();
+        var groceries = CategoryId("Groceries");
+        var dining = CategoryId("Dining and takeaways");
+        var travel = CategoryId("Travel");
+
+        var tagResponse = await SendAsync(Post("/v1/finance/merchant-tags", Json(new { display_name = "Multi scope tag" }), session: session));
+        Assert.Equal(HttpStatusCode.Created, tagResponse.StatusCode);
+        var tagId = (await BodyAsync(tagResponse)).GetProperty("id").GetGuid();
+        var neighborDescription = "Multi neighbor market";
+        var aliasResponse = await SendAsync(Post("/v1/finance/merchant-aliases", Json(new
+        {
+            display_alias = neighborDescription,
+            merchant_tag_id = tagId,
+            category_id = groceries,
+        }), session: session));
+        Assert.Equal(HttpStatusCode.Created, aliasResponse.StatusCode);
+        var aliasId = (await BodyAsync(aliasResponse)).GetProperty("id").GetGuid();
+
+        var config = new
+        {
+            format = "generic",
+            header_line = 1,
+            delimiter = ",",
+            date_format = "yyyy-MM-dd",
+            decimal_separator = ".",
+            thousands_separator = "none",
+            amount_mode = "signed",
+            date_column = 0,
+            description_column = 1,
+            amount_column = 2,
+            direction = "normal",
+        };
+        var review = await PrepareAsync(
+            session,
+            accountId,
+            System.Text.Encoding.UTF8.GetBytes("Date,Description,Amount\n2025-01-02,Multi neighbor market,-10.00\n2025-01-03,Multi target one,-20.00\n2025-01-04,Multi target two,-30.00\n"),
+            new DateOnly(2025, 1, 1),
+            new DateOnly(2025, 1, 31),
+            sourceKind: "generic_csv",
+            parserConfig: config);
+        var reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
+        var rows = Rows(review);
+        var neighbor = rows.Single(row => row.GetProperty("description").GetString() == neighborDescription);
+        var targetOne = rows.Single(row => row.GetProperty("description").GetString() == "Multi target one");
+        var targetTwo = rows.Single(row => row.GetProperty("description").GetString() == "Multi target two");
+        Assert.Equal(groceries, neighbor.GetProperty("suggested_category_id").GetGuid());
+        Assert.Equal(1, review.GetProperty("summary").GetProperty("categorised_count").GetInt32());
+        var neighborRaw = neighbor.GetRawText();
+
+        var aliasUpdate = await SendAsync(Patch($"/v1/finance/merchant-aliases/{aliasId}", Json(new
+        {
+            display_alias = neighborDescription,
+            merchant_tag_id = tagId,
+            category_id = travel,
+        }), session: session));
+        Assert.Equal(HttpStatusCode.OK, aliasUpdate.StatusCode);
+
+        var setBoth = await SendAsync(Patch($"{ReviewsPath}/{reviewId}", Json(new
+        {
+            expected_review_version = Version(review),
+            decisions = new[]
+            {
+                new { row_id = targetOne.GetProperty("row_id").GetGuid(), selected_category_id = dining },
+                new { row_id = targetTwo.GetProperty("row_id").GetGuid(), selected_category_id = dining },
+            },
+        }), session: session));
+        Assert.Equal(HttpStatusCode.OK, setBoth.StatusCode);
+        var setSummary = await BodyAsync(setBoth);
+        Assert.Equal(Version(review) + 1, Version(setSummary));
+
+        var after = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+        var afterRows = Rows(after);
+        Assert.Equal(neighborRaw, afterRows.Single(row => row.GetProperty("description").GetString() == neighborDescription).GetRawText());
+        foreach (var description in new[] { "Multi target one", "Multi target two" })
+        {
+            var row = afterRows.Single(item => item.GetProperty("description").GetString() == description);
+            Assert.Equal(dining, row.GetProperty("selected_category_id").GetGuid());
+            Assert.True(row.GetProperty("category_decided").GetBoolean());
+        }
+        Assert.Equal(3, after.GetProperty("summary").GetProperty("categorised_count").GetInt32());
+        Assert.NotEqual(Hash(review), Hash(after));
+    }
+
+    [Fact]
+    public async Task CategoryOnlyPatchWritesOnlyExplicitTargetsAndPreservesNeighborEvidence()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var categoryBody = await BodyAsync(await SendAsync(Get("/v1/finance/categories", session: session)));
+        Guid CategoryId(string name) =>
+            categoryBody.GetProperty("categories").EnumerateArray()
+                .Single(item => item.GetProperty("display_name").GetString() == name)
+                .GetProperty("id").GetGuid();
+        var groceries = CategoryId("Groceries");
+        var dining = CategoryId("Dining and takeaways");
+        var travel = CategoryId("Travel");
+
+        var tagResponse = await SendAsync(Post("/v1/finance/merchant-tags", Json(new { display_name = "Category scope tag" }), session: session));
+        Assert.Equal(HttpStatusCode.Created, tagResponse.StatusCode);
+        var tagId = (await BodyAsync(tagResponse)).GetProperty("id").GetGuid();
+
+        var neighborDescription = "Neighbor market scope";
+        var targetDescription = "Target market scope";
+        var aliasResponse = await SendAsync(Post("/v1/finance/merchant-aliases", Json(new
+        {
+            display_alias = neighborDescription,
+            merchant_tag_id = tagId,
+            category_id = groceries,
+        }), session: session));
+        Assert.Equal(HttpStatusCode.Created, aliasResponse.StatusCode);
+        var aliasId = (await BodyAsync(aliasResponse)).GetProperty("id").GetGuid();
+
+        var targetAliasResponse = await SendAsync(Post("/v1/finance/merchant-aliases", Json(new
+        {
+            display_alias = targetDescription,
+            merchant_tag_id = tagId,
+            category_id = travel,
+        }), session: session));
+        Assert.Equal(HttpStatusCode.Created, targetAliasResponse.StatusCode);
+        var targetAliasId = (await BodyAsync(targetAliasResponse)).GetProperty("id").GetGuid();
+
+        var config = new
+        {
+            format = "generic",
+            header_line = 1,
+            delimiter = ",",
+            date_format = "yyyy-MM-dd",
+            decimal_separator = ".",
+            thousands_separator = "none",
+            amount_mode = "signed",
+            date_column = 0,
+            description_column = 1,
+            amount_column = 2,
+            direction = "normal",
+        };
+        var csv = "Date,Description,Amount\n" +
+                  $"2025-01-02,{neighborDescription},-10.00\n" +
+                  $"2025-01-03,{targetDescription},-20.00\n";
+        var review = await PrepareAsync(session, accountId, System.Text.Encoding.UTF8.GetBytes(csv), new DateOnly(2025, 1, 1), new DateOnly(2025, 1, 31), sourceKind: "generic_csv", parserConfig: config);
+        var reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
+        var beforeRows = Rows(review);
+        var neighborBefore = beforeRows.Single(row => row.GetProperty("description").GetString() == neighborDescription);
+        var targetBefore = beforeRows.Single(row => row.GetProperty("description").GetString() == targetDescription);
+        var neighborRowId = neighborBefore.GetProperty("row_id").GetGuid();
+        var targetRowId = targetBefore.GetProperty("row_id").GetGuid();
+        Assert.Equal(groceries, neighborBefore.GetProperty("suggested_category_id").GetGuid());
+        Assert.Equal(travel, targetBefore.GetProperty("suggested_category_id").GetGuid());
+        Assert.Contains(tagId, neighborBefore.GetProperty("suggested_tag_ids").EnumerateArray().Select(value => value.GetGuid()));
+        Assert.Equal(2, review.GetProperty("summary").GetProperty("categorised_count").GetInt32());
+        var neighborRawBefore = neighborBefore.GetRawText();
+        var neighborUpdatedBefore = await StringScalarAsync($"SELECT updated_at::text FROM import_review_rows WHERE row_id = '{neighborRowId}'");
+
+        // Change the alias evidence after preparation. The legacy whole-review
+        // refresh would rewrite the neighbor's stored suggestion; the isolated
+        // lane must leave it exactly as prepared.
+        var aliasUpdate = await SendAsync(Patch($"/v1/finance/merchant-aliases/{aliasId}", Json(new
+        {
+            display_alias = neighborDescription,
+            merchant_tag_id = tagId,
+            category_id = dining,
+        }), session: session));
+        Assert.Equal(HttpStatusCode.OK, aliasUpdate.StatusCode);
+
+        var setTarget = await SendAsync(Patch($"{ReviewsPath}/{reviewId}", Json(new
+        {
+            expected_review_version = Version(review),
+            decisions = new[] { new { row_id = targetRowId, selected_category_id = dining } },
+        }), session: session));
+        Assert.Equal(HttpStatusCode.OK, setTarget.StatusCode);
+        var setSummary = await BodyAsync(setTarget);
+        Assert.Equal(Version(review) + 1, Version(setSummary));
+        var afterSet = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+        var afterSetRows = Rows(afterSet);
+        var neighborAfterSet = afterSetRows.Single(row => row.GetProperty("description").GetString() == neighborDescription);
+        var targetAfterSet = afterSetRows.Single(row => row.GetProperty("description").GetString() == targetDescription);
+        Assert.Equal(neighborRawBefore, neighborAfterSet.GetRawText());
+        Assert.Equal(neighborUpdatedBefore, await StringScalarAsync($"SELECT updated_at::text FROM import_review_rows WHERE row_id = '{neighborRowId}'"));
+        Assert.Equal(dining, targetAfterSet.GetProperty("selected_category_id").GetGuid());
+        Assert.True(targetAfterSet.GetProperty("category_decided").GetBoolean());
+        Assert.Equal(travel, targetAfterSet.GetProperty("suggested_category_id").GetGuid());
+        Assert.Equal(2, afterSet.GetProperty("summary").GetProperty("categorised_count").GetInt32());
+        Assert.NotEqual(Hash(review), Hash(afterSet));
+
+        // Change the other row's evidence again, then Clear only the neighbor.
+        var targetAliasUpdate = await SendAsync(Patch($"/v1/finance/merchant-aliases/{targetAliasId}", Json(new
+        {
+            display_alias = targetDescription,
+            merchant_tag_id = tagId,
+            category_id = dining,
+        }), session: session));
+        Assert.Equal(HttpStatusCode.OK, targetAliasUpdate.StatusCode);
+
+        var clearNeighbor = await SendAsync(Patch($"{ReviewsPath}/{reviewId}", Json(new
+        {
+            expected_review_version = Version(afterSet),
+            decisions = new[] { new { row_id = neighborRowId, selected_category_id = (Guid?)null } },
+        }), session: session));
+        Assert.Equal(HttpStatusCode.OK, clearNeighbor.StatusCode);
+        var afterClear = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+        var neighborAfterClear = Rows(afterClear).Single(row => row.GetProperty("description").GetString() == neighborDescription);
+        var targetAfterClear = Rows(afterClear).Single(row => row.GetProperty("description").GetString() == targetDescription);
+        Assert.Equal(JsonValueKind.Null, neighborAfterClear.GetProperty("selected_category_id").ValueKind);
+        Assert.True(neighborAfterClear.GetProperty("category_decided").GetBoolean());
+        Assert.Equal(targetAfterSet.GetRawText(), targetAfterClear.GetRawText());
+        Assert.Equal(groceries, neighborAfterClear.GetProperty("suggested_category_id").GetGuid());
+
+        // Change the target's evidence again, then Restore the neighbor.
+        // Restore copies the neighbor's stored suggestion at preparation
+        // (Groceries), never a replacement alias.
+        var targetAliasUpdateAgain = await SendAsync(Patch($"/v1/finance/merchant-aliases/{targetAliasId}", Json(new
+        {
+            display_alias = targetDescription,
+            merchant_tag_id = tagId,
+            category_id = groceries,
+        }), session: session));
+        Assert.Equal(HttpStatusCode.OK, targetAliasUpdateAgain.StatusCode);
+
+        var aliasUpdateAgain = await SendAsync(Patch($"/v1/finance/merchant-aliases/{aliasId}", Json(new
+        {
+            display_alias = neighborDescription,
+            merchant_tag_id = tagId,
+            category_id = travel,
+        }), session: session));
+        Assert.Equal(HttpStatusCode.OK, aliasUpdateAgain.StatusCode);
+
+        var restoreNeighbor = await SendAsync(Patch($"{ReviewsPath}/{reviewId}", Json(new
+        {
+            expected_review_version = Version(afterClear),
+            decisions = new[] { new { row_id = neighborRowId, reset_category_to_suggestion = true } },
+        }), session: session));
+        Assert.Equal(HttpStatusCode.OK, restoreNeighbor.StatusCode);
+        var afterRestore = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+        var neighborAfterRestore = Rows(afterRestore).Single(row => row.GetProperty("description").GetString() == neighborDescription);
+        var targetAfterRestore = Rows(afterRestore).Single(row => row.GetProperty("description").GetString() == targetDescription);
+        Assert.Equal(groceries, neighborAfterRestore.GetProperty("suggested_category_id").GetGuid());
+        Assert.Equal(groceries, neighborAfterRestore.GetProperty("selected_category_id").GetGuid());
+        Assert.False(neighborAfterRestore.GetProperty("category_decided").GetBoolean());
+        Assert.Equal(targetAfterSet.GetRawText(), targetAfterRestore.GetRawText());
+        Assert.Equal(neighborRawBefore, neighborAfterRestore.GetRawText());
+
+        // Explicit refresh remains the independent evidence path: it recomputes
+        // the current aliases (neighbor Travel, target Groceries) while keeping
+        // the target's deliberate Dining decision.
+        var refresh = await SendAsync(Post($"{ReviewsPath}/{reviewId}/refresh", Json(new { expected_review_version = Version(afterRestore) }), session: session));
+        Assert.Equal(HttpStatusCode.OK, refresh.StatusCode);
+        var afterRefresh = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+        var refreshedRows = Rows(afterRefresh);
+        var neighborAfterRefresh = refreshedRows.Single(row => row.GetProperty("description").GetString() == neighborDescription);
+        var targetAfterRefresh = refreshedRows.Single(row => row.GetProperty("description").GetString() == targetDescription);
+        Assert.Equal(travel, neighborAfterRefresh.GetProperty("suggested_category_id").GetGuid());
+        Assert.Equal(travel, neighborAfterRefresh.GetProperty("selected_category_id").GetGuid());
+        Assert.False(neighborAfterRefresh.GetProperty("category_decided").GetBoolean());
+        Assert.Equal(groceries, targetAfterRefresh.GetProperty("suggested_category_id").GetGuid());
+        Assert.Equal(dining, targetAfterRefresh.GetProperty("selected_category_id").GetGuid());
+        Assert.True(targetAfterRefresh.GetProperty("category_decided").GetBoolean());
+
+        // Accepting the displayed UUID when it is already selected still needs
+        // the version and deliberate provenance to move.
+        var acceptSame = await SendAsync(Patch($"{ReviewsPath}/{reviewId}", Json(new
+        {
+            expected_review_version = Version(afterRefresh),
+            decisions = new[] { new { row_id = neighborRowId, selected_category_id = travel } },
+        }), session: session));
+        Assert.Equal(HttpStatusCode.OK, acceptSame.StatusCode);
+        var accepted = await BodyAsync(acceptSame);
+        Assert.Equal(Version(afterRefresh) + 1, Version(accepted));
+        var afterAccept = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+        var neighborAfterAccept = Rows(afterAccept).Single(row => row.GetProperty("description").GetString() == neighborDescription);
+        var targetAfterAccept = Rows(afterAccept).Single(row => row.GetProperty("description").GetString() == targetDescription);
+        Assert.Equal(travel, neighborAfterAccept.GetProperty("selected_category_id").GetGuid());
+        Assert.True(neighborAfterAccept.GetProperty("category_decided").GetBoolean());
+        Assert.Equal(targetAfterRefresh.GetRawText(), targetAfterAccept.GetRawText());
+    }
+
+    [Fact]
+    public async Task CategoryOnlyPatchValidationFailuresLeaveTheReviewUnchanged()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var categoryBody = await BodyAsync(await SendAsync(Get("/v1/finance/categories", session: session)));
+        Guid CategoryId(string name) =>
+            categoryBody.GetProperty("categories").EnumerateArray()
+                .Single(item => item.GetProperty("display_name").GetString() == name)
+                .GetProperty("id").GetGuid();
+        var dining = CategoryId("Dining and takeaways");
+        var uncategorised = CategoryId("Uncategorised");
+
+        var config = new
+        {
+            format = "generic",
+            header_line = 1,
+            delimiter = ",",
+            date_format = "yyyy-MM-dd",
+            decimal_separator = ".",
+            thousands_separator = "none",
+            amount_mode = "signed",
+            date_column = 0,
+            description_column = 1,
+            amount_column = 2,
+            direction = "normal",
+        };
+        var review = await PrepareAsync(
+            session,
+            accountId,
+            System.Text.Encoding.UTF8.GetBytes("Date,Description,Amount\n2025-01-02,First scope row,-10.00\n2025-01-03,Second scope row,-20.00\n"),
+            new DateOnly(2025, 1, 1),
+            new DateOnly(2025, 1, 31),
+            sourceKind: "generic_csv",
+            parserConfig: config);
+        var reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
+        var rows = Rows(review);
+        var firstRow = rows[0].GetProperty("row_id").GetGuid();
+        var secondRow = rows[1].GetProperty("row_id").GetGuid();
+        var rowsBefore = string.Join('\n', rows.Select(row => row.GetRawText()));
+
+        async Task AssertUnchangedAsync()
+        {
+            var reread = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+            Assert.Equal(Version(review), reread.GetProperty("summary").GetProperty("version").GetInt32());
+            Assert.Equal(Hash(review), reread.GetProperty("summary").GetProperty("summary_hash").GetString());
+            Assert.Equal(rowsBefore, string.Join('\n', Rows(reread).Select(row => row.GetRawText())));
+        }
+
+        FutureFailure missing = new(
+            HttpStatusCode.BadRequest,
+            "invalid_request",
+            new { expected_review_version = Version(review), decisions = new[] { new { row_id = Guid.NewGuid(), selected_category_id = dining } } });
+        await AssertFailureAsync(missing);
+        await AssertUnchangedAsync();
+
+        await AssertFailureAsync(new(
+            HttpStatusCode.BadRequest,
+            "invalid_request",
+            new { expected_review_version = Version(review), decisions = new[] { new { row_id = firstRow, selected_category_id = dining }, new { row_id = firstRow, selected_category_id = dining } } }));
+        await AssertUnchangedAsync();
+
+        await AssertFailureAsync(new(
+            HttpStatusCode.Conflict,
+            "version_conflict",
+            new { expected_review_version = Version(review) - 1, decisions = new[] { new { row_id = firstRow, selected_category_id = dining } } }));
+        await AssertUnchangedAsync();
+
+        await AssertFailureAsync(new(
+            HttpStatusCode.Conflict,
+            "category_unavailable",
+            new { expected_review_version = Version(review), decisions = new[] { new { row_id = firstRow, selected_category_id = dining }, new { row_id = secondRow, selected_category_id = Guid.NewGuid() } } }));
+        await AssertUnchangedAsync();
+
+        await AssertFailureAsync(new(
+            HttpStatusCode.Conflict,
+            "category_unavailable",
+            new { expected_review_version = Version(review), decisions = new[] { new { row_id = firstRow, selected_category_id = uncategorised } } }));
+        await AssertUnchangedAsync();
+
+        var (otherSession, _) = await NewCustomerAsync();
+        var otherCategories = await BodyAsync(await SendAsync(Get("/v1/finance/categories", session: otherSession)));
+        var foreignCategory = otherCategories.GetProperty("categories").EnumerateArray()
+            .Single(item => item.GetProperty("display_name").GetString() == "Groceries").GetProperty("id").GetGuid();
+        await AssertFailureAsync(new(
+            HttpStatusCode.Conflict,
+            "category_unavailable",
+            new { expected_review_version = Version(review), decisions = new[] { new { row_id = firstRow, selected_category_id = foreignCategory } } }));
+        await AssertUnchangedAsync();
+
+        var created = await BodyAsync(await SendAsync(Post("/v1/finance/categories", Json(new { display_name = "Scope archived category", kind = "Expense" }), session: session)));
+        var archivedCategory = created.GetProperty("id").GetGuid();
+        var archive = await SendAsync(Post($"/v1/finance/categories/{archivedCategory}/archive", "{}", session: session));
+        Assert.Equal(HttpStatusCode.OK, archive.StatusCode);
+        await AssertFailureAsync(new(
+            HttpStatusCode.Conflict,
+            "category_unavailable",
+            new { expected_review_version = Version(review), decisions = new[] { new { row_id = firstRow, selected_category_id = archivedCategory } } }));
+        await AssertUnchangedAsync();
+
+        var createdDeleted = await BodyAsync(await SendAsync(Post("/v1/finance/categories", Json(new { display_name = "Scope deleted category", kind = "Expense" }), session: session)));
+        var deletedCategory = createdDeleted.GetProperty("id").GetGuid();
+        var delete = await SendAsync(Delete($"/v1/finance/categories/{deletedCategory}", session: session));
+        Assert.Equal(HttpStatusCode.OK, delete.StatusCode);
+        await AssertFailureAsync(new(
+            HttpStatusCode.Conflict,
+            "category_unavailable",
+            new { expected_review_version = Version(review), decisions = new[] { new { row_id = firstRow, selected_category_id = deletedCategory } } }));
+        await AssertUnchangedAsync();
+
+        var otherAccount = await CreateAccountAsync(otherSession);
+        var otherReview = await PrepareAsync(
+            otherSession,
+            otherAccount,
+            System.Text.Encoding.UTF8.GetBytes("Date,Description,Amount\n2025-01-02,Foreign review row,-10.00\n"),
+            new DateOnly(2025, 1, 1),
+            new DateOnly(2025, 1, 31),
+            sourceKind: "generic_csv",
+            parserConfig: config);
+        var foreignRow = Rows(otherReview)[0].GetProperty("row_id").GetGuid();
+        await AssertFailureAsync(new(
+            HttpStatusCode.BadRequest,
+            "invalid_request",
+            new { expected_review_version = Version(review), decisions = new[] { new { row_id = foreignRow, selected_category_id = dining } } }));
+        await AssertUnchangedAsync();
+
+        var validAfterFailures = await SendAsync(Patch($"{ReviewsPath}/{reviewId}", Json(new
+        {
+            expected_review_version = Version(review),
+            decisions = new[] { new { row_id = firstRow, selected_category_id = dining } },
+        }), session: session));
+        Assert.Equal(HttpStatusCode.OK, validAfterFailures.StatusCode);
+        var validSummary = await BodyAsync(validAfterFailures);
+        Assert.Equal(Version(review) + 1, Version(validSummary));
+        var validReview = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+        Assert.Equal(dining, Rows(validReview).Single(row => row.GetProperty("row_id").GetGuid() == firstRow).GetProperty("selected_category_id").GetGuid());
+        Assert.Equal(1, validReview.GetProperty("summary").GetProperty("categorised_count").GetInt32());
+
+        async Task AssertFailureAsync(FutureFailure failure)
+        {
+            var response = await SendAsync(Patch($"{ReviewsPath}/{reviewId}", Json(failure.Body), session: session));
+            Assert.Equal(failure.Status, response.StatusCode);
+            Assert.Equal(failure.Kind, await ErrorKindAsync(response));
+        }
+    }
+
+    [Fact]
+    public async Task CategoryOnlyPatchRejectsCategoryArchivedBeforeCommit()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var config = new
+        {
+            format = "generic",
+            header_line = 1,
+            delimiter = ",",
+            date_format = "yyyy-MM-dd",
+            decimal_separator = ".",
+            thousands_separator = "none",
+            amount_mode = "signed",
+            date_column = 0,
+            description_column = 1,
+            amount_column = 2,
+            direction = "normal",
+        };
+        var review = await PrepareAsync(
+            session,
+            accountId,
+            System.Text.Encoding.UTF8.GetBytes("Date,Description,Amount\n2025-01-02,Commit scope row,-10.00\n"),
+            new DateOnly(2025, 1, 1),
+            new DateOnly(2025, 1, 31),
+            sourceKind: "generic_csv",
+            parserConfig: config);
+        var reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
+        var rowId = Rows(review)[0].GetProperty("row_id").GetGuid();
+        var created = await BodyAsync(await SendAsync(Post("/v1/finance/categories", Json(new { display_name = "Commit scope category", kind = "Expense" }), session: session)));
+        var categoryId = created.GetProperty("id").GetGuid();
+
+        var patch = await SendAsync(Patch($"{ReviewsPath}/{reviewId}", Json(new
+        {
+            expected_review_version = Version(review),
+            decisions = new[] { new { row_id = rowId, selected_category_id = categoryId } },
+        }), session: session));
+        Assert.Equal(HttpStatusCode.OK, patch.StatusCode);
+        var patched = await BodyAsync(patch);
+
+        var archive = await SendAsync(Post($"/v1/finance/categories/{categoryId}/archive", "{}", session: session));
+        Assert.Equal(HttpStatusCode.OK, archive.StatusCode);
+
+        var commit = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(CommitBody(patched)), session: session));
+        Assert.Equal(HttpStatusCode.Conflict, commit.StatusCode);
+        Assert.Equal("category_unavailable", await ErrorKindAsync(commit));
+        Assert.Equal(0L, await CountRowsAsync("statement_imports"));
+        Assert.Equal(0L, await CountRowsAsync("transactions"));
+        Assert.Equal(1L, await CountRowsAsync("import_reviews"));
+    }
+
+    private sealed record FutureFailure(HttpStatusCode Status, string Kind, object Body);
+
+    [Fact]
     public async Task NearMatchIsAWarningAndDoesNotSuppress()
     {
         var (session, _) = await NewCustomerAsync();
@@ -2739,6 +3221,42 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
 
         var retried = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(CommitBody(review)), session: session));
         Assert.Equal(HttpStatusCode.Created, retried.StatusCode);
+    }
+
+    [Fact]
+    public async Task DeletedReceiptDoesNotProveTheExactCommitTuple()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var file = StatementFixtureBuilder.BuildFnbCsv(3, chequeAccount: false).Bytes;
+        var review = await PrepareAsync(session, accountId, file, new DateOnly(2024, 1, 1), new DateOnly(2024, 1, 31));
+        var reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
+
+        var commit = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(CommitBody(review)), session: session));
+        Assert.Equal(HttpStatusCode.Created, commit.StatusCode);
+        var statementId = (await BodyAsync(commit)).GetProperty("statement").GetProperty("id").GetGuid();
+        var detail = await BodyAsync(await SendAsync(Get($"{ImportsPath}/{statementId}", session: session)));
+        int version = detail.GetProperty("statement").GetProperty("version").GetInt32();
+        long expectedCount = detail.GetProperty("expected_transaction_count").GetInt64();
+        var deleted = await SendAsync(DeleteJson($"{ImportsPath}/{statementId}", Json(new { expected_version = version, expected_transaction_count = expectedCount, confirm = true }), session: session));
+        Assert.Equal(HttpStatusCode.OK, deleted.StatusCode);
+
+        var sameAttempt = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(CommitBody(review)), session: session));
+        Assert.Equal(HttpStatusCode.Gone, sameAttempt.StatusCode);
+        Assert.Equal("import_deleted", await ErrorKindAsync(sameAttempt));
+
+        // The deleted marker is checked before the digit. A different tuple
+        // receives the same answer, so the client must not treat it as proof
+        // that this exact attempt was the one committed.
+        var differentAttempt = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(new
+        {
+            expected_review_version = Version(review) + 1,
+            confirmed_summary_hash = "different-hash",
+        }), session: session));
+        Assert.Equal(HttpStatusCode.Gone, differentAttempt.StatusCode);
+        Assert.Equal("import_deleted", await ErrorKindAsync(differentAttempt));
+        Assert.Equal(0L, await CountRowsAsync("statement_imports"));
+        Assert.Equal(0L, await CountRowsAsync("transactions"));
     }
 
     [Fact]

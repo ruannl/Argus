@@ -22,6 +22,7 @@ import {
   getBudgetPlan,
   getCategoryBudgetImpact,
   getCurrentAccount,
+  getImportReviewOwnership,
   getTransaction,
   getTransactionOperation,
   listCategories,
@@ -32,6 +33,7 @@ import {
   loginAccount,
   logoutSession,
   patchTransaction,
+  patchImportReview,
   prepareImportReview,
   prepareTransactionOperation,
   queryBudget,
@@ -1163,17 +1165,261 @@ describe("server import client", () => {
   });
 
   it("maps a replayed commit and sends the confirmation body", async () => {
+    const statement = {
+      id: "00000000-0000-0000-0000-000000000010",
+      version: 1,
+      total_rows: 2,
+      imported_count: 2,
+    };
     fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ replayed: true, statement: {} }), { status: 200 }),
+      new Response(JSON.stringify({ replayed: true, statement }), { status: 200 }),
     );
 
     await expect(commitImportReview("opaque-session-token", "review", 3, "hash")).resolves.toEqual({
       ok: true,
-      value: { replayed: true, statement: {} },
+      value: { replayed: true, statement },
     });
     expect(fetchMock.mock.calls[0][1]?.body).toBe(
       JSON.stringify({ expected_review_version: 3, confirmed_summary_hash: "hash" }),
     );
+  });
+
+  it("only proves review ownership from a matching well-formed 200 or a typed expiry", async () => {
+    const reviewId = "00000000-0000-0000-0000-000000000001";
+    const summary = {
+      id: reviewId,
+      financial_account_id: "00000000-0000-0000-0000-000000000002",
+      source_kind: "fnb_csv",
+      start_date: null,
+      end_date: null,
+      version: 1,
+      status: "Prepared",
+      expires_at: "2030-01-02T00:00:00.0000000Z",
+      total_rows: 1,
+      imported_count: 1,
+      suppressed_count: 0,
+      skipped_count: 0,
+      invalid_unskipped_count: 0,
+      within_file_pending_count: 0,
+      possible_duplicate_count: 0,
+      exact_override_count: 0,
+      categorised_count: 0,
+      statement_override: false,
+      statement_override_count: 0,
+      summary_hash: "a".repeat(64),
+    };
+
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ summary }), { status: 200 }));
+    await expect(getImportReviewOwnership("opaque-session-token", reviewId)).resolves.toBe("owned");
+
+    for (const status of [201, 202, 206]) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ summary }), { status }));
+      await expect(getImportReviewOwnership("opaque-session-token", reviewId)).resolves.toBe(
+        "ambiguous",
+      );
+    }
+
+    for (const body of [
+      null,
+      { summary: { ...summary, id: "00000000-0000-0000-0000-000000000099" } },
+    ]) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body), { status: 200 }));
+      await expect(getImportReviewOwnership("opaque-session-token", reviewId)).resolves.toBe(
+        "ambiguous",
+      );
+    }
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "review_expired" }), { status: 410 }),
+    );
+    await expect(getImportReviewOwnership("opaque-session-token", reviewId)).resolves.toBe(
+      "expired",
+    );
+
+    for (const [status, body] of [
+      [410, "not-json"],
+      [410, JSON.stringify({ error: "not_found" })],
+      [500, JSON.stringify({ error: "review_expired" })],
+      [404, JSON.stringify({ error: "not_found" })],
+    ] as const) {
+      fetchMock.mockResolvedValueOnce(new Response(body, { status }));
+      await expect(getImportReviewOwnership("opaque-session-token", reviewId)).resolves.toBe(
+        "ambiguous",
+      );
+    }
+
+    fetchMock.mockRejectedValueOnce(new Error("transport"));
+    await expect(getImportReviewOwnership("opaque-session-token", reviewId)).resolves.toBe(
+      "ambiguous",
+    );
+  });
+
+  it("requires a well-formed commit receipt before treating a commit as successful", async () => {
+    const cases: unknown[] = [
+      "not json",
+      { replayed: false },
+      { replayed: false, statement: {} },
+      {
+        replayed: false,
+        statement: { id: "not-a-uuid", version: 1, total_rows: 1, imported_count: 1 },
+      },
+      { replayed: true, statement: { id: "00000000-0000-0000-0000-000000000010" } },
+    ];
+
+    for (const body of cases) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(typeof body === "string" ? body : JSON.stringify(body), { status: 201 }),
+      );
+      await expect(
+        commitImportReview("opaque-session-token", "review", 3, "hash"),
+      ).resolves.toEqual({ ok: false, kind: "unavailable" });
+    }
+  });
+
+  it("only treats a body-confirmed commit result as a definitive outcome", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("not json", { status: 410 }));
+    await expect(commitImportReview("opaque-session-token", "review", 3, "hash")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    fetchMock.mockResolvedValueOnce(new Response("not json", { status: 404 }));
+    await expect(commitImportReview("opaque-session-token", "review", 3, "hash")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "review_expired" }), { status: 410 }),
+    );
+    await expect(commitImportReview("opaque-session-token", "review", 3, "hash")).resolves.toEqual({
+      ok: false,
+      kind: "review_expired",
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "import_deleted" }), { status: 410 }),
+    );
+    await expect(commitImportReview("opaque-session-token", "review", 3, "hash")).resolves.toEqual({
+      ok: false,
+      kind: "import_deleted",
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "not_found" }), { status: 404 }),
+    );
+    await expect(commitImportReview("opaque-session-token", "review", 3, "hash")).resolves.toEqual({
+      ok: false,
+      kind: "not_found",
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "idempotency_conflict" }), { status: 409 }),
+    );
+    await expect(commitImportReview("opaque-session-token", "review", 3, "hash")).resolves.toEqual({
+      ok: false,
+      kind: "idempotency_conflict",
+    });
+
+    fetchMock.mockResolvedValueOnce(new Response("throttled", { status: 429 }));
+    await expect(commitImportReview("opaque-session-token", "review", 3, "hash")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    // A known error word with the wrong status is not an authoritative result.
+    for (const [status, error] of [
+      [500, "not_found"],
+      [404, "import_deleted"],
+      [410, "not_found"],
+      [409, "review_expired"],
+    ] as const) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error }), { status }));
+      await expect(
+        commitImportReview("opaque-session-token", "review", 3, "hash"),
+      ).resolves.toEqual({ ok: false, kind: "unavailable" });
+    }
+  });
+
+  it("marks a backend 401 as an access interruption", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("unauthorized", { status: 401 }));
+    await expect(commitImportReview("opaque-session-token", "review", 3, "hash")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+      authRequired: true,
+    });
+
+    fetchMock.mockResolvedValueOnce(new Response("unauthorized", { status: 401 }));
+    await expect(patchImportReview("opaque-session-token", "review", 3, [])).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+      authRequired: true,
+    });
+  });
+
+  it("requires a well-formed review summary from a category patch", async () => {
+    const summary = {
+      id: "00000000-0000-0000-0000-000000000001",
+      financial_account_id: "00000000-0000-0000-0000-000000000002",
+      source_kind: "fnb_csv",
+      start_date: "2024-01-01",
+      end_date: "2024-01-31",
+      version: 2,
+      status: "Prepared",
+      expires_at: "2030-01-02T00:00:00.0000000Z",
+      total_rows: 2,
+      imported_count: 2,
+      suppressed_count: 0,
+      skipped_count: 0,
+      invalid_unskipped_count: 0,
+      within_file_pending_count: 0,
+      possible_duplicate_count: 0,
+      exact_override_count: 0,
+      categorised_count: 0,
+      statement_override: false,
+      statement_override_count: 0,
+      summary_hash: "a".repeat(64),
+    };
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(summary), { status: 200 }));
+    await expect(
+      patchImportReview("opaque-session-token", "review", 1, [
+        { row_id: "00000000-0000-0000-0000-000000000003", selected_category_id: null },
+      ]),
+    ).resolves.toEqual({ ok: true, value: summary });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ...summary, summary_hash: "not-a-hash", version: "2" }), {
+        status: 200,
+      }),
+    );
+    await expect(patchImportReview("opaque-session-token", "review", 1, [])).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    for (const missing of ["invalid_unskipped_count", "within_file_pending_count"] as const) {
+      const incomplete: Record<string, unknown> = { ...summary };
+      delete incomplete[missing];
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(incomplete), { status: 200 }));
+      await expect(patchImportReview("opaque-session-token", "review", 1, [])).resolves.toEqual({
+        ok: false,
+        kind: "unavailable",
+      });
+    }
+  });
+
+  it("treats a malformed commit success body and a lost reply as unavailable", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("not json", { status: 200 }));
+    await expect(commitImportReview("opaque-session-token", "review", 3, "hash")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    fetchMock.mockRejectedValueOnce(new Error("socket closed after the request was sent"));
+    await expect(commitImportReview("opaque-session-token", "review", 3, "hash")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
   });
 
   it("lists history with account, state, cursor, and limit query values", async () => {

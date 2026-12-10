@@ -9,6 +9,7 @@ import {
   abandonImportReview,
   commitImportReview,
   deleteImportStatement,
+  getImportReviewOwnership,
   patchImportReview,
   refreshImportReview,
   setImportVisibility,
@@ -31,6 +32,19 @@ export type ImportActionResult = {
   statementId?: string;
   replayed?: boolean;
   deletedTransactionCount?: number;
+  /**
+   * The action could not run because the backend session was missing. This is
+   * not a result from the import itself, so callers must not read it as a
+   * failed or committed import.
+   */
+  authRequired?: boolean;
+  /**
+   * A commit check returned the ordinary not-found response, but the current
+   * sign-in cannot read the review either. The response therefore cannot
+   * prove that this attempt did not create an import, and the exact recovery
+   * record must be kept.
+   */
+  ownershipUnverified?: boolean;
 };
 
 const SESSION_EXPIRED_MESSAGE = "Your session has expired. Please sign in again.";
@@ -82,8 +96,18 @@ function failure(kind: ImportErrorKind, existingImportIds?: string[]): ImportAct
   };
 }
 
+function sessionExpired(): ImportActionResult {
+  return {
+    ...failure("unavailable"),
+    message: SESSION_EXPIRED_MESSAGE,
+    authRequired: true,
+  };
+}
+
 function failureFrom(result: ImportRequestResult<unknown>): ImportActionResult {
-  return result.ok ? failure("unavailable") : failure(result.kind, result.existingImportIds);
+  if (result.ok) return failure("unavailable");
+  if (result.authRequired) return sessionExpired();
+  return failure(result.kind, result.existingImportIds);
 }
 
 function revalidateWorkspace() {
@@ -109,7 +133,7 @@ export async function patchImportReviewAction(
 ): Promise<ImportActionResult> {
   const token = await sessionToken();
   if (!token) {
-    return { ...failure("unavailable"), message: SESSION_EXPIRED_MESSAGE };
+    return sessionExpired();
   }
   try {
     const result = await patchImportReview(
@@ -133,7 +157,7 @@ export async function refreshImportReviewAction(
 ): Promise<ImportActionResult> {
   const token = await sessionToken();
   if (!token) {
-    return { ...failure("unavailable"), message: SESSION_EXPIRED_MESSAGE };
+    return sessionExpired();
   }
   try {
     const result = await refreshImportReview(token, reviewId, expectedReviewVersion);
@@ -156,7 +180,7 @@ export async function commitImportReviewAction(
 ): Promise<ImportActionResult> {
   const token = await sessionToken();
   if (!token) {
-    return { ...failure("unavailable"), message: SESSION_EXPIRED_MESSAGE };
+    return sessionExpired();
   }
   try {
     const result = await commitImportReview(
@@ -165,7 +189,15 @@ export async function commitImportReviewAction(
       expectedReviewVersion,
       confirmedSummaryHash,
     );
-    if (!result.ok) return failureFrom(result);
+    if (!result.ok) {
+      if (result.kind === "not_found") {
+        const ownership = await getImportReviewOwnership(token, reviewId);
+        if (ownership === "ambiguous") {
+          return { ...failure("not_found"), ownershipUnverified: true };
+        }
+      }
+      return failureFrom(result);
+    }
     revalidateWorkspace();
     return {
       ok: true,
@@ -187,7 +219,7 @@ export async function abandonImportReviewAction(
 ): Promise<ImportActionResult> {
   const token = await sessionToken();
   if (!token) {
-    return { ...failure("unavailable"), message: SESSION_EXPIRED_MESSAGE };
+    return sessionExpired();
   }
   try {
     const result = await abandonImportReview(token, reviewId, expectedReviewVersion);
@@ -214,7 +246,7 @@ export async function setImportVisibilityAction(
 ): Promise<ImportActionResult> {
   const token = await sessionToken();
   if (!token) {
-    return { ...failure("unavailable"), message: SESSION_EXPIRED_MESSAGE };
+    return sessionExpired();
   }
   try {
     const result = await setImportVisibility(
@@ -243,7 +275,7 @@ export async function deleteImportStatementAction(
 ): Promise<ImportActionResult> {
   const token = await sessionToken();
   if (!token) {
-    return { ...failure("unavailable"), message: SESSION_EXPIRED_MESSAGE };
+    return sessionExpired();
   }
   try {
     const result = await deleteImportStatement(

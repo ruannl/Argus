@@ -116,6 +116,11 @@ function amountLabel(row: TransactionRow): string {
   return `${row.amount} ${row.currency}`;
 }
 
+// Tags and the single classification share one shape so their height and
+// padding stay consistent in the row, in either theme. The narrowest screens
+// keep px-2: wider padding overflows the 320px reflowed record layout.
+const CLASSIFICATION_CHIP_CLASS = "rounded-full border px-2 py-1 font-semibold sm:px-2.5";
+
 function activeCategories(categories: Category[]): Category[] {
   return sortByDisplayName(categories.filter((category) => !category.is_archived));
 }
@@ -205,6 +210,8 @@ export default function TransactionsWorkspace({
   }>({ id: null, value: null, failed: false });
   const [confirmingRowId, setConfirmingRowId] = useState<string | null>(null);
   const [addingSuggestionKey, setAddingSuggestionKey] = useState<string | null>(null);
+  const [acceptingCategoryRowId, setAcceptingCategoryRowId] = useState<string | null>(null);
+  const [inlineSavingRowId, setInlineSavingRowId] = useState<string | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [detail, setDetail] = useState<TransactionDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -1022,9 +1029,61 @@ export default function TransactionsWorkspace({
     [loadRowSuggestions],
   );
 
-  function openSuggestedCategoryEditor(id: string) {
-    if (inlineEditorIdRef.current !== id) {
-      toggleInlineEditor(id);
+  // The row chip accepts the advisory category in one save, mirroring the
+  // suggested-tag chip. The inline editor stays available for any other change.
+  async function acceptRowSuggestedCategory(row: TransactionRow, category: TransactionCategoryRef) {
+    if (
+      inventoryFailed ||
+      loading ||
+      addingSuggestionKey !== null ||
+      confirmingRowId !== null ||
+      acceptingCategoryRowId !== null ||
+      inlineSavingRowId !== null
+    ) {
+      return;
+    }
+    setAcceptingCategoryRowId(row.id);
+    setMessage(null);
+    try {
+      const result = await saveTransactionAction({
+        id: row.id,
+        expected_version: row.version,
+        changes: { category_id: category.id },
+      });
+      if (!result.ok) {
+        if (result.kind === "version_conflict" || result.kind === "not_found") {
+          handleRowStale(
+            row.id,
+            result.kind === "not_found"
+              ? "That transaction no longer exists in your workspace. The list refresh was requested."
+              : "This transaction changed before the suggested category could be applied. The list refresh was requested.",
+          );
+          return;
+        }
+        if (result.kind === "unavailable" || result.kind === "unauthorized") {
+          handleRowStale(
+            row.id,
+            result.kind === "unauthorized"
+              ? "Your session expired. Sign in again before retrying."
+              : "The suggested-category save outcome is uncertain. The list refresh was requested; check the saved value before retrying.",
+          );
+          return;
+        }
+        setMessage({ tone: "error", text: result.message });
+        return;
+      }
+      setMessage({
+        tone: "status",
+        text: `Suggested category “${category.display_name}” accepted.`,
+      });
+      handleRowSaved(result.value.transaction);
+    } catch {
+      handleRowStale(
+        row.id,
+        "The suggested-category save outcome is uncertain. The list refresh was requested; check the saved value before retrying.",
+      );
+    } finally {
+      setAcceptingCategoryRowId(null);
     }
   }
 
@@ -1127,7 +1186,14 @@ export default function TransactionsWorkspace({
   );
 
   async function confirmRowCategory(row: TransactionRow) {
-    if (inventoryFailed || loading || confirmingRowId !== null || addingSuggestionKey !== null) {
+    if (
+      inventoryFailed ||
+      loading ||
+      confirmingRowId !== null ||
+      addingSuggestionKey !== null ||
+      acceptingCategoryRowId !== null ||
+      inlineSavingRowId !== null
+    ) {
       return;
     }
     setConfirmingRowId(row.id);
@@ -1174,7 +1240,14 @@ export default function TransactionsWorkspace({
 
   async function acceptRowSuggestedTag(row: TransactionRow, tag: TransactionTagRef) {
     const key = `${row.id}:${tag.id}`;
-    if (inventoryFailed || loading || addingSuggestionKey !== null || confirmingRowId !== null) {
+    if (
+      inventoryFailed ||
+      loading ||
+      addingSuggestionKey !== null ||
+      confirmingRowId !== null ||
+      acceptingCategoryRowId !== null ||
+      inlineSavingRowId !== null
+    ) {
       return;
     }
     setAddingSuggestionKey(key);
@@ -2064,7 +2137,7 @@ export default function TransactionsWorkspace({
                                 ) : (
                                   sortByDisplayName(row.merchant_tags).map((tag) => (
                                     <span
-                                      className="rounded-full border border-line bg-surface px-2 py-1 font-semibold text-ink"
+                                      className={`${CLASSIFICATION_CHIP_CLASS} border-success-line bg-page text-ink`}
                                       key={tag.id}
                                     >
                                       {tag.display_name}
@@ -2078,12 +2151,14 @@ export default function TransactionsWorkspace({
                                   return (
                                     <button
                                       aria-label={`Add suggested tag ${tag.display_name} for ${row.description || "this transaction"}`}
-                                      className="suggested-tag-chip rounded-full border border-dashed border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold text-suggestion-ink disabled:opacity-60"
+                                      className={`${CLASSIFICATION_CHIP_CLASS} suggested-tag-chip border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink disabled:opacity-60`}
                                       disabled={
                                         inventoryFailed ||
                                         loading ||
                                         addingSuggestionKey !== null ||
-                                        confirmingRowId !== null
+                                        confirmingRowId !== null ||
+                                        acceptingCategoryRowId !== null ||
+                                        inlineSavingRowId !== null
                                       }
                                       key={tag.id}
                                       onClick={() => void acceptRowSuggestedTag(row, tag)}
@@ -2099,40 +2174,66 @@ export default function TransactionsWorkspace({
                             <td data-label="Classification" className={TD_CLASS}>
                               <div className="flex flex-wrap gap-1.5 text-xs">
                                 <span
+                                  data-confirmed={
+                                    row.category_confirmed && row.category.kind !== "Uncategorised"
+                                      ? "true"
+                                      : "false"
+                                  }
                                   className={
                                     !row.category_confirmed
-                                      ? "rounded-full border border-dashed border-warning-line bg-surface px-2 py-1 font-semibold text-ink"
+                                      ? `${CLASSIFICATION_CHIP_CLASS} border-dashed border-warning-line bg-surface text-ink`
                                       : row.category.kind === "Uncategorised"
-                                        ? "rounded-full border border-warning-line bg-surface px-2 py-1 font-semibold text-ink"
-                                        : "rounded-full border border-line bg-surface px-2 py-1 font-semibold text-ink"
+                                        ? `${CLASSIFICATION_CHIP_CLASS} border-warning-line bg-surface text-ink`
+                                        : `${CLASSIFICATION_CHIP_CLASS} border-success-line bg-page text-ink`
+                                  }
+                                  title={
+                                    row.category_confirmed && row.category.kind !== "Uncategorised"
+                                      ? "Confirmed"
+                                      : undefined
                                   }
                                 >
                                   {row.category.kind === "Uncategorised"
                                     ? row.category.display_name
                                     : `${row.category.display_name} (${row.category.kind})`}
                                 </span>
+                                {row.category_confirmed && row.category.kind !== "Uncategorised" ? (
+                                  <span className="sr-only">Confirmed</span>
+                                ) : null}
                                 {categorySuggestion ? (
                                   <button
-                                    aria-label={`Review suggested category ${categorySuggestion.display_name} for ${row.description || "this transaction"}`}
-                                    className="suggested-category-chip rounded-full border border-dashed border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold text-suggestion-ink disabled:opacity-60"
-                                    disabled={inventoryFailed || loading}
-                                    onClick={() => openSuggestedCategoryEditor(row.id)}
-                                    title="Open the inline editor to review and save this suggested category."
+                                    aria-label={`Accept suggested category ${categorySuggestion.display_name} for ${row.description || "this transaction"}`}
+                                    className={`${CLASSIFICATION_CHIP_CLASS} suggested-category-chip border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink disabled:opacity-60`}
+                                    disabled={
+                                      inventoryFailed ||
+                                      loading ||
+                                      addingSuggestionKey !== null ||
+                                      confirmingRowId !== null ||
+                                      acceptingCategoryRowId !== null ||
+                                      inlineSavingRowId !== null
+                                    }
+                                    onClick={() =>
+                                      void acceptRowSuggestedCategory(row, categorySuggestion)
+                                    }
+                                    title="Accept this suggested category. The inline editor stays available for other changes."
                                     type="button"
                                   >
-                                    Suggested: {categorySuggestion.display_name}
+                                    {acceptingCategoryRowId === row.id
+                                      ? "Accepting…"
+                                      : `Suggested: ${categorySuggestion.display_name}`}
                                   </button>
                                 ) : null}
                                 {!row.category_confirmed &&
                                 row.category.kind !== "Uncategorised" ? (
                                   <button
                                     aria-label={`Confirm category ${row.category.display_name} for ${row.description || "this transaction"}`}
-                                    className="category-confirm-button rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold text-suggestion-ink"
+                                    className={`${CLASSIFICATION_CHIP_CLASS} category-confirm-button border-suggestion-line bg-suggestion-soft text-suggestion-ink`}
                                     disabled={
                                       inventoryFailed ||
                                       loading ||
                                       confirmingRowId !== null ||
-                                      addingSuggestionKey !== null
+                                      addingSuggestionKey !== null ||
+                                      acceptingCategoryRowId !== null ||
+                                      inlineSavingRowId !== null
                                     }
                                     onClick={() => void confirmRowCategory(row)}
                                     title="Confirm this category. The inline editor stays available for other changes."
@@ -2141,18 +2242,17 @@ export default function TransactionsWorkspace({
                                     {confirmingRowId === row.id ? "Confirming…" : "Unconfirmed"}
                                   </button>
                                 ) : null}
-                                {row.category_confirmed && row.category.kind !== "Uncategorised" ? (
-                                  <span className="rounded border border-success-line bg-success-soft px-2 py-1 font-semibold text-success-ink">
-                                    Confirmed
-                                  </span>
-                                ) : null}
                                 {row.category.is_archived ? (
-                                  <span className="rounded-full border border-line bg-elevated px-2 py-1 font-semibold text-muted">
+                                  <span
+                                    className={`${CLASSIFICATION_CHIP_CLASS} border-line bg-elevated text-muted`}
+                                  >
                                     Archived category
                                   </span>
                                 ) : null}
                                 {badge ? (
-                                  <span className="rounded-full border border-warning-line bg-warning-soft px-2 py-1 font-semibold text-warning-ink">
+                                  <span
+                                    className={`${CLASSIFICATION_CHIP_CLASS} border-warning-line bg-warning-soft text-warning-ink`}
+                                  >
                                     {badge}
                                   </span>
                                 ) : null}
@@ -2170,7 +2270,13 @@ export default function TransactionsWorkspace({
                                   aria-controls={`inline-editor-${row.id}`}
                                   aria-expanded={inlineEditorId === row.id}
                                   className="rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-50"
-                                  disabled={inventoryFailed}
+                                  disabled={
+                                    inventoryFailed ||
+                                    inlineSavingRowId === row.id ||
+                                    acceptingCategoryRowId !== null ||
+                                    confirmingRowId !== null ||
+                                    addingSuggestionKey !== null
+                                  }
                                   onClick={() => toggleInlineEditor(row.id)}
                                   type="button"
                                 >
@@ -2185,8 +2291,19 @@ export default function TransactionsWorkspace({
                             <tr className={EDITOR_ROW_CLASS} id={`inline-editor-${row.id}`}>
                               <td className="px-4 py-4" colSpan={9}>
                                 <TransactionInlineEditor
+                                  actionsDisabled={
+                                    inlineSavingRowId !== row.id &&
+                                    (acceptingCategoryRowId !== null ||
+                                      confirmingRowId !== null ||
+                                      addingSuggestionKey !== null)
+                                  }
                                   categories={categories}
                                   classificationDisabled={inventoryFailed}
+                                  onBusyChange={(busy) =>
+                                    setInlineSavingRowId((current) =>
+                                      busy ? row.id : current === row.id ? null : current,
+                                    )
+                                  }
                                   onSaved={(saved, closeEditor) =>
                                     handleRowSaved(saved, closeEditor)
                                   }

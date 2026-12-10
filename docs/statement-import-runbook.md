@@ -128,6 +128,62 @@ be prepared until the customer either selects a matching account or explicitly
 confirms the mismatch. The warning is advisory metadata guidance; it does not
 change the immutable account/source association or relax any import guard.
 
+## Category decisions and safe recovery
+
+The import review is the only place where a category decision is attached to
+the import. Each accepted suggestion, changed category, clear, restore and
+shared assignment is a review draft until commit. A successful commit applies
+the deliberate decisions to the included transactions and confirms those
+categories; untouched suggestions and undecided rows stay unconfirmed. A
+failed review edit leaves the previous review version in place. A version
+conflict or a write with no confirmed reply stops further editing and commit
+until the review is reloaded; reload the review, check the displayed version,
+and deliberately make the decision again. There is no automatic retry.
+
+### Commit states
+
+- **Confirmed success.** The statement is created and the browser opens it.
+  The recovery record is cleared. No additional category confirmation is
+  needed.
+- **Review expired or refused.** The review or statement is gone when the
+  backend says so; the page reports the fixed outcome and does not claim an
+  import was created. A category or tag that became unavailable is reported
+  before any import is created.
+- **Uncertain.** The browser could not receive a well-formed reply, the session
+  expired, the request was throttled, or the review read is unavailable. The
+  page keeps one opaque commit attempt in this tab's session storage, stops
+  editing and commit, and offers **Check earlier commit**. Do not upload the
+  statement again and do not start a second attempt from another tab. Reload the
+  review and use the same check; a verified receipt opens the exact statement.
+- **Confirmed missing or deleted.** A missing committed receipt, while the
+  current sign-in can still read the review, means this attempt did not create
+  an import. A deleted receipt means an import for this review was committed
+  and then deleted; the deleted response does not prove it was this exact
+  attempt, so check Imports and do not treat it as a new import. If the review
+  or attempt is not readable under the current sign-in, the page keeps the
+  record and reports that the attempt cannot be proven; sign back in as the
+  customer who started the commit and check again.
+- **Different attempt.** If a receipt exists for a different commit digest, the
+  page reports that a different attempt was confirmed and does not claim this
+  attempt succeeded.
+
+### Recovery steps
+
+1. Keep the review tab open if possible. The mounted page retains the attempt
+   even when browser storage is blocked.
+2. After a reload, return to the same review route. The page offers **Check
+   earlier commit** when the opaque attempt is still in this tab's session
+   storage. The check sends only the frozen review, version and summary hash.
+3. If storage was blocked and the attempt is no longer in memory, the page says
+   it cannot verify the attempt. Check Imports before starting a new review;
+   re-uploading is not a safe substitute for an unverified exact attempt.
+4. If the check succeeds, the browser opens the statement. If it reports an
+   uncertain state, keep the tab and check again later. An expired, deleted or
+   conflicting receipt is terminal for that exact attempt.
+5. Do not delete or abandon a review to force a second commit while an earlier
+   attempt is unconfirmed. Delete only a statement you have identified in
+   Imports, and remember that its old commit receipt remains tombstoned.
+
 ## Service bounds
 
 | Bound                                 | Value                                             |
@@ -185,14 +241,19 @@ only. The original filename is not displayed in the UI.
    choices for the generated merchant key; exact tokens rank before truncated
    prefixes. When a category is determined from the customer's aliases or
    confirmed history, the review preselects it as an unconfirmed default. The
-   customer can change or clear it before commit. Import commit does not confirm
-   the category; confirmation belongs to Transactions.
+   customer can change or clear it before commit. A deliberate review decision
+   is confirmed at commit; an untouched suggestion stays unconfirmed and can be
+   changed or deferred in Transactions after import.
 4. **Refresh** recomputes duplicate state under the account lock. It preserves
    skips and selected tag IDs, but resets overrides and group decisions that
    depend on changed duplicate state; the customer must renew confirmation.
 5. **Commit** atomically creates the statement, included transactions, tag
    links, reconciled counts, account version bump, and a receipt, then purges
-   the review payload. A new review is required for any later source change.
+   the review payload. The transaction categories are the customer's deliberate
+   review decisions or, for untouched rows, the stored suggestion with
+   `category_confirmed = FALSE`. A new review is required for any later source
+   change. The browser freezes the exact commit attempt before sending it; that
+   attempt is the only basis for recovery after a lost reply.
 6. **Abandon or expiry** purges the review rows and configuration and retains
    only a minimal terminal header for 30 days. Neither action can undo a
    committed import. Expiry cleanup locks the review header before deleting its
@@ -215,17 +276,27 @@ tag. Pattern:
   include only confirmed categories.
 - A determined category is the row's visible default with
   `category_decided = FALSE`. It is not a confirmation.
-- Changing or clearing the category sets `category_decided = TRUE`; a refresh
-  then preserves that choice. Refresh keeps an untouched default in sync with
-  the latest suggestion.
+- Accepting the displayed suggestion, changing the category, or clearing it
+  sets `category_decided = TRUE`. Accepting sends the exact displayed
+  suggestion UUID, not "use whatever is suggested now". A refresh keeps an
+  untouched default in sync with the latest suggestion and preserves a
+  deliberate choice.
+- Skipped, invalid, suppressed-without-override and unresolved repeated rows
+  are not offered to the new acceptance, batch or quick-chooser controls.
+- Batch selection is explicit UUIDs, limited to 200 rows per request, and
+  survives page, sort and filter changes only while the review version is
+  unchanged. A version change clears the batch and requires fresh selection.
+  The quick chooser advances to the next eligible row only after an acknowledged
+  choice; a repeated or delayed activation for the previous row is ignored.
 - A pre-migration review starts undecided, so its first refresh applies the
   current suggestion; it remains committable as before until then.
 
 Commit writes each included row's effective category and records
 `category_confirmed = category_decided`. A row that commits Uncategorised because
 no category was determined, or because the customer cleared it, carries the
-matching provenance. After commit the customer confirms or changes the category
-in Transactions.
+matching provenance. A deliberate review choice is confirmed at commit; an
+untouched suggestion remains unconfirmed. After commit the customer can still
+confirm, change or defer the category in Transactions.
 
 ### Absolute commit expiry (revision 6)
 

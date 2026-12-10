@@ -273,13 +273,16 @@ public sealed class StatementImportStore
         """;
 
     private readonly IImportFaultInjector _faults;
+    private readonly IImportReviewReadObserver _readObserver;
     private readonly IDbContextFactory<ArgusDbContext> _contextFactory;
 
     public StatementImportStore(IImportFaultInjector faults,
-                                IDbContextFactory<ArgusDbContext> contextFactory)
+                                IDbContextFactory<ArgusDbContext> contextFactory,
+                                IImportReviewReadObserver readObserver)
     {
         _faults = faults;
         _contextFactory = contextFactory;
+        _readObserver = readObserver;
     }
 
     public async Task<ImportAccountRecord?> GetAccountAsync(FinanceAuthority authority, Guid accountId, CancellationToken cancellationToken = default)
@@ -454,6 +457,10 @@ public sealed class StatementImportStore
 
         await using var scope = await CustomerDbScope.OpenSharedAsync(_contextFactory, authority, cancellationToken);
         var context = scope.Context;
+        // Hold one shared review-header lock across the header, page and count
+        // projections. Writers and cleanup take FOR UPDATE on the same row;
+        // this read cannot mix a header from one version with rows from another.
+        await LockReviewHeaderSharedAsync(context, customerId, reviewId, cancellationToken);
         var summary = await ReadReviewHeaderAsync(context, customerId, reviewId, false, cancellationToken);
         if (summary is null)
         {
@@ -467,6 +474,7 @@ public sealed class StatementImportStore
         {
             throw new ImportStoreException(ImportErrorCodes.NotFound);
         }
+        await _readObserver.AfterHeaderBeforeRowsAsync(reviewId, cancellationToken);
 
         bool descending = string.Equals(sortDirection, "desc", StringComparison.OrdinalIgnoreCase);
         var rows = await ReadReviewRowsAsync(context, reviewId, page, pageSize, descending, possibleDuplicatesOnly, untaggedOnly, repeatsInFileOnly, excludePossibleDuplicates, cancellationToken);
@@ -509,6 +517,13 @@ public sealed class StatementImportStore
             throw new ImportStoreException(ImportErrorCodes.NotFound);
         }
         EnsureEditable(summary, expectedVersion);
+
+        if (IsCategoryOnlyPatch(decisions, statementOverride))
+        {
+            var categoryOnly = await PatchCategoryOnlyAsync(context, customerId, reviewId, summary, decisions, cancellationToken);
+            await scope.CommitAsync(cancellationToken);
+            return categoryOnly;
+        }
 
         var rows = (await ReadReviewRowsAsync(context, reviewId, 1, int.MaxValue, descending: false, possibleDuplicatesOnly: false, untaggedOnly: false, repeatsInFileOnly: false, excludePossibleDuplicates: false, cancellationToken)).ToList();
         var byId = rows.ToDictionary(row => row.RowId);
@@ -696,6 +711,164 @@ public sealed class StatementImportStore
             PayloadBytes = payloadBytes,
             UpdatedAt = DateTime.UtcNow,
         };
+    }
+
+    private static bool IsCategoryOnlyPatch(IReadOnlyList<ImportDecision> decisions, bool? statementOverride)
+    {
+        if (statementOverride is not null || decisions.Count == 0)
+        {
+            return false;
+        }
+        foreach (ImportDecision decision in decisions)
+        {
+            if (decision.Skip is not null ||
+                decision.Override is not null ||
+                decision.WithinFileState is not null ||
+                decision.WithinFileGroup is not null ||
+                decision.WithinFileAction is not null ||
+                decision.SelectedTagIds is not null)
+            {
+                return false;
+            }
+            if (decision.HasSelectedCategory == decision.ResetCategoryToSuggestion)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Isolated category-only lane. It reads the full review to keep the
+    /// existing counts and digest format, but writes only the explicitly named
+    /// rows' selected category and provenance. Stored suggestions, duplicate
+    /// state, inclusion, tags and the statement override are never rewritten.
+    /// </summary>
+    private static async Task<ImportReviewSummaryRecord> PatchCategoryOnlyAsync(ArgusDbContext context,
+                                                                                Guid customerId,
+                                                                                Guid reviewId,
+                                                                                ImportReviewSummaryRecord summary,
+                                                                                IReadOnlyList<ImportDecision> decisions,
+                                                                                CancellationToken cancellationToken)
+    {
+        var rows = (await ReadReviewRowsAsync(context, reviewId, 1, int.MaxValue, descending: false, possibleDuplicatesOnly: false, untaggedOnly: false, repeatsInFileOnly: false, excludePossibleDuplicates: false, cancellationToken)).ToList();
+        var byId = rows.ToDictionary(row => row.RowId);
+        foreach (ImportDecision decision in decisions)
+        {
+            if (!byId.ContainsKey(decision.RowId))
+            {
+                throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
+            }
+        }
+
+        Guid[] categoryIds = decisions
+            .Where(decision => decision.HasSelectedCategory && decision.SelectedCategoryId is not null)
+            .Select(decision => decision.SelectedCategoryId!.Value)
+            .Distinct()
+            .ToArray();
+        if (categoryIds.Length > 0 &&
+            !await CategoriesSelectableAsync(context, customerId, categoryIds, cancellationToken))
+        {
+            throw new ImportStoreException(ImportErrorCodes.CategoryUnavailable);
+        }
+
+        var updatedById = rows.ToDictionary(row => row.RowId, row => row);
+        var targets = new List<(Guid RowId, Guid? SelectedCategoryId, bool CategoryDecided)>(decisions.Count);
+        foreach (ImportDecision decision in decisions)
+        {
+            ImportReviewRowRecord row = byId[decision.RowId];
+            Guid? selectedCategoryId;
+            bool categoryDecided;
+            if (decision.ResetCategoryToSuggestion)
+            {
+                // Restore is advisory: copy the stored suggestion without
+                // recomputing it or turning it into a deliberate assignment.
+                selectedCategoryId = row.SuggestedCategoryId;
+                categoryDecided = false;
+            }
+            else
+            {
+                selectedCategoryId = decision.SelectedCategoryId;
+                categoryDecided = true;
+            }
+
+            updatedById[row.RowId] = row with
+            {
+                SelectedCategoryId = selectedCategoryId,
+                CategoryDecided = categoryDecided,
+            };
+            targets.Add((row.RowId, selectedCategoryId, categoryDecided));
+        }
+
+        var updatedRows = rows.Select(row => updatedById[row.RowId]).ToArray();
+        var counts = CountRows(updatedRows);
+        int version = summary.Version + 1;
+        string hash = ComputeSummaryHash(reviewId, version, updatedRows, counts, summary.StatementOverride);
+        int oldRowsJson = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(rows, _storageJson));
+        int newRowsJson = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(updatedRows, _storageJson));
+        long payloadBytes = Math.Max(0, summary.PayloadBytes + newRowsJson - oldRowsJson);
+        var (openReviews, usedPayload) = await QuotaUsageExcludingAsync(context, customerId, reviewId, cancellationToken);
+        if (openReviews >= ImportLimits.MaxOpenReviewsPerCustomer ||
+            usedPayload + payloadBytes > ImportLimits.MaxOpenReviewPayloadBytes)
+        {
+            throw new ImportStoreException(ImportErrorCodes.ProcessingLimit);
+        }
+
+        foreach (var target in targets)
+        {
+            await UpdateTargetRowCategoryAsync(context, reviewId, target.RowId, target.SelectedCategoryId, target.CategoryDecided, cancellationToken);
+        }
+
+        await UpdateReviewSummaryAsync(context, reviewId, version, counts, hash, summary.StatementOverride, payloadBytes, cancellationToken);
+
+        return summary with
+        {
+            Version = version,
+            SummaryHash = hash,
+            TotalRows = counts.TotalRows,
+            ImportedCount = counts.Imported,
+            SuppressedCount = counts.Suppressed,
+            SkippedCount = counts.Skipped,
+            InvalidUnskippedCount = updatedRows.Count(row => row.ValidationCodes.Length > 0 && !row.Skip),
+            WithinFilePendingCount = updatedRows.Count(row => row.WithinFileState == "pending" && !row.Skip),
+            PossibleDuplicateCount = counts.PossibleDuplicates,
+            ExactOverrideCount = counts.ExactOverrides,
+            CategorisedCount = CountCategorised(updatedRows),
+            StatementOverride = summary.StatementOverride,
+            StatementOverrideCount = summary.StatementOverrideCount,
+            PayloadBytes = payloadBytes,
+            UpdatedAt = DateTime.UtcNow,
+        };
+    }
+
+    private static async Task UpdateTargetRowCategoryAsync(ArgusDbContext context,
+                                                           Guid reviewId,
+                                                           Guid rowId,
+                                                           Guid? selectedCategoryId,
+                                                           bool categoryDecided,
+                                                           CancellationToken cancellationToken)
+    {
+        await context.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE import_review_rows
+            SET selected_category_id = {selectedCategoryId},
+                category_decided = {categoryDecided},
+                updated_at = NOW()
+            WHERE review_id = {reviewId} AND row_id = {rowId}
+            """, cancellationToken);
+    }
+
+    private static async Task LockReviewHeaderSharedAsync(ArgusDbContext context,
+                                                          Guid customerId,
+                                                          Guid reviewId,
+                                                          CancellationToken cancellationToken)
+    {
+        await context.Database.SqlQuery<Guid>($"""
+            SELECT id AS "Value"
+            FROM import_reviews
+            WHERE customer_id = {customerId} AND id = {reviewId}
+            FOR SHARE
+            """).ToListAsync(cancellationToken);
     }
 
     public async Task<ImportReviewSummaryRecord> RefreshReviewAsync(FinanceAuthority authority,

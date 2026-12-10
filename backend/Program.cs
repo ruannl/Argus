@@ -6,6 +6,7 @@ using argus.Server.Configuration;
 using argus.Server.Data;
 using argus.Server.Goals;
 using argus.Server.Http;
+using argus.Server.Imports;
 using argus.Server.Mail;
 using argus.Server.Reporting;
 using argus.Server.Security;
@@ -103,6 +104,7 @@ builder.Services.AddSingleton<argus.Server.Imports.ParserAdmission>();
 builder.Services.AddSingleton<argus.Server.Imports.PdfParserRunner>(provider =>
     new argus.Server.Imports.PdfParserRunner(admission: provider.GetRequiredService<argus.Server.Imports.ParserAdmission>()));
 builder.Services.AddSingleton<argus.Server.Imports.IImportFaultInjector>(argus.Server.Imports.NoopImportFaultInjector.Instance);
+builder.Services.AddSingleton<IImportReviewReadObserver>(NoopImportReviewReadObserver.Instance);
 builder.Services.AddSingleton<StatementImportStore>();
 builder.Services.AddSingleton<StatementImportApi>();
 builder.Services.AddSingleton<TransactionStore>();

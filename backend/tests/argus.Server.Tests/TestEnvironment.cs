@@ -273,13 +273,15 @@ public sealed class KitFactory : WebApplicationFactory<Program>
                         ITransactionFaultInjector? transactionFaultInjector,
                         IReportFaultInjector? reportFaultInjector,
                         IGoalFaultInjector? goalFaultInjector = null,
-                        IBudgetFaultInjector? budgetFaultInjector = null)
+                        IBudgetFaultInjector? budgetFaultInjector = null,
+                        IImportReviewReadObserver? reviewReadObserver = null)
     {
         FaultInjector = faultInjector;
         TransactionFaultInjector = transactionFaultInjector;
         ReportFaultInjector = reportFaultInjector;
         GoalFaultInjector = goalFaultInjector;
         BudgetFaultInjector = budgetFaultInjector;
+        ReviewReadObserver = reviewReadObserver;
         TestEnvironment.Configure();
     }
 
@@ -292,6 +294,8 @@ public sealed class KitFactory : WebApplicationFactory<Program>
     public IGoalFaultInjector? GoalFaultInjector { get; }
 
     public IBudgetFaultInjector? BudgetFaultInjector { get; }
+
+    public IImportReviewReadObserver? ReviewReadObserver { get; }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -312,6 +316,9 @@ public sealed class KitFactory : WebApplicationFactory<Program>
             services.AddSingleton<IGoalFaultInjector>(GoalFaultInjector ?? NoopGoalFaultInjector.Instance);
             services.RemoveAll<IBudgetFaultInjector>();
             services.AddSingleton<IBudgetFaultInjector>(BudgetFaultInjector ?? NoopBudgetFaultInjector.Instance);
+            services.RemoveAll<IImportReviewReadObserver>();
+            services.AddSingleton<IImportReviewReadObserver>(
+                ReviewReadObserver ?? NoopImportReviewReadObserver.Instance);
 
             // Background cleanup runs immediately on host start. Sharing one
             // database with parallel resets would let it fight a TRUNCATE, so
