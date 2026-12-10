@@ -12,7 +12,7 @@ export default defineConfig({
   workers: 1,
   reporter: "list",
   use: {
-    baseURL: "http://127.0.0.1:3000",
+    baseURL: process.env.ARGUS_WALKTHROUGH_BASE_URL ?? "http://127.0.0.1:3000",
     trace: "retain-on-failure",
     ...devices["Desktop Chrome"],
     launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH },
