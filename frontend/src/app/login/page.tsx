@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
 import { PRODUCT_NAME } from "@/lib/brand";
-import { parseGoalReturnPath } from "@/lib/goal-return";
+import { parseReturnPath } from "@/lib/goal-return";
 import { getCurrentAccount } from "@/lib/server/backend-client";
 
 import ClearSession from "@/components/clear-session";
@@ -15,7 +15,7 @@ function returnToFrom(
   searchParams: Record<string, string | string[] | undefined> | undefined,
 ): string | null {
   const raw = searchParams?.returnTo;
-  return parseGoalReturnPath(Array.isArray(raw) ? raw[0] : raw);
+  return parseReturnPath(Array.isArray(raw) ? raw[0] : raw);
 }
 
 export default async function LoginPage({

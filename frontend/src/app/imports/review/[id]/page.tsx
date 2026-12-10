@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import AppShell from "@/components/app-shell";
 import WorkspaceExpired from "@/components/workspace-expired";
+import { parseReviewReturnPath } from "@/lib/goal-return";
 import {
   getCurrentAccount,
   getImportReview,
@@ -11,10 +12,13 @@ import {
   listMerchantTags,
 } from "@/lib/server/backend-client";
 import type { ImportErrorKind } from "@/lib/server/backend-client";
+import CommitRecovery from "./commit-recovery";
 import ReviewWorkspace from "./review-workspace";
 import { DEFAULT_REVIEW_PAGE_SIZE, REVIEW_PAGE_SIZES } from "./review-page-sizes";
 
 export const dynamic = "force-dynamic";
+
+const REVIEW_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function parsePageSize(value: string | undefined): number {
   const parsed = Number.parseInt(value ?? "", 10);
@@ -23,17 +27,26 @@ function parsePageSize(value: string | undefined): number {
     : DEFAULT_REVIEW_PAGE_SIZE;
 }
 
-function ReviewUnavailable({ kind }: { kind: ImportErrorKind }) {
+function ReviewUnavailable({
+  kind,
+  reviewId,
+  returnTo,
+}: {
+  kind: ImportErrorKind;
+  reviewId: string;
+  returnTo?: string | null;
+}) {
   const message =
     kind === "review_expired"
-      ? "This review has expired. Upload the statement again to prepare a new review."
+      ? "This review has expired. If you started a commit, check the exact attempt saved in this tab before starting a new review."
       : kind === "not_found"
-        ? "That review no longer exists."
-        : "That review could not be loaded. Refresh the page or start a new review.";
+        ? "That review no longer exists. If you started a commit, this browser can only check the exact attempt saved in this tab."
+        : "That review could not be loaded. If you started a commit, this browser can only check the exact attempt saved in this tab.";
   return (
     <section className="mt-8 rounded-[2rem] border border-line bg-surface p-6 card-shadow sm:p-8">
       <h2 className="text-2xl font-semibold tracking-[-0.03em] text-ink">Review unavailable</h2>
       <p className="mt-3 max-w-2xl text-base leading-7 text-muted">{message}</p>
+      <CommitRecovery reviewId={reviewId} showNoRecordNotice signInReturnTo={returnTo} />
       <Link
         className="primary-link mt-5 inline-flex items-center justify-center rounded-full px-5 py-3 text-sm font-bold"
         href="/imports"
@@ -58,21 +71,6 @@ export default async function ReviewPage({
     untagged?: string;
   }>;
 }) {
-  const token = (await auth())?.user?.backendToken;
-  if (!token) {
-    redirect("/login");
-  }
-
-  let account = null;
-  try {
-    account = await getCurrentAccount(token);
-  } catch {
-    // Fail closed below.
-  }
-  if (!account) {
-    return <WorkspaceExpired />;
-  }
-
   const { id } = await params;
   const {
     page: pageParam,
@@ -89,10 +87,49 @@ export default async function ReviewPage({
   const excludePossible = duplicatesParam === "exclude";
   const repeatsInFile = repeatsParam === "file";
   const untaggedOnly = untaggedParam === "true";
+
+  const returnQuery = new URLSearchParams({
+    page: String(page),
+    page_size: String(pageSize),
+    sort_direction: sortDirection,
+  });
+  if (possibleOnly) {
+    returnQuery.set("duplicates", "possible");
+  } else if (excludePossible) {
+    returnQuery.set("duplicates", "exclude");
+  }
+  if (repeatsInFile) {
+    returnQuery.set("repeats", "file");
+  }
+  if (untaggedOnly) {
+    returnQuery.set("untagged", "true");
+  }
+  const reviewId = REVIEW_ID_PATTERN.test(id) ? id.toLowerCase() : id;
+  const reviewReturn = parseReviewReturnPath(
+    `/imports/review/${reviewId}?${returnQuery.toString()}`,
+  );
+
+  const token = (await auth())?.user?.backendToken;
+  if (!token) {
+    redirect(
+      reviewReturn === null ? "/login" : `/login?returnTo=${encodeURIComponent(reviewReturn)}`,
+    );
+  }
+
+  let account = null;
+  try {
+    account = await getCurrentAccount(token);
+  } catch {
+    // Fail closed below.
+  }
+  if (!account) {
+    return <WorkspaceExpired returnTo={reviewReturn} />;
+  }
+
   const [review, tags, categories] = await Promise.all([
     getImportReview(
       token,
-      id,
+      reviewId,
       page,
       pageSize,
       sortDirection,
@@ -113,7 +150,7 @@ export default async function ReviewPage({
         description="Review a statement before committing it."
         title="Import review"
       >
-        <ReviewUnavailable kind={review.kind} />
+        <ReviewUnavailable kind={review.kind} reviewId={reviewId} returnTo={reviewReturn} />
       </AppShell>
     );
   }
@@ -126,7 +163,6 @@ export default async function ReviewPage({
       title="Import review"
     >
       <ReviewWorkspace
-        key={`${review.value.summary.version}:${page}:${pageSize}:${sortDirection}:${possibleOnly}:${excludePossible}:${repeatsInFile}:${untaggedOnly}`}
         pageSize={pageSize}
         possibleOnly={possibleOnly}
         excludePossible={excludePossible}

@@ -21,7 +21,7 @@ import {
   verifyEmail,
 } from "@/lib/server/backend-client";
 import { auth, signIn, signOut } from "@/auth";
-import { parseGoalReturnPath } from "@/lib/goal-return";
+import { parseReturnPath } from "@/lib/goal-return";
 import type {
   AccountRequestResult,
   AcceptedResponse,
@@ -201,7 +201,7 @@ export async function endSessionAction(formData?: FormData): Promise<void> {
   }
 
   const rawReturnTo = formData?.get("returnTo");
-  const returnTo = parseGoalReturnPath(typeof rawReturnTo === "string" ? rawReturnTo : null);
+  const returnTo = parseReturnPath(typeof rawReturnTo === "string" ? rawReturnTo : null);
   await signOut({
     redirectTo: returnTo ? `/login?returnTo=${encodeURIComponent(returnTo)}` : "/login",
   });
