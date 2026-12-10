@@ -101,6 +101,108 @@ public sealed class StatementImportFaultTests
         Assert.Equal(3L, await CountAsync(factory, "transactions"));
     }
 
+    [Fact]
+    public async Task LostReplyReplayPreservesCategoryIdentitiesAndLaterEdits()
+    {
+        FaultInjector injector = new FaultInjector();
+        using KitFactory factory = new KitFactory(injector);
+        using var client = factory.CreateClient();
+        await ResetAsync(factory);
+        var session = await NewSessionAsync(factory, client);
+        var accountId = await CreateAccountAsync(client, session);
+        var file = StatementFixtureBuilder.BuildFnbCsv(3, chequeAccount: false).Bytes;
+        var review = await PrepareAsync(client, session, accountId, file);
+        var reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
+        var rowId = review.GetProperty("page").GetProperty("rows")[0].GetProperty("row_id").GetGuid();
+
+        var categoryBody = await BodyAsync(await client.SendAsync(GetRequest("/v1/finance/categories", session)));
+        Guid CategoryId(string name) =>
+            categoryBody.GetProperty("categories").EnumerateArray()
+                .Single(item => item.GetProperty("display_name").GetString() == name)
+                .GetProperty("id").GetGuid();
+        var dining = CategoryId("Dining and takeaways");
+        var travel = CategoryId("Travel");
+
+        var patch = await client.SendAsync(Request(
+            HttpMethod.Patch,
+            $"/v1/finance/imports/reviews/{reviewId}",
+            JsonSerializer.Serialize(new
+            {
+                expected_review_version = review.GetProperty("summary").GetProperty("version").GetInt32(),
+                decisions = new[] { new { row_id = rowId, selected_category_id = dining } },
+            }),
+            session));
+        Assert.Equal(HttpStatusCode.OK, patch.StatusCode);
+        var patched = await BodyAsync(patch);
+        var commitReview = JsonSerializer.SerializeToElement(new { summary = patched });
+
+        injector.FailOn = "after_commit_before_response";
+        var lost = await CommitAsync(client, session, reviewId, commitReview);
+        Assert.Equal(HttpStatusCode.InternalServerError, lost.StatusCode);
+        var before = await TransactionFactsAsync(factory, reviewId);
+        Assert.Equal(3, before.Count);
+        Assert.Contains(before, fact => fact.CategoryId == dining && fact.Confirmed);
+
+        injector.FailOn = null;
+        var replay = await CommitAsync(client, session, reviewId, commitReview);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.True((await BodyAsync(replay)).GetProperty("replayed").GetBoolean());
+        var afterReplay = await TransactionFactsAsync(factory, reviewId);
+        Assert.Equal(before, afterReplay);
+
+        var edited = before.Single(fact => fact.CategoryId == dining);
+        var edit = await client.SendAsync(Request(
+            HttpMethod.Patch,
+            $"/v1/finance/transactions/{edited.Id}",
+            JsonSerializer.Serialize(new
+            {
+                expected_version = edited.Version,
+                changes = new { category_id = travel },
+            }),
+            session));
+        Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
+        var afterEdit = await TransactionFactsAsync(factory, reviewId);
+        var editedFact = afterEdit.Single(fact => fact.Id == edited.Id);
+        Assert.Equal(travel, editedFact.CategoryId);
+        Assert.Equal(edited.Version + 1, editedFact.Version);
+
+        var replayAfterEdit = await CommitAsync(client, session, reviewId, commitReview);
+        Assert.Equal(HttpStatusCode.OK, replayAfterEdit.StatusCode);
+        Assert.True((await BodyAsync(replayAfterEdit)).GetProperty("replayed").GetBoolean());
+        Assert.Equal(afterEdit, await TransactionFactsAsync(factory, reviewId));
+    }
+
+    private static async Task<List<TransactionFact>> TransactionFactsAsync(KitFactory factory, Guid reviewId)
+    {
+        var db = factory.CreateDb();
+        await using var connection = await db.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT t.id, t.category_id, t.category_confirmed, t.version
+            FROM transactions t
+            JOIN import_commit_receipts r ON r.statement_import_id = t.statement_import_id
+            WHERE r.operation_id = @review_id
+            ORDER BY t.id
+            """;
+        command.Parameters.AddWithValue("review_id", reviewId);
+        await using var reader = await command.ExecuteReaderAsync();
+        var facts = new List<TransactionFact>();
+        while (await reader.ReadAsync())
+        {
+            facts.Add(new TransactionFact(
+                reader.GetGuid(0),
+                reader.GetGuid(1),
+                reader.GetBoolean(2),
+                reader.GetInt32(3)));
+        }
+        return facts;
+    }
+
+    private sealed record TransactionFact(Guid Id, Guid CategoryId, bool Confirmed, int Version);
+
+    private static HttpRequestMessage GetRequest(string path, string? session) =>
+        Request(HttpMethod.Get, path, null, session);
+
     [Theory]
     [InlineData("before_commit", "tagged")]
     [InlineData("before_commit", "no_tags")]

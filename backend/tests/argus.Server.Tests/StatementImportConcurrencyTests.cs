@@ -849,6 +849,179 @@ public sealed class StatementImportConcurrencyTests(KitFactory factory) : ApiTes
         Assert.Equal(200, refreshed.GetProperty("suppressed_count").GetInt32());
     }
 
+    [Fact]
+    public async Task PagedReadWaitsForCompetingWriterAndReturnsOneVersion()
+    {
+        // Use two sessions for the same customer so the read's session-row
+        // touch cannot be mistaken for the review-header lock under test.
+        var email = UniqueEmail();
+        var session = await RegisterVerifyLoginAsync(email);
+        var secondLogin = await SendAsync(Post("/v1/login", Json(new { email, password = TestEnvironment.GoodPassword })));
+        Assert.Equal(HttpStatusCode.OK, secondLogin.StatusCode);
+        var secondSession = (await BodyAsync(secondLogin)).GetProperty("token").GetString()!;
+        var accountId = await CreateAccountAsync(session);
+        var file = StatementFixtureBuilder.BuildFnbCsv(2, chequeAccount: false).Bytes;
+        var review = await PrepareAsync(session, accountId, file, new DateOnly(2024, 1, 1), new DateOnly(2024, 1, 31));
+        var reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
+        var rowId = Rows(review)[0].GetProperty("row_id").GetGuid();
+        var categoryBody = await BodyAsync(await SendAsync(Get("/v1/finance/categories", session: session)));
+        var groceries = categoryBody.GetProperty("categories").EnumerateArray()
+            .Single(item => item.GetProperty("display_name").GetString() == "Groceries")
+            .GetProperty("id").GetGuid();
+
+        using var observer = new PausingReviewReadObserver();
+        using var observedFactory = new KitFactory(null, null, null, null, null, observer);
+        using var observedClient = observedFactory.CreateClient();
+
+        var readTask = observedClient.SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session));
+        await observer.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var patchTask = Client.SendAsync(Patch($"{ReviewsPath}/{reviewId}", Json(new
+        {
+            expected_review_version = Version(review),
+            decisions = new[] { new { row_id = rowId, selected_category_id = groceries } },
+        }), session: secondSession));
+        await WaitForReviewHeaderLockWaitAsync(Factory, patchTask);
+        if (patchTask.IsCompleted)
+        {
+            var completed = await patchTask;
+            Assert.Fail($"the competing patch completed with {completed.StatusCode}: {await completed.Content.ReadAsStringAsync()}");
+        }
+
+        observer.Release.TrySetResult();
+        var readResponse = await readTask;
+        Assert.Equal(HttpStatusCode.OK, readResponse.StatusCode);
+        var readBody = await BodyAsync(readResponse);
+        Assert.Equal(Version(review), readBody.GetProperty("summary").GetProperty("version").GetInt32());
+        Assert.Equal(0, readBody.GetProperty("summary").GetProperty("categorised_count").GetInt32());
+        Assert.Equal(JsonValueKind.Null, Rows(readBody).Single(row => row.GetProperty("row_id").GetGuid() == rowId).GetProperty("selected_category_id").ValueKind);
+
+        var patchResponse = await patchTask;
+        Assert.Equal(HttpStatusCode.OK, patchResponse.StatusCode);
+        var patched = await BodyAsync(patchResponse);
+        Assert.Equal(Version(review) + 1, Version(patched));
+
+        var reread = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+        Assert.Equal(Version(patched), reread.GetProperty("summary").GetProperty("version").GetInt32());
+        Assert.Equal(1, reread.GetProperty("summary").GetProperty("categorised_count").GetInt32());
+        Assert.Equal(groceries, Rows(reread).Single(row => row.GetProperty("row_id").GetGuid() == rowId).GetProperty("selected_category_id").GetGuid());
+    }
+
+    [Fact]
+    public async Task FilteredPagedReadWaitsForMembershipChangeAndReturnsOneTotal()
+    {
+        var email = UniqueEmail();
+        var session = await RegisterVerifyLoginAsync(email);
+        var secondLogin = await SendAsync(Post("/v1/login", Json(new { email, password = TestEnvironment.GoodPassword })));
+        Assert.Equal(HttpStatusCode.OK, secondLogin.StatusCode);
+        var secondSession = (await BodyAsync(secondLogin)).GetProperty("token").GetString()!;
+        var accountId = await CreateAccountAsync(session);
+        var file = StatementFixtureBuilder.BuildFnbCsv(2, chequeAccount: false).Bytes;
+        var review = await PrepareAsync(session, accountId, file, new DateOnly(2024, 1, 1), new DateOnly(2024, 1, 31));
+        var reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
+        var rowId = Rows(review)[0].GetProperty("row_id").GetGuid();
+
+        var tagResponse = await SendAsync(Post("/v1/finance/merchant-tags", Json(new { display_name = "Filter membership tag" }), session: session));
+        Assert.Equal(HttpStatusCode.Created, tagResponse.StatusCode);
+        var tagId = (await BodyAsync(tagResponse)).GetProperty("id").GetGuid();
+
+        var untaggedPath = $"{ReviewsPath}/{reviewId}?untagged=true&page=1&page_size=50";
+        var before = await BodyAsync(await SendAsync(Get(untaggedPath, session: session)));
+        Assert.Equal(2, before.GetProperty("page").GetProperty("total").GetInt32());
+        Assert.Equal(2, Rows(before).Length);
+
+        using var observer = new PausingReviewReadObserver();
+        using var observedFactory = new KitFactory(null, null, null, null, null, observer);
+        using var observedClient = observedFactory.CreateClient();
+
+        var readTask = observedClient.SendAsync(Get(untaggedPath, session: session));
+        await observer.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var patchTask = Client.SendAsync(Patch($"{ReviewsPath}/{reviewId}", Json(new
+        {
+            expected_review_version = Version(review),
+            decisions = new[] { new { row_id = rowId, selected_tag_ids = new[] { tagId } } },
+        }), session: secondSession));
+        await WaitForReviewHeaderLockWaitAsync(Factory, patchTask);
+        if (patchTask.IsCompleted)
+        {
+            var completed = await patchTask;
+            Assert.Fail($"the membership-changing patch completed with {completed.StatusCode}: {await completed.Content.ReadAsStringAsync()}");
+        }
+
+        observer.Release.TrySetResult();
+        var readResponse = await readTask;
+        Assert.Equal(HttpStatusCode.OK, readResponse.StatusCode);
+        var readBody = await BodyAsync(readResponse);
+        Assert.Equal(Version(review), readBody.GetProperty("summary").GetProperty("version").GetInt32());
+        Assert.Equal(2, readBody.GetProperty("page").GetProperty("total").GetInt32());
+        Assert.Equal(2, Rows(readBody).Length);
+        Assert.Contains(Rows(readBody), row => row.GetProperty("row_id").GetGuid() == rowId);
+
+        var patchResponse = await patchTask;
+        Assert.Equal(HttpStatusCode.OK, patchResponse.StatusCode);
+        Assert.Equal(Version(review) + 1, Version(await BodyAsync(patchResponse)));
+
+        var after = await BodyAsync(await SendAsync(Get(untaggedPath, session: session)));
+        Assert.Equal(Version(review) + 1, after.GetProperty("summary").GetProperty("version").GetInt32());
+        Assert.Equal(1, after.GetProperty("page").GetProperty("total").GetInt32());
+        Assert.Single(Rows(after));
+        Assert.DoesNotContain(Rows(after), row => row.GetProperty("row_id").GetGuid() == rowId);
+    }
+
+    private static async Task WaitForReviewHeaderLockWaitAsync(KitFactory factory, Task<HttpResponseMessage> patchTask)
+    {
+        await using var connection = await factory.CreateDb().OpenAsync();
+        for (var attempt = 0; attempt < 400; attempt++)
+        {
+            if (patchTask.IsCompleted)
+            {
+                return;
+            }
+
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity
+                    WHERE wait_event_type = 'Lock'
+                      AND query LIKE '%import_reviews%'
+                )
+                """;
+            if ((bool)(await command.ExecuteScalarAsync())!)
+            {
+                return;
+            }
+            await Task.Delay(25);
+        }
+
+        await using var diagnostic = connection.CreateCommand();
+        diagnostic.CommandText = """
+            SELECT COALESCE(string_agg(
+                pid::text || ':' || COALESCE(wait_event_type, '-') || '/' || COALESCE(wait_event, '-') ||
+                '/' || state || ':' || left(replace(query, E'\n', ' '), 160), ' || '), '')
+            FROM pg_stat_activity
+            WHERE datname = current_database() AND pid <> pg_backend_pid()
+            """;
+        var sessions = (string?)await diagnostic.ExecuteScalarAsync() ?? string.Empty;
+        Assert.Fail($"the competing review writer did not reach the review header lock wait; sessions={sessions}");
+    }
+
+    private sealed class PausingReviewReadObserver : IImportReviewReadObserver, IDisposable
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task AfterHeaderBeforeRowsAsync(Guid reviewId, CancellationToken cancellationToken)
+        {
+            Entered.TrySetResult();
+
+            return Release.Task.WaitAsync(cancellationToken);
+        }
+
+        public void Dispose() => Release.TrySetResult();
+    }
+
     private static string DenseFnbCsv(int rows)
     {
         StringBuilder builder = new StringBuilder("Synthetic FNB export\nAccount\nSynthetic\n0000\nDo not use\nSynthetic preamble\n" + "Date,Amount,Balance,Description\n");
