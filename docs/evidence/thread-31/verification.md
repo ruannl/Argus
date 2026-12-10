@@ -886,4 +886,27 @@ The implementation gate is closed. This GO does not authorise publication. The
 previously reviewed 504-row comparison, real same-tab sign-in recovery and
 repeat/refresh lifecycle stand. Frontend `npm run test` is **641/641** across 56
 files; format, lint and the Next.js build are clean; the unchanged backend's
-focused suite remains 113/113. Everything is still uncommitted and unpublished.
+focused suite remains 113/113.
+
+## Publication (2026-12-10)
+
+The work was committed and opened for review as **PR #64**,
+`work/argus-31-import-classification` into `main`, based on `main` `3d6691e`.
+Commits:
+
+- `f49328d` backend category write lane and coherent review read;
+- `2ccd290` review controls and exact-attempt recovery;
+- `59ed811` Transactions refinements;
+- `ac3916d` walkthroughs, evidence and runbook;
+- `ac0c0ef` working agreement and dependency-inventory skill.
+
+The local pre-push battery passed: frontend format:check, lint, 641/641 unit
+tests, production build and 35/35 Playwright end-to-end; backend four format
+checks, Release build with 0 warnings/0 errors, full isolation 742 passed with
+1 skipped performance test (743 total, 9m16s), and the separate performance
+suite 11/11 (5m33s). The isolated Phase 4 proposed walkthrough passed in 28.5 s,
+the recovery walkthrough in 5.5 s, and the full-row verifier checked 504/504
+rows with 0 missing, 0 unexpected and 0 mismatches.
+
+GitHub checks were pending at publication. No merge or deployment was
+performed; merge is the operator's decision.
