@@ -25,6 +25,10 @@ type TransactionInlineEditorProps = {
   categories: Category[];
   tags: MerchantTag[];
   classificationDisabled?: boolean;
+  /** Another row action is in flight; keep this draft inert until it settles. */
+  actionsDisabled?: boolean;
+  /** Tells the list that this editor has a save or suggestion in flight. */
+  onBusyChange?: (busy: boolean) => void;
   /**
    * Suggestions for this row: null while they load, empty lists when there
    * are none. They stay proposals until the user accepts one.
@@ -39,6 +43,8 @@ export default function TransactionInlineEditor({
   categories,
   tags,
   classificationDisabled = false,
+  actionsDisabled = false,
+  onBusyChange,
   suggestions = null,
   onSaved,
   onStale,
@@ -56,7 +62,8 @@ export default function TransactionInlineEditor({
     categoryId: row.category.id,
   });
   const draftIsStale = row.version !== base.version;
-  const controlsDisabled = busy || draftIsStale || classificationDisabled;
+  const controlsDisabled =
+    busy || acceptingId !== null || draftIsStale || classificationDisabled || actionsDisabled;
 
   const assignable = sortByDisplayName(
     categories.filter((category) => !category.is_archived || category.id === row.category.id),
@@ -98,11 +105,25 @@ export default function TransactionInlineEditor({
     );
   }
 
+  const draftHasChanges =
+    categoryId !== base.categoryId || addIds.length > 0 || removeIds.length > 0;
+
+  function clearDraft() {
+    if (controlsDisabled) {
+      return;
+    }
+    setCategoryId(base.categoryId);
+    setAddIds([]);
+    setRemoveIds([]);
+    setMessage("Inline changes cleared.");
+  }
+
   async function acceptSuggestion(tag: TransactionTagRef) {
     if (controlsDisabled || acceptingId !== null) {
       return;
     }
     setAcceptingId(tag.id);
+    onBusyChange?.(true);
     setMessage(null);
     try {
       const result = await saveTransactionAction({
@@ -143,10 +164,17 @@ export default function TransactionInlineEditor({
       );
     } finally {
       setAcceptingId(null);
+      onBusyChange?.(false);
     }
   }
 
   async function save() {
+    if (actionsDisabled) {
+      setMessage(
+        "Another change is still being saved. Wait for it to finish, then save this edit.",
+      );
+      return;
+    }
     if (classificationDisabled) {
       setMessage("Classification options are unavailable until the page inventory is reloaded.");
       return;
@@ -177,6 +205,7 @@ export default function TransactionInlineEditor({
     }
 
     setBusy(true);
+    onBusyChange?.(true);
     setMessage(null);
     try {
       const result = await saveTransactionAction({
@@ -218,14 +247,16 @@ export default function TransactionInlineEditor({
       );
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
     }
   }
 
   async function confirmCategory() {
-    if (classificationDisabled || draftIsStale || row.category_confirmed) {
+    if (classificationDisabled || actionsDisabled || draftIsStale || row.category_confirmed) {
       return;
     }
     setBusy(true);
+    onBusyChange?.(true);
     setMessage(null);
     try {
       const result = await saveTransactionAction({
@@ -265,151 +296,158 @@ export default function TransactionInlineEditor({
       );
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
     }
   }
 
   return (
     <div className="mt-3 rounded-xl border border-line bg-surface p-3">
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-xs font-semibold text-ink">
-          Inline category for {row.description || "this transaction"}
-          <select
-            className="mt-1 w-full rounded-lg border border-line bg-page px-2 py-1.5 text-sm text-ink"
-            disabled={controlsDisabled}
-            onChange={(event) => setCategoryId(event.target.value)}
-            value={categoryId}
-          >
-            {assignable.map((category) => (
-              <option key={category.id} value={category.id}>
-                {formatCategoryLabel(category)}
-              </option>
-            ))}
-          </select>
-          {!row.category_confirmed &&
-          row.category.kind !== "Uncategorised" &&
-          categoryId === row.category.id ? (
-            <button
-              className="mt-2 rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1.5 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+        <div className="flex flex-col gap-3">
+          <label className="text-xs font-semibold text-ink">
+            Add tags inline for {row.description || "this transaction"}
+            <select
+              className="mt-1 h-20 w-full rounded-lg border border-line bg-page px-2 py-1.5 text-sm text-ink"
               disabled={controlsDisabled}
-              onClick={() => void confirmCategory()}
-              type="button"
+              multiple
+              onChange={(event) =>
+                setAddIds(Array.from(event.target.selectedOptions, (option) => option.value))
+              }
+              value={addIds}
             >
-              Confirm category
-            </button>
+              {addOptions.map((tag) => (
+                <option key={tag.id} value={tag.id}>
+                  {tag.display_name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {suggestions !== null ? (
+            <section aria-labelledby={`inline-suggestions-${row.id}`}>
+              <h4
+                className="text-xs font-semibold text-suggestion-ink"
+                id={`inline-suggestions-${row.id}`}
+              >
+                Suggested tags for {row.description || "this transaction"}
+              </h4>
+              <p className="mt-1 text-xs leading-5 text-muted">
+                Suggestions come from your aliases, history, and active tags for this description.
+                Nothing is applied until you accept it.
+              </p>
+              {suggestions.tags.length === 0 ? (
+                <p className="mt-1 text-xs text-muted">No suggestions for this description.</p>
+              ) : visibleSuggestions.length === 0 ? (
+                <p className="mt-1 text-xs text-muted">
+                  Every suggested tag is already assigned or selected.
+                </p>
+              ) : (
+                <div className="mt-1 flex flex-wrap gap-2">
+                  {visibleSuggestions.map((suggestion) => (
+                    <button
+                      aria-label={`Add suggested tag ${suggestion.display_name}`}
+                      className="inline-suggestion-chip rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                      disabled={controlsDisabled || acceptingId !== null}
+                      key={suggestion.id}
+                      onClick={() => void acceptSuggestion(suggestion)}
+                      type="button"
+                    >
+                      {acceptingId === suggestion.id
+                        ? "Adding…"
+                        : `Suggested: ${suggestion.display_name}`}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {suggestions.hasMore ? (
+                <p className="mt-1 text-xs text-muted">
+                  More suggestions exist; assigning or removing a tag refreshes this list.
+                </p>
+              ) : null}
+            </section>
           ) : null}
-        </label>
-        <label className="text-xs font-semibold text-ink">
-          Add tags inline for {row.description || "this transaction"}
-          <select
-            className="mt-1 h-20 w-full rounded-lg border border-line bg-page px-2 py-1.5 text-sm text-ink"
-            disabled={controlsDisabled}
-            multiple
-            onChange={(event) =>
-              setAddIds(Array.from(event.target.selectedOptions, (option) => option.value))
-            }
-            value={addIds}
-          >
-            {addOptions.map((tag) => (
-              <option key={tag.id} value={tag.id}>
-                {tag.display_name}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      {categorySuggestion ? (
-        <section aria-labelledby={`inline-category-suggestion-${row.id}`} className="mt-3">
-          <h4
-            className="text-xs font-semibold text-suggestion-ink"
-            id={`inline-category-suggestion-${row.id}`}
-          >
-            Suggested classification for {row.description || "this transaction"}
-          </h4>
-          <p className="mt-1 text-xs leading-5 text-muted">
-            “{categorySuggestion.display_name}” comes from your aliases or history. Nothing is
-            applied until you save the inline change.
-          </p>
-          <div className="mt-1 flex flex-wrap gap-2">
-            <button
-              aria-label={`Use suggested category ${categorySuggestion.display_name}`}
-              className="inline-suggestion-chip rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+          {row.merchant_tags.length > 0 ? (
+            <fieldset disabled={controlsDisabled}>
+              <legend className="text-xs font-semibold text-ink">
+                Remove assigned tags inline
+              </legend>
+              <div className="mt-1 flex flex-wrap gap-2">
+                {sortByDisplayName(row.merchant_tags).map((tag) => {
+                  const marked = removeIds.includes(tag.id);
+                  return (
+                    <label className="flex items-center gap-1 text-xs text-ink" key={tag.id}>
+                      <input
+                        checked={marked}
+                        onChange={() =>
+                          setRemoveIds((current) =>
+                            marked ? current.filter((id) => id !== tag.id) : [...current, tag.id],
+                          )
+                        }
+                        type="checkbox"
+                      />
+                      {tag.display_name}
+                      {tag.is_archived ? " (archived)" : ""}
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+          ) : null}
+        </div>
+        <div className="flex flex-col gap-3">
+          <label className="text-xs font-semibold text-ink">
+            Inline category for {row.description || "this transaction"}
+            <select
+              className="mt-1 w-full rounded-lg border border-line bg-page px-2 py-1.5 text-sm text-ink"
               disabled={controlsDisabled}
-              onClick={stageSuggestedCategory}
-              type="button"
+              onChange={(event) => setCategoryId(event.target.value)}
+              value={categoryId}
             >
-              Suggested: {formatCategoryLabel(categorySuggestion)}
-            </button>
-          </div>
-        </section>
-      ) : null}
-      {suggestions !== null ? (
-        <section aria-labelledby={`inline-suggestions-${row.id}`} className="mt-3">
-          <h4
-            className="text-xs font-semibold text-suggestion-ink"
-            id={`inline-suggestions-${row.id}`}
-          >
-            Suggested tags for {row.description || "this transaction"}
-          </h4>
-          <p className="mt-1 text-xs leading-5 text-muted">
-            Suggestions come from your aliases, history, and active tags for this description.
-            Nothing is applied until you accept it.
-          </p>
-          {suggestions.tags.length === 0 ? (
-            <p className="mt-1 text-xs text-muted">No suggestions for this description.</p>
-          ) : visibleSuggestions.length === 0 ? (
-            <p className="mt-1 text-xs text-muted">
-              Every suggested tag is already assigned or selected.
-            </p>
-          ) : (
-            <div className="mt-1 flex flex-wrap gap-2">
-              {visibleSuggestions.map((suggestion) => (
+              {assignable.map((category) => (
+                <option key={category.id} value={category.id}>
+                  {formatCategoryLabel(category)}
+                </option>
+              ))}
+            </select>
+            {!row.category_confirmed &&
+            row.category.kind !== "Uncategorised" &&
+            categoryId === row.category.id ? (
+              <button
+                className="mt-2 rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1.5 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                disabled={controlsDisabled}
+                onClick={() => void confirmCategory()}
+                type="button"
+              >
+                Confirm category
+              </button>
+            ) : null}
+          </label>
+          {categorySuggestion ? (
+            <section aria-labelledby={`inline-category-suggestion-${row.id}`}>
+              <h4
+                className="text-xs font-semibold text-suggestion-ink"
+                id={`inline-category-suggestion-${row.id}`}
+              >
+                Suggested classification for {row.description || "this transaction"}
+              </h4>
+              <p className="mt-1 text-xs leading-5 text-muted">
+                “{categorySuggestion.display_name}” comes from your aliases or history. Nothing is
+                applied until you save the inline change.
+              </p>
+              <div className="mt-1 flex flex-wrap gap-2">
                 <button
-                  aria-label={`Add suggested tag ${suggestion.display_name}`}
+                  aria-label={`Use suggested category ${categorySuggestion.display_name}`}
                   className="inline-suggestion-chip rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
-                  disabled={controlsDisabled || acceptingId !== null}
-                  key={suggestion.id}
-                  onClick={() => void acceptSuggestion(suggestion)}
+                  disabled={controlsDisabled}
+                  onClick={stageSuggestedCategory}
                   type="button"
                 >
-                  {acceptingId === suggestion.id
-                    ? "Adding…"
-                    : `Suggested: ${suggestion.display_name}`}
+                  Suggested: {formatCategoryLabel(categorySuggestion)}
                 </button>
-              ))}
-            </div>
-          )}
-          {suggestions.hasMore ? (
-            <p className="mt-1 text-xs text-muted">
-              More suggestions exist; assigning or removing a tag refreshes this list.
-            </p>
+              </div>
+            </section>
           ) : null}
-        </section>
-      ) : null}
-      {row.merchant_tags.length > 0 ? (
-        <fieldset className="mt-2" disabled={controlsDisabled}>
-          <legend className="text-xs font-semibold text-ink">Remove assigned tags inline</legend>
-          <div className="mt-1 flex flex-wrap gap-2">
-            {sortByDisplayName(row.merchant_tags).map((tag) => {
-              const marked = removeIds.includes(tag.id);
-              return (
-                <label className="flex items-center gap-1 text-xs text-ink" key={tag.id}>
-                  <input
-                    checked={marked}
-                    onChange={() =>
-                      setRemoveIds((current) =>
-                        marked ? current.filter((id) => id !== tag.id) : [...current, tag.id],
-                      )
-                    }
-                    type="checkbox"
-                  />
-                  {tag.display_name}
-                  {tag.is_archived ? " (archived)" : ""}
-                </label>
-              );
-            })}
-          </div>
-        </fieldset>
-      ) : null}
+        </div>
+      </div>
       {classificationDisabled ? (
         <p
           className="mt-2 rounded-lg border border-warning-line bg-warning-soft p-2 text-xs font-semibold text-warning-ink"
@@ -429,6 +467,19 @@ export default function TransactionInlineEditor({
         </p>
       ) : null}
       <div className="mt-2 flex flex-wrap items-center gap-2">
+        {message ? (
+          <span className="text-xs font-semibold text-muted" role="status">
+            {message}
+          </span>
+        ) : null}
+        <button
+          className="ml-auto rounded-full border border-line bg-page px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
+          disabled={controlsDisabled || !draftHasChanges}
+          onClick={clearDraft}
+          type="button"
+        >
+          Clear inline changes
+        </button>
         <button
           className="rounded-full border border-line bg-page px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
           disabled={controlsDisabled}
@@ -437,11 +488,6 @@ export default function TransactionInlineEditor({
         >
           Save inline changes
         </button>
-        {message ? (
-          <span className="text-xs font-semibold text-muted" role="status">
-            {message}
-          </span>
-        ) : null}
       </div>
     </div>
   );
