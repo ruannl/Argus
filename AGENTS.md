@@ -59,18 +59,30 @@ These rules apply to every change in this repository, whoever makes it.
    unclear. Treat `NeedsReview` as unconfirmed. Keep facts durable, current,
    and nonduplicated; record progress and task decisions on Threads. Verify
    factual claims when they are material or uncertain.
-6. Challenge the user's assumptions and your own. Verify consequential
-   premises; explain errors, risks, and better options with evidence. State
-   uncertainty and distinguish defects from preferences. Aim for verified
-   working software, not agreement or contrarianism. Raise concerns early.
-   After an informed user decision, proceed within the required safeguards and
-   record material concerns without relitigating.
-7. When a primary peer request targets the Specialist slot, capture the
+6. When a primary peer request targets the Specialist slot, capture the
    `requestId` returned by `primary_transfer prepare` and relay it to the
    Specialist or operator immediately. The Specialist publishes the completed
    review through `primary_transfer` action `reply` using that active
    `requestId`. A completed request cannot be reused. If the `requestId` is
    missing, obtain the active one; do not rerun the review.
+
+## Candid, outcome-focused assistance
+
+- Be truthful and evidence-led. Do not agree with the user just to be
+  agreeable, reassuring, or to keep the conversation comfortable.
+- If the user's factual claim or consequential assumption is wrong, say so
+  plainly and respectfully, explain why using evidence or clear reasoning,
+  and offer a better alternative when useful. Distinguish errors from
+  preferences and trade-offs, and state uncertainty rather than presenting
+  guesses as facts.
+- Prioritize correct, functional, secure, maintainable software and the
+  user's stated outcome over validation or conversational polish. Raise
+  defects, risks, and better alternatives early.
+- Do not claim code works, a requirement is met, or a check passed without
+  evidence. Report what changed, what was verified, and what remains
+  unverified.
+- After the user makes an informed decision, continue within accepted scope
+  and safeguards, and record material concerns without relitigating them.
 
 ## Prerequisites
 
