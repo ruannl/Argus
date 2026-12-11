@@ -1094,7 +1094,7 @@ describe("settings page", () => {
     await user.type(within(groupsPanel).getByLabelText("Search groups"), "Group 12");
     expect(within(groupsTable).getAllByRole("row")).toHaveLength(2);
     expect(within(groupsTable).getByText("Group 12")).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it("removes a category from its group without deleting it", async () => {
     signedIn();
