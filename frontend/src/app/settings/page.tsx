@@ -8,12 +8,14 @@ import { endSessionAction } from "@/lib/server/account-actions";
 import {
   getCurrentAccount,
   listCategories,
+  listCategoryGroups,
   listFinancialAccounts,
   listMerchantAliases,
   listMerchantTags,
 } from "@/lib/server/backend-client";
 import type {
   Category,
+  CategoryGroupSnapshot,
   CurrentAccount,
   FinancialAccount,
   MerchantAlias,
@@ -24,13 +26,21 @@ import AccountsSection from "./accounts-section";
 import AliasesSection from "./aliases-section";
 import CategoryMutationNotice from "./category-mutation-notice";
 import CategoriesSection from "./categories-section";
+import CategoryGroupsSection from "./category-groups-section";
 import MerchantTagsSection from "./merchant-tags-section";
 import SectionTabs from "@/components/section-tabs";
 import { TABLE_CLASS, TABLE_ROW_CLASS, TABLE_WRAPPER_CLASS, TD_CLASS } from "./settings-ui";
 
 export const dynamic = "force-dynamic";
 
-const TAB_KEYS = ["accounts", "categories", "merchant-tags", "aliases", "profile"] as const;
+const TAB_KEYS = [
+  "accounts",
+  "categories",
+  "category-groups",
+  "merchant-tags",
+  "aliases",
+  "profile",
+] as const;
 type SettingsTabKey = (typeof TAB_KEYS)[number];
 
 function parseTab(value: string | string[] | undefined): SettingsTabKey {
@@ -43,6 +53,7 @@ type WorkspaceData = {
   categories: Category[] | null;
   tags: MerchantTag[] | null;
   aliases: MerchantAlias[] | null;
+  groups: CategoryGroupSnapshot | null;
 };
 
 async function loadWorkspace(backendToken: string): Promise<WorkspaceData> {
@@ -53,11 +64,20 @@ async function loadWorkspace(backendToken: string): Promise<WorkspaceData> {
     listMerchantAliases(backendToken),
   ]);
 
+  // Group ownership depends on the same category inventory. A failed group
+  // read never hides or disables the ordinary Category controls.
+  let groups: CategoryGroupSnapshot | null = null;
+  if (categories.ok) {
+    const result = await listCategoryGroups(backendToken);
+    groups = result.ok ? result.value : null;
+  }
+
   return {
     accounts: accounts.ok ? accounts.value.accounts : null,
     categories: categories.ok ? categories.value.categories : null,
     tags: tags.ok ? tags.value.merchant_tags : null,
     aliases: aliases.ok ? aliases.value.merchant_aliases : null,
+    groups,
   };
 }
 
@@ -167,7 +187,7 @@ function SettingsWorkspace({
     <AppShell
       account={account}
       activeNav="settings"
-      description="Manage your ZAR financial accounts, categories, tags, aliases, and profile."
+      description="Manage your ZAR financial accounts, categories, expense groups, tags, aliases, and profile."
       title="Settings"
     >
       {loadFailed ? (
@@ -204,6 +224,11 @@ function SettingsWorkspace({
             ) : (
               <SectionUnavailable />
             ),
+          },
+          {
+            key: "category-groups",
+            label: "Expense groups",
+            panel: <CategoryGroupsSection snapshot={data.groups} />,
           },
           {
             key: "merchant-tags",
@@ -262,6 +287,7 @@ export default async function SettingsPage({
     categories: null,
     tags: null,
     aliases: null,
+    groups: null,
   };
   try {
     data = await loadWorkspace(backendToken);

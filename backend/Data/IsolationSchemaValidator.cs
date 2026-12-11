@@ -170,7 +170,8 @@ public static class IsolationSchemaValidator
                 $"isolation drift: runtime DELETE grant on '{table}' differs from the contract");
             Require(!privilege.Truncate && !privilege.References && !privilege.Trigger,
                 $"isolation drift: runtime has a broad grant on '{table}'");
-            if (DatabaseIsolationContract.BudgetPlanTables.Contains(table, StringComparer.Ordinal))
+            if (DatabaseIsolationContract.BudgetPlanTables.Contains(table, StringComparer.Ordinal) ||
+                DatabaseIsolationContract.CategoryGroupTables.Contains(table, StringComparer.Ordinal))
             {
                 Require(!privilege.PublicGrant, $"isolation drift: '{table}' has a PUBLIC grant");
             }
@@ -191,7 +192,8 @@ public static class IsolationSchemaValidator
                 .ToArray();
             Require(actualUpdates.SequenceEqual(expected, StringComparer.Ordinal),
                 $"isolation drift: runtime UPDATE grants on '{group.Key}' are {string.Join(",", actualUpdates)}; expected {string.Join(",", expected)}");
-            if (DatabaseIsolationContract.BudgetPlanTables.Contains(group.Key, StringComparer.Ordinal))
+            if (DatabaseIsolationContract.BudgetPlanTables.Contains(group.Key, StringComparer.Ordinal) ||
+                DatabaseIsolationContract.CategoryGroupTables.Contains(group.Key, StringComparer.Ordinal))
             {
                 Require(!group.Any(item => item.PublicGrant), $"isolation drift: '{group.Key}' has a PUBLIC column grant");
             }

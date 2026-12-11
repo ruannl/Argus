@@ -325,6 +325,47 @@ public sealed class SalaryCycleStart
 }
 
 /// <summary>
+/// One customer-owned named expense category group. The name namespace is
+/// separate from category names; removal is permanent and a recreated name
+/// receives a new id.
+/// </summary>
+public sealed class CategoryGroup
+{
+    public Guid Id { get; set; }
+    public Guid CustomerId { get; set; }
+    public string DisplayName { get; set; } = string.Empty;
+    public string NormalizedName { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>
+/// One optional association from an owned Expense category to a group. The
+/// category kind is fixed to Expense at the database boundary; the owning write
+/// removes the association when the category leaves Expense or is deleted.
+/// </summary>
+public sealed class CategoryGroupMembership
+{
+    public Guid CustomerId { get; set; }
+    public Guid CategoryId { get; set; }
+    public string CategoryKind { get; set; } = "Expense";
+    public Guid GroupId { get; set; }
+    public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>
+/// One customer-level revision for the workspace grouping configuration. The
+/// row remains after the final group is deleted so a previously presented
+/// revision can never become valid again.
+/// </summary>
+public sealed class CategoryGroupState
+{
+    public Guid CustomerId { get; set; }
+    public long Revision { get; set; }
+    public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>
 /// One customer-owned savings goal. The row is the only source of truth for
 /// customer-confirmed amounts; progress, remaining and target-reached are
 /// derived on read. Reserve goals never carry paid costs.

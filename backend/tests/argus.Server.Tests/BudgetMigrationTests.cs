@@ -136,7 +136,7 @@ public sealed class BudgetMigrationTests
     }
 
     [Fact]
-    public async Task Prefix14UpgradeAddsEmptyPlanTablesAndPreservesExistingData()
+    public async Task Prefix14UpgradeAddsEmptyPlanAndGroupTablesAndPreservesExistingData()
     {
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schema = "budget_upgrade_" + Guid.NewGuid().ToString("N");
@@ -168,6 +168,9 @@ public sealed class BudgetMigrationTests
             {
                 Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM budget_plan_state")));
                 Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM category_budget_plans")));
+                Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM category_groups")));
+                Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM category_group_memberships")));
+                Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM category_group_state")));
                 Assert.Equal("Preserved goal", (string)(await PersistenceTestSupport.ScalarAsync(connection, $"SELECT name FROM savings_goals WHERE id = '{goalId}'"))!);
                 Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, $"SELECT COUNT(*) FROM savings_goal_entries WHERE goal_id = '{goalId}'")));
                 Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM transactions WHERE description = 'Preserved row'")));
@@ -175,7 +178,7 @@ public sealed class BudgetMigrationTests
 
             await using (var context = new ArgusDbContext(PersistenceOptions.Build(ownerUrl)))
             {
-                Assert.Equal(15, (await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None)).EffectivePrefix);
+                Assert.Equal(16, (await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None)).EffectivePrefix);
             }
         }
         finally

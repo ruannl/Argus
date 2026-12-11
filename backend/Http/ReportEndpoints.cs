@@ -22,8 +22,10 @@ public sealed class ReportApi(FinanceGuard guard,
         app.MapPost("/v1/finance/reports/query", QueryAsync);
     }
 
-    private async Task<IResult> QueryAsync(HttpContext context, CancellationToken cancellationToken) =>
-        await GuardedAsync(async () =>
+    private async Task<IResult> QueryAsync(HttpContext context, CancellationToken cancellationToken)
+    {
+        context.Request.EnableBuffering();
+        return await GuardedAsync(() => FinanceGuard.ReadWithRetryAsync(async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -36,6 +38,7 @@ public sealed class ReportApi(FinanceGuard guard,
                 return ReportError(ReportErrorCodes.RateLimited);
             }
 
+            context.Request.Body.Position = 0;
             (ReportQueryRequest? request, IResult? bodyFailure) = await TransactionApi.ReadBodyAsync<ReportQueryRequest>(
                 context.Request, ReportingLimits.ReportBodyBytes, cancellationToken);
             if (bodyFailure is not null)
@@ -50,7 +53,8 @@ public sealed class ReportApi(FinanceGuard guard,
 
             ReportResponse response = await store.QueryAsync(authority, plan, cancellationToken);
             return Results.Json(response);
-        }, "reports_query");
+        }, "reports_query", _logger, cancellationToken), "reports_query");
+    }
 
     private async Task<IResult> GuardedAsync(Func<Task<IResult>> action, string operation)
     {
@@ -82,6 +86,12 @@ public sealed class ReportApi(FinanceGuard guard,
         }
         catch (Exception exception) when (PersistenceErrors.FindPostgresException(exception) is { } postgres)
         {
+            if (PersistenceErrors.IsRetryable(exception))
+            {
+                _logger.LogWarning("finance_operation_failed operation={Operation} error_class={ErrorClass} sql_state={SqlState}", operation, "postgres_retryable", postgres.SqlState);
+                return ReportError(ReportErrorCodes.ReportBusy);
+            }
+
             _logger.LogError("finance_operation_failed operation={Operation} error_class={ErrorClass} sql_state={SqlState}", operation, "postgres", postgres.SqlState);
             return Errors.Internal();
         }

@@ -26,7 +26,7 @@ public sealed class SalaryCycleApi(FinanceGuard guard,
     }
 
     private async Task<IResult> ListAsync(HttpContext context, CancellationToken cancellationToken) =>
-        await GuardedAsync(async () =>
+        await GuardedAsync(() => FinanceGuard.ReadWithRetryAsync(async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -60,10 +60,12 @@ public sealed class SalaryCycleApi(FinanceGuard guard,
 
             SalaryCycleListResponse result = await store.ListAsync(authority, beforeDate, cancellationToken);
             return Results.Json(result);
-        }, "salary_cycles_list");
+        }, "salary_cycles_list", _logger, cancellationToken), "salary_cycles_list");
 
-    private async Task<IResult> PreviewAsync(HttpContext context, CancellationToken cancellationToken) =>
-        await GuardedAsync(async () =>
+    private async Task<IResult> PreviewAsync(HttpContext context, CancellationToken cancellationToken)
+    {
+        context.Request.EnableBuffering();
+        return await GuardedAsync(() => FinanceGuard.ReadWithRetryAsync(async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -76,6 +78,7 @@ public sealed class SalaryCycleApi(FinanceGuard guard,
                 return SalaryError(ReportErrorCodes.RateLimited);
             }
 
+            context.Request.Body.Position = 0;
             (SalaryCyclePreviewRequest? request, IResult? bodyFailure) = await TransactionApi.ReadBodyAsync<SalaryCyclePreviewRequest>(
                 context.Request, ReportingLimits.SalaryBodyBytes, cancellationToken);
             if (bodyFailure is not null)
@@ -85,7 +88,8 @@ public sealed class SalaryCycleApi(FinanceGuard guard,
 
             SalaryCyclePreviewResponse result = await store.PreviewAsync(authority, request!, cancellationToken);
             return Results.Json(result);
-        }, "salary_cycles_preview");
+        }, "salary_cycles_preview", _logger, cancellationToken), "salary_cycles_preview");
+    }
 
     private async Task<IResult> ConfirmAsync(HttpContext context, CancellationToken cancellationToken) =>
         await GuardedAsync(async () =>
@@ -169,6 +173,12 @@ public sealed class SalaryCycleApi(FinanceGuard guard,
         }
         catch (Exception exception) when (PersistenceErrors.FindPostgresException(exception) is { } postgres)
         {
+            if (PersistenceErrors.IsRetryable(exception))
+            {
+                _logger.LogWarning("finance_operation_failed operation={Operation} error_class={ErrorClass} sql_state={SqlState}", operation, "postgres_retryable", postgres.SqlState);
+                return SalaryError(ReportErrorCodes.ReportBusy);
+            }
+
             _logger.LogError("finance_operation_failed operation={Operation} error_class={ErrorClass} sql_state={SqlState}", operation, "postgres", postgres.SqlState);
             return Errors.Internal();
         }

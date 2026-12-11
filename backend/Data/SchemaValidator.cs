@@ -68,6 +68,9 @@ public static class SchemaValidator
         ["savings_goal_entries"] = 14,
         ["budget_plan_state"] = 15,
         ["category_budget_plans"] = 15,
+        ["category_groups"] = 16,
+        ["category_group_memberships"] = 16,
+        ["category_group_state"] = 16,
     };
 
     private static readonly Dictionary<string, int> _columnPrefixes = new(StringComparer.Ordinal)

@@ -11,10 +11,12 @@ import {
   archiveFinancialAccount,
   archiveMerchantTag,
   createCategory,
+  createCategoryGroup,
   createFinancialAccount,
   createMerchantTag,
   commitImportReview,
   deleteCategory,
+  deleteCategoryGroup,
   deleteImportStatement,
   inspectImportFile,
   deleteMerchantTag,
@@ -26,6 +28,7 @@ import {
   getTransaction,
   getTransactionOperation,
   listCategories,
+  listCategoryGroups,
   listFinancialAccounts,
   listImportHistory,
   listMerchantTags,
@@ -39,6 +42,7 @@ import {
   queryBudget,
   queryReport,
   queryTransactions,
+  renameCategoryGroup,
   requestPasswordReset,
   registerAccount,
   resendVerification,
@@ -47,6 +51,7 @@ import {
   restoreFinancialAccount,
   restoreMerchantTag,
   saveBudgetPlan,
+  setCategoryGroupMembership,
   updateCategory,
   updateFinancialAccount,
   updateMerchantTag,
@@ -1030,6 +1035,177 @@ describe("server finance client", () => {
       kind: "unavailable",
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  const groupSnapshot = {
+    revision: "3",
+    groups: [
+      { id: "00000000-0000-0000-0000-0000000000e1", display_name: "Transport" },
+      { id: "00000000-0000-0000-0000-0000000000e2", display_name: "Essentials" },
+    ],
+    categories: [
+      {
+        id: "00000000-0000-0000-0000-0000000000e3",
+        display_name: "Fuel",
+        is_archived: false,
+        group_id: "00000000-0000-0000-0000-0000000000e1",
+      },
+      {
+        id: "00000000-0000-0000-0000-0000000000e4",
+        display_name: "Groceries",
+        is_archived: true,
+        group_id: null,
+      },
+    ],
+  };
+
+  it("lists and mutates expense groups with the presented revision", async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(groupSnapshot), { status: 200 }));
+
+    await expect(listCategoryGroups("opaque-session-token")).resolves.toEqual({
+      ok: true,
+      value: groupSnapshot,
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "http://backend.test/v1/finance/category-groups",
+      getInit(),
+    );
+
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(groupSnapshot), { status: 201 }));
+    await createCategoryGroup("opaque-session-token", {
+      display_name: "Transport",
+      expected_revision: "3",
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "http://backend.test/v1/finance/category-groups",
+      writeInit("POST", { display_name: "Transport", expected_revision: "3" }),
+    );
+
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(groupSnapshot), { status: 200 }));
+    await renameCategoryGroup("opaque-session-token", groupSnapshot.groups[0].id, {
+      display_name: "Travel",
+      expected_revision: "3",
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `http://backend.test/v1/finance/category-groups/${groupSnapshot.groups[0].id}`,
+      writeInit("PATCH", { display_name: "Travel", expected_revision: "3" }),
+    );
+
+    await setCategoryGroupMembership("opaque-session-token", groupSnapshot.categories[0].id, {
+      group_id: null,
+      expected_revision: "3",
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `http://backend.test/v1/finance/category-groups/memberships/${groupSnapshot.categories[0].id}`,
+      writeInit("PATCH", { group_id: null, expected_revision: "3" }),
+    );
+
+    await deleteCategoryGroup("opaque-session-token", groupSnapshot.groups[0].id, "3");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `http://backend.test/v1/finance/category-groups/${groupSnapshot.groups[0].id}`,
+      writeInit("DELETE", { expected_revision: "3" }),
+    );
+  });
+
+  it("refuses an unusable group snapshot instead of reporting success", async () => {
+    const orphaned = {
+      ...groupSnapshot,
+      categories: [{ ...groupSnapshot.categories[0], group_id: groupSnapshot.groups[1].id + "f" }],
+    };
+    const duplicate = {
+      ...groupSnapshot,
+      groups: [
+        groupSnapshot.groups[0],
+        { ...groupSnapshot.groups[1], id: groupSnapshot.groups[0].id },
+      ],
+    };
+
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(orphaned), { status: 200 }));
+    await expect(listCategoryGroups("opaque-session-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(duplicate), { status: 200 }));
+    await expect(
+      createCategoryGroup("opaque-session-token", {
+        display_name: "Transport",
+        expected_revision: "3",
+      }),
+    ).resolves.toEqual({ ok: false, kind: "unknown_outcome" });
+
+    fetchMock.mockResolvedValueOnce(new Response("not json", { status: 200 }));
+    await expect(
+      deleteCategoryGroup("opaque-session-token", groupSnapshot.groups[0].id, "3"),
+    ).resolves.toEqual({ ok: false, kind: "unknown_outcome" });
+  });
+
+  it("accepts server-normalized Unicode names without reinterpreting them", async () => {
+    const unicodeSnapshot = {
+      revision: "1",
+      groups: [{ id: "00000000-0000-0000-0000-0000000000e1", display_name: "\uFEFF" }],
+      categories: [
+        {
+          id: "00000000-0000-0000-0000-0000000000e3",
+          display_name: "Fuel",
+          is_archived: false,
+          group_id: "00000000-0000-0000-0000-0000000000e1",
+        },
+      ],
+    };
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(unicodeSnapshot), { status: 200 }));
+
+    await expect(listCategoryGroups("opaque-session-token")).resolves.toEqual({
+      ok: true,
+      value: unicodeSnapshot,
+    });
+  });
+
+  it("rejects a revision above the backend signed 64-bit bound", async () => {
+    const oversized = { ...groupSnapshot, revision: "9223372036854775808" };
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(oversized), { status: 200 }));
+
+    await expect(listCategoryGroups("opaque-session-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(oversized), { status: 200 }));
+    await expect(
+      createCategoryGroup("opaque-session-token", {
+        display_name: "Transport",
+        expected_revision: "3",
+      }),
+    ).resolves.toEqual({ ok: false, kind: "unknown_outcome" });
+  });
+
+  it("classifies distinct group conflicts and transport failures", async () => {
+    const failures: Array<[number, string, string]> = [
+      [409, "category_group_version_conflict", "category_group_version_conflict"],
+      [409, "duplicate_group_name", "duplicate_group_name"],
+      [409, "category_group_category_ineligible", "category_group_category_ineligible"],
+      [409, "category_group_busy", "category_group_busy"],
+      [404, "not_found", "not_found"],
+      [400, "invalid_request", "invalid_request"],
+    ];
+
+    for (const [status, error, kind] of failures) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error }), { status }));
+      await expect(
+        renameCategoryGroup("opaque-session-token", groupSnapshot.groups[0].id, {
+          display_name: "Travel",
+          expected_revision: "3",
+        }),
+      ).resolves.toEqual({ ok: false, kind });
+    }
+
+    fetchMock.mockRejectedValueOnce(new Error("lost response"));
+    await expect(
+      setCategoryGroupMembership("opaque-session-token", groupSnapshot.categories[0].id, {
+        group_id: null,
+        expected_revision: "3",
+      }),
+    ).resolves.toEqual({ ok: false, kind: "unknown_outcome" });
   });
 });
 

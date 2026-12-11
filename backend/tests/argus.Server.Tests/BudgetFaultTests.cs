@@ -339,6 +339,15 @@ public sealed class BudgetFaultTests : BudgetTestBase
             changes = new[] { new { category_id = groceries, planned_amount = "5000.00" } },
         }))).StatusCode);
         string confirmation = await ImpactConfirmationAsync(session, groceries);
+        Guid groupId = Guid.NewGuid();
+        await ExecuteSqlAsync($"""
+            INSERT INTO category_groups (id, customer_id, display_name, normalized_name, created_at, updated_at)
+            VALUES ('{groupId}', '{customerId}', 'Fault transport', 'fault transport', NOW(), NOW());
+            INSERT INTO category_group_memberships (customer_id, category_id, category_kind, group_id, updated_at)
+            VALUES ('{customerId}', '{groceries}', 'Expense', '{groupId}', NOW());
+            INSERT INTO category_group_state (customer_id, revision, updated_at)
+            VALUES ('{customerId}', 1, NOW());
+            """);
         Factory.LogCapture.Clear();
 
         _injector.Configure(throwExceptionFor: "category_update");
@@ -351,9 +360,12 @@ public sealed class BudgetFaultTests : BudgetTestBase
         Assert.Equal("5000.00", await PlanAmountAsync(customerId, groceries));
         Assert.Equal(1L, (await PlanChangedRevisionAsync(customerId, groceries))!.Value);
         Assert.Equal(1L, await StateRevisionAsync(customerId));
+        Assert.Equal(1L, await ScalarAsync($"SELECT COUNT(*) FROM category_group_memberships WHERE customer_id = '{customerId}' AND category_id = '{groceries}' AND group_id = '{groupId}'"));
+        Assert.Equal(1L, await ScalarAsync($"SELECT revision FROM category_group_state WHERE customer_id = '{customerId}'"));
         Assert.Equal(groceries, await TransactionCategoryAsync(transaction));
         string logs = string.Join('\n', Factory.LogCapture.Snapshot());
         Assert.DoesNotContain("audit.finance_category_updated", logs, StringComparison.Ordinal);
+        Assert.DoesNotContain("Fault transport", logs, StringComparison.Ordinal);
 
         _injector.Reset();
         HttpResponseMessage retried = await PatchCategoryAsync(session, groceries,
@@ -362,6 +374,8 @@ public sealed class BudgetFaultTests : BudgetTestBase
         Assert.Equal("Income", await CategoryKindAsync(customerId, groceries));
         Assert.Equal(0L, await PlanRowCountAsync(customerId));
         Assert.Equal(2L, await StateRevisionAsync(customerId));
+        Assert.Equal(0L, await ScalarAsync($"SELECT COUNT(*) FROM category_group_memberships WHERE customer_id = '{customerId}' AND category_id = '{groceries}'"));
+        Assert.Equal(2L, await ScalarAsync($"SELECT revision FROM category_group_state WHERE customer_id = '{customerId}'"));
     }
 
     /// <summary>

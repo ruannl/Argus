@@ -1,6 +1,11 @@
 import Link from "next/link";
+import { Fragment } from "react";
 
-import type { ReportResponse } from "@/lib/server/backend-client";
+import type {
+  ReportExpenseGroup,
+  ReportExpenseGroupCategory,
+  ReportResponse,
+} from "@/lib/server/backend-client";
 import type { ReportingState } from "@/lib/reporting-state";
 import { reportingHref } from "@/lib/reporting-state";
 import { compareMoneyDescending, formatMoney } from "@/lib/money-format";
@@ -465,6 +470,244 @@ function CoveragePanel({ report, state }: { report: ReportResponse; state: Repor
   );
 }
 
+type GroupedSummaryRow =
+  | {
+      kind: "group";
+      id: string;
+      name: string;
+      amount: string;
+      priorAmount: string | null;
+      categories: ReportExpenseGroupCategory[];
+    }
+  | {
+      kind: "category";
+      id: string;
+      name: string;
+      amount: string;
+      priorAmount: string | null;
+      category: ReportExpenseGroupCategory;
+    };
+
+function PriorAmount({ value }: { value: string | null }) {
+  if (value === null) {
+    return null;
+  }
+
+  return (
+    <span className="text-xs text-muted">
+      {" · prior "}
+      <Amount value={value} />
+    </span>
+  );
+}
+
+function GroupedCategoryLine({
+  category,
+  state,
+}: {
+  category: ReportExpenseGroupCategory;
+  state: ReportingState;
+}) {
+  const label = (
+    <>
+      {category.display_name}
+      {category.is_archived ? " (archived)" : ""}
+    </>
+  );
+
+  return (
+    <li className="rounded-xl border border-line bg-page p-2" key={category.id}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        {category.descriptor ? (
+          <Link
+            className="text-sm font-semibold text-ink underline-offset-4 hover:underline"
+            href={categoryDetailHref(state, category.id, "out")}
+          >
+            {label}
+          </Link>
+        ) : (
+          <span className="text-sm font-semibold text-muted">{label}</span>
+        )}
+        <span className="text-sm font-semibold text-ink">
+          <Amount value={category.amount} />
+          <PriorAmount value={category.prior_amount} />
+        </span>
+      </div>
+      <div className="mt-1 flex flex-wrap justify-between gap-2 text-xs text-muted">
+        <span>
+          {category.count} {category.count === 1 ? "transaction" : "transactions"}
+          {category.descriptor === null && category.prior_amount !== null
+            ? " · no outflow in this period"
+            : ""}
+        </span>
+        {category.descriptor ? (
+          <Link
+            className="font-semibold text-accent-text underline underline-offset-4"
+            href={transactionHref(category.descriptor, state)}
+          >
+            Open transactions
+          </Link>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+function GroupedMoneyOutCard({
+  breakdown,
+  state,
+}: {
+  breakdown: NonNullable<ReportResponse["expense_group_breakdown"]>;
+  state: ReportingState;
+}) {
+  const byAmount = (left: GroupedSummaryRow, right: GroupedSummaryRow) =>
+    compareMoneyDescending(left.amount, right.amount) ||
+    left.name.localeCompare(right.name) ||
+    left.id.localeCompare(right.id);
+  // Named groups form their own block before ungrouped categories, so a group
+  // whose spending is prior-only is not buried under ungrouped current rows.
+  const groupRows: GroupedSummaryRow[] = breakdown.groups
+    .map((group: ReportExpenseGroup): GroupedSummaryRow => ({
+      kind: "group",
+      id: group.id,
+      name: group.display_name,
+      amount: group.amount,
+      priorAmount: group.prior_amount,
+      categories: group.categories,
+    }))
+    .sort(byAmount);
+  const ungroupedRows: GroupedSummaryRow[] = breakdown.ungrouped
+    .map((category): GroupedSummaryRow => ({
+      kind: "category",
+      id: category.id,
+      name: category.display_name,
+      amount: category.amount,
+      priorAmount: category.prior_amount,
+      category,
+    }))
+    .sort(byAmount);
+  const rows: GroupedSummaryRow[] = [...groupRows, ...ungroupedRows];
+
+  const groupCount = (categories: ReportExpenseGroupCategory[]) =>
+    categories.reduce((total, category) => total + category.count, 0);
+
+  return (
+    <div className="rounded-[1.25rem] border border-line bg-surface p-4 card-shadow">
+      <h3 className="text-sm font-bold tracking-[0.1em] text-muted uppercase">
+        Money out by expense group
+      </h3>
+      {rows.length === 0 ? (
+        <p className="mt-2 text-sm text-muted">No grouped or ungrouped outflow in this period.</p>
+      ) : (
+        <ul className="mt-2 space-y-2">
+          {rows.map((row) =>
+            row.kind === "group" ? (
+              <li key={row.id}>
+                <details className="group rounded-xl border border-line bg-page p-2">
+                  <summary className="flex cursor-pointer flex-wrap items-baseline justify-between gap-2">
+                    <span className="text-sm font-semibold text-ink">
+                      {row.name}{" "}
+                      <span className="text-xs font-normal text-muted">
+                        ({row.categories.length}{" "}
+                        {row.categories.length === 1 ? "category" : "categories"})
+                      </span>
+                    </span>
+                    <span className="text-sm font-semibold text-ink">
+                      <Amount value={row.amount} />
+                      <PriorAmount value={row.priorAmount} />
+                    </span>
+                  </summary>
+                  <ul className="mt-2 space-y-2">
+                    {row.categories.map((category) => (
+                      <GroupedCategoryLine category={category} key={category.id} state={state} />
+                    ))}
+                  </ul>
+                </details>
+              </li>
+            ) : (
+              <GroupedCategoryLine category={row.category} key={row.id} state={state} />
+            ),
+          )}
+        </ul>
+      )}
+      <p className="mt-2 text-xs leading-5 text-muted">
+        Groups use current membership for the selected and comparison periods. Each group subtotal
+        is the sum of its Expense categories and reconciles to the Money out headline; opening a
+        group never adds a second amount.
+      </p>
+      <details className="mt-2 rounded-xl border border-line bg-page p-2">
+        <summary className="cursor-pointer text-xs font-semibold text-ink">
+          View money out by group as a table
+        </summary>
+        <div className="mt-2 overflow-x-auto">
+          <table className="w-full caption-bottom text-left text-xs">
+            <caption className="sr-only">
+              Money out grouped by expense category group, with the same values as the list
+            </caption>
+            <thead>
+              <tr className="text-muted">
+                <th scope="col">Group or category</th>
+                <th scope="col">Amount</th>
+                <th scope="col">Transactions</th>
+                <th scope="col">Prior amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) =>
+                row.kind === "group" ? (
+                  <Fragment key={`table-group-${row.id}`}>
+                    <tr className="border-t border-line">
+                      <th className="py-1 font-semibold text-ink" scope="row">
+                        {row.name} (group)
+                      </th>
+                      <td className="py-1 font-semibold">{formatMoney(row.amount)}</td>
+                      <td className="py-1">{groupCount(row.categories)}</td>
+                      <td className="py-1">
+                        {row.priorAmount === null ? "—" : formatMoney(row.priorAmount)}
+                      </td>
+                    </tr>
+                    {row.categories.map((category) => (
+                      <tr className="border-t border-line" key={`table-category-${category.id}`}>
+                        <th
+                          aria-label={`${category.display_name}${category.is_archived ? " (archived)" : ""} in group ${row.name}`}
+                          className="py-1 pl-4 font-normal text-ink"
+                          scope="row"
+                        >
+                          {category.display_name}
+                          {category.is_archived ? " (archived)" : ""}
+                        </th>
+                        <td className="py-1">{formatMoney(category.amount)}</td>
+                        <td className="py-1">{category.count}</td>
+                        <td className="py-1">
+                          {category.prior_amount === null
+                            ? "—"
+                            : formatMoney(category.prior_amount)}
+                        </td>
+                      </tr>
+                    ))}
+                  </Fragment>
+                ) : (
+                  <tr className="border-t border-line" key={`table-category-${row.id}`}>
+                    <th className="py-1 font-semibold text-ink" scope="row">
+                      {row.name}
+                      {row.category.is_archived ? " (archived)" : ""}
+                    </th>
+                    <td className="py-1">{formatMoney(row.amount)}</td>
+                    <td className="py-1">{row.category.count}</td>
+                    <td className="py-1">
+                      {row.priorAmount === null ? "—" : formatMoney(row.priorAmount)}
+                    </td>
+                  </tr>
+                ),
+              )}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+  );
+}
+
 function CategoryBars({ report, state }: { report: ReportResponse; state: ReportingState }) {
   const breakdown = report.categories;
   if (!breakdown) {
@@ -477,6 +720,11 @@ function CategoryBars({ report, state }: { report: ReportResponse; state: Report
       (state.direction === "out" && name === "money_in")
     ) {
       return null;
+    }
+    if (name === "money_out" && state.view === "summary" && report.expense_group_breakdown) {
+      return (
+        <GroupedMoneyOutCard breakdown={report.expense_group_breakdown} key={name} state={state} />
+      );
     }
     const data = breakdown[name];
     const ranks = (

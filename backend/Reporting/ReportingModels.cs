@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using argus.Server.Transactions;
 
 namespace argus.Server.Reporting;
@@ -191,6 +192,38 @@ public sealed record ReportGroupTotalsResponse(string Kind,
                                                string Net,
                                                long Count);
 
+/// <summary>
+/// One constituent Expense category inside the alternate Money out grouping.
+/// A prior-only category has a current amount of zero and no current drill-down
+/// descriptor.
+/// </summary>
+public sealed record ReportExpenseGroupCategoryResponse(Guid Id,
+                                                         string DisplayName,
+                                                         bool IsArchived,
+                                                         string Amount,
+                                                         long Count,
+                                                         string? PriorAmount,
+                                                         long? PriorCount,
+                                                         ReportFilterDescriptor? Descriptor);
+
+/// <summary>
+/// One named Expense group in the alternate Money out projection. The subtotal
+/// is additive over its constituent categories; it is never a second headline.
+/// </summary>
+public sealed record ReportExpenseGroupResponse(Guid Id,
+                                                 string DisplayName,
+                                                 string Amount,
+                                                 string? PriorAmount,
+                                                 ReportExpenseGroupCategoryResponse[] Categories);
+
+/// <summary>
+/// The alternate Overview Money out breakdown. Every category in the union of
+/// current and available comparison outflows appears exactly once, under its
+/// current group or as an ungrouped row.
+/// </summary>
+public sealed record ReportExpenseGroupBreakdownResponse(ReportExpenseGroupResponse[] Groups,
+                                                         ReportExpenseGroupCategoryResponse[] Ungrouped);
+
 public sealed record ReportUntaggedResponse(string Amount,
                                             long Count,
                                             ReportFilterDescriptor Descriptor);
@@ -368,6 +401,8 @@ public sealed record ReportResponse(string Status,
                                     ReportTransactionPageResponse? Transactions,
                                     ReportCategoryChangesResponse? CategoryChanges,
                                     ReportSetupResponse? Setup,
+                                    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                    ReportExpenseGroupBreakdownResponse? ExpenseGroupBreakdown,
                                     string[] PolicyLabels);
 
 // --- Salary cycle responses -------------------------------------------------

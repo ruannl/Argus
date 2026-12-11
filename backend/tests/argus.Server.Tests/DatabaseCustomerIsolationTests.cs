@@ -33,6 +33,9 @@ public sealed class DatabaseCustomerIsolationTests
         "savings_goal_entries",
         "budget_plan_state",
         "category_budget_plans",
+        "category_groups",
+        "category_group_memberships",
+        "category_group_state",
     ];
 
     [Fact]
@@ -82,6 +85,9 @@ public sealed class DatabaseCustomerIsolationTests
             ["savings_goals"] = "UPDATE savings_goals SET name = 'isolation-probe'",
             ["budget_plan_state"] = "UPDATE budget_plan_state SET revision = revision + 1",
             ["category_budget_plans"] = "UPDATE category_budget_plans SET planned_amount = planned_amount + 1",
+            ["category_groups"] = "UPDATE category_groups SET display_name = 'isolation-probe'",
+            ["category_group_memberships"] = "UPDATE category_group_memberships SET updated_at = clock_timestamp()",
+            ["category_group_state"] = "UPDATE category_group_state SET revision = revision + 1",
         };
 
         var beforeA = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -180,6 +186,32 @@ public sealed class DatabaseCustomerIsolationTests
             VALUES ('{fixture.CustomerA}', '{fixture.CategoryB}', 'Expense', 1.00, 1)
             """;
         await AssertRejectedAsync(fixture, fixture.AuthorityA, budgetPlanCrossCategory, "23503");
+
+        string groupCrossOwner = $"""
+            INSERT INTO category_groups (id, customer_id, display_name, normalized_name, created_at, updated_at)
+            VALUES ('{Guid.NewGuid()}', '{fixture.CustomerB}', 'forged', 'forged', NOW(), NOW())
+            """;
+        await AssertRejectedAsync(fixture, fixture.AuthorityA, groupCrossOwner, "42501");
+
+        string membershipCrossOwner = $"""
+            INSERT INTO category_group_memberships (customer_id, category_id, category_kind, group_id, updated_at)
+            VALUES ('{fixture.CustomerB}', '{fixture.CategoryB}', 'Expense', '{fixture.GroupB}', NOW())
+            """;
+        await AssertRejectedAsync(fixture, fixture.AuthorityA, membershipCrossOwner, "42501");
+
+        string membershipCrossCategory = $"""
+            INSERT INTO category_group_memberships (customer_id, category_id, category_kind, group_id, updated_at)
+            VALUES ('{fixture.CustomerA}', '{fixture.CategoryB}', 'Expense', '{fixture.GroupA}', NOW())
+            """;
+        await AssertRejectedAsync(fixture, fixture.AuthorityA, membershipCrossCategory, "23503");
+
+        await fixture.ExecuteAdminAsync(
+            $"DELETE FROM category_group_memberships WHERE customer_id = '{fixture.CustomerA}'");
+        string membershipCrossGroup = $"""
+            INSERT INTO category_group_memberships (customer_id, category_id, category_kind, group_id, updated_at)
+            VALUES ('{fixture.CustomerA}', '{fixture.CategoryA}', 'Expense', '{fixture.GroupB}', NOW())
+            """;
+        await AssertRejectedAsync(fixture, fixture.AuthorityA, membershipCrossGroup, "23503");
     }
 
     [Fact]
@@ -234,6 +266,40 @@ public sealed class DatabaseCustomerIsolationTests
             "DELETE FROM category_budget_plans"));
         Assert.Equal(0, await fixture.AdminCountAsync("category_budget_plans", fixture.CustomerA));
         Assert.Equal(1, await fixture.AdminCountAsync("budget_plan_state", fixture.CustomerA));
+    }
+
+    [Fact]
+    public async Task GroupIdentityAndRevisionDeleteAreDenied()
+    {
+        await using IsolationFixture fixture = await IsolationFixture.CreateAsync();
+
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            "UPDATE category_groups SET created_at = clock_timestamp()", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            $"UPDATE category_groups SET id = '{Guid.NewGuid()}'", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            $"UPDATE category_groups SET customer_id = '{fixture.CustomerB}'", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            "UPDATE category_group_memberships SET category_kind = 'Income'", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            $"UPDATE category_group_memberships SET category_id = '{Guid.NewGuid()}'", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            "UPDATE category_group_state SET customer_id = customer_id", "42501");
+        await AssertRejectedAsync(fixture, fixture.AuthorityA,
+            "DELETE FROM category_group_state", "42501");
+
+        Assert.Equal(1, await fixture.RawMutationAsync(fixture.AuthorityA,
+            "UPDATE category_groups SET display_name = display_name"));
+        Assert.Equal(1, await fixture.RawMutationAsync(fixture.AuthorityA,
+            "UPDATE category_group_memberships SET group_id = group_id"));
+        Assert.Equal(1, await fixture.RawMutationAsync(fixture.AuthorityA,
+            "UPDATE category_group_state SET revision = revision + 1"));
+        Assert.Equal(1, await fixture.RawMutationAsync(fixture.AuthorityA,
+            "DELETE FROM category_group_memberships"));
+        Assert.Equal(1, await fixture.RawMutationAsync(fixture.AuthorityA,
+            "DELETE FROM category_groups"));
+        Assert.Equal(0, await fixture.AdminCountAsync("category_groups", fixture.CustomerA));
+        Assert.Equal(1, await fixture.AdminCountAsync("category_group_state", fixture.CustomerA));
     }
 
     [Fact]
@@ -475,6 +541,8 @@ public sealed class DatabaseCustomerIsolationTests
                                  Guid reviewB,
                                  Guid operationA,
                                  Guid operationB,
+                                 Guid groupA,
+                                 Guid groupB,
                                  string sessionAHash,
                                  string sessionBHash,
                                  string sessionCHash,
@@ -500,6 +568,8 @@ public sealed class DatabaseCustomerIsolationTests
             ReviewB = reviewB;
             OperationA = operationA;
             OperationB = operationB;
+            GroupA = groupA;
+            GroupB = groupB;
             SessionAHash = sessionAHash;
             SessionBHash = sessionBHash;
             SessionCHash = sessionCHash;
@@ -528,6 +598,8 @@ public sealed class DatabaseCustomerIsolationTests
         public Guid ReviewB { get; }
         public Guid OperationA { get; }
         public Guid OperationB { get; }
+        public Guid GroupA { get; }
+        public Guid GroupB { get; }
         public string SessionAHash { get; }
         public string SessionBHash { get; }
         public string SessionCHash { get; }
@@ -560,6 +632,8 @@ public sealed class DatabaseCustomerIsolationTests
             Guid reviewB = Guid.NewGuid();
             Guid operationA = Guid.NewGuid();
             Guid operationB = Guid.NewGuid();
+            Guid groupA = Guid.NewGuid();
+            Guid groupB = Guid.NewGuid();
             string sessionAHash = Tokens.HashToken(Tokens.NewToken());
             string sessionBHash = Tokens.HashToken(Tokens.NewToken());
             string sessionCHash = Tokens.HashToken(Tokens.NewToken());
@@ -664,6 +738,19 @@ public sealed class DatabaseCustomerIsolationTests
                 VALUES
                     ('{customerA}', '{categoryA}', 'Expense', 1000.00, 1),
                     ('{customerB}', '{categoryB}', 'Expense', 2000.00, 1);
+
+                INSERT INTO category_groups (id, customer_id, display_name, normalized_name, created_at, updated_at)
+                VALUES
+                    ('{groupA}', '{customerA}', 'A group', 'a group', NOW(), NOW()),
+                    ('{groupB}', '{customerB}', 'B group', 'b group', NOW(), NOW());
+
+                INSERT INTO category_group_memberships (customer_id, category_id, category_kind, group_id, updated_at)
+                VALUES
+                    ('{customerA}', '{categoryA}', 'Expense', '{groupA}', NOW()),
+                    ('{customerB}', '{categoryB}', 'Expense', '{groupB}', NOW());
+
+                INSERT INTO category_group_state (customer_id, revision, updated_at)
+                VALUES ('{customerA}', 1, NOW()), ('{customerB}', 1, NOW());
                 """);
 
             string runtimeUrl = DatabaseRoleFixture.RuntimeSchemaUrl(databaseUrl, schema);
@@ -673,7 +760,7 @@ public sealed class DatabaseCustomerIsolationTests
             return new IsolationFixture(databaseUrl, schema, runtimeUrl, customerA, customerB, customerC,
                 accountA, accountB, categoryA, categoryB, tagA, tagB, statementA, statementB,
                 transactionA, transactionB, reviewA, reviewB, operationA, operationB,
-                sessionAHash, sessionBHash, sessionCHash, factory);
+                groupA, groupB, sessionAHash, sessionBHash, sessionCHash, factory);
         }
 
         public async Task<int> ScopeCountAsync(FinanceAuthority authority, string table)

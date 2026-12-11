@@ -18,7 +18,7 @@ namespace argus.Server.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.4")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -162,6 +162,101 @@ namespace argus.Server.Data.Migrations
                             t.HasCheckConstraint("category_budget_plans_changed_revision_check", "changed_revision > 0");
 
                             t.HasCheckConstraint("category_budget_plans_planned_amount_check", "planned_amount > 0 AND planned_amount <= 9999999999999999.99");
+                        });
+                });
+
+            modelBuilder.Entity("argus.Server.Data.Entities.CategoryGroup", b =>
+                {
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("customer_id");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("display_name");
+
+                    b.Property<string>("NormalizedName")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("normalized_name");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("CustomerId", "Id")
+                        .HasName("category_groups_pkey");
+
+                    b.HasAlternateKey("CustomerId", "NormalizedName")
+                        .HasName("category_groups_customer_normalized_name_key");
+
+                    b.ToTable("category_groups", (string)null);
+                });
+
+            modelBuilder.Entity("argus.Server.Data.Entities.CategoryGroupMembership", b =>
+                {
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("customer_id");
+
+                    b.Property<Guid>("CategoryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("category_id");
+
+                    b.Property<string>("CategoryKind")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("category_kind");
+
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("group_id");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("CustomerId", "CategoryId")
+                        .HasName("category_group_memberships_pkey");
+
+                    b.HasIndex("CustomerId", "GroupId")
+                        .HasDatabaseName("category_group_memberships_group_idx");
+
+                    b.ToTable("category_group_memberships", null, t =>
+                        {
+                            t.HasCheckConstraint("category_group_memberships_category_kind_check", "category_kind = 'Expense'");
+                        });
+                });
+
+            modelBuilder.Entity("argus.Server.Data.Entities.CategoryGroupState", b =>
+                {
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("customer_id");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("revision");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("CustomerId")
+                        .HasName("category_group_state_pkey");
+
+                    b.ToTable("category_group_state", null, t =>
+                        {
+                            t.HasCheckConstraint("category_group_state_revision_check", "revision > 0");
                         });
                 });
 
@@ -1713,6 +1808,44 @@ namespace argus.Server.Data.Migrations
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired()
                         .HasConstraintName("category_budget_plans_category_fkey");
+                });
+
+            modelBuilder.Entity("argus.Server.Data.Entities.CategoryGroup", b =>
+                {
+                    b.HasOne("argus.Server.Data.Entities.Customer", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("category_groups_customer_id_fkey");
+                });
+
+            modelBuilder.Entity("argus.Server.Data.Entities.CategoryGroupMembership", b =>
+                {
+                    b.HasOne("argus.Server.Data.Entities.CategoryGroup", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId", "GroupId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("category_group_memberships_group_fkey");
+
+                    b.HasOne("argus.Server.Data.Entities.Category", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId", "CategoryId", "CategoryKind")
+                        .HasPrincipalKey("CustomerId", "Id", "Kind")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("category_group_memberships_category_fkey");
+                });
+
+            modelBuilder.Entity("argus.Server.Data.Entities.CategoryGroupState", b =>
+                {
+                    b.HasOne("argus.Server.Data.Entities.Customer", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("category_group_state_customer_id_fkey");
                 });
 
             modelBuilder.Entity("argus.Server.Data.Entities.EmailVerificationToken", b =>

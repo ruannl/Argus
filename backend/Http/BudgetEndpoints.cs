@@ -33,7 +33,7 @@ public sealed class BudgetApi(FinanceGuard guard,
         guard.AuthenticateAsync(context, cancellationToken);
 
     private Task<IResult> GetBudgetAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(() => FinanceGuard.ReadWithRetryAsync(async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -47,7 +47,7 @@ public sealed class BudgetApi(FinanceGuard guard,
 
             BudgetSnapshot snapshot = await budgetStore.GetSnapshotAsync(authority!, cancellationToken);
             return Results.Json(snapshot);
-        }, "budgets_get");
+        }, "budgets_get", _logger, cancellationToken), "budgets_get");
 
     private Task<IResult> PatchBudgetAsync(HttpContext context, CancellationToken cancellationToken) =>
         GuardedAsync(async () =>
@@ -85,8 +85,10 @@ public sealed class BudgetApi(FinanceGuard guard,
             return Results.Json(result.Snapshot);
         }, "budgets_patch");
 
-    private Task<IResult> QueryBudgetAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+    private Task<IResult> QueryBudgetAsync(HttpContext context, CancellationToken cancellationToken)
+    {
+        context.Request.EnableBuffering();
+        return GuardedAsync(() => FinanceGuard.ReadWithRetryAsync(async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -102,6 +104,7 @@ public sealed class BudgetApi(FinanceGuard guard,
                 return Errors.InvalidRequest();
             }
 
+            context.Request.Body.Position = 0;
             (byte[]? body, bool tooLarge) = await BudgetJson.ReadBoundedBodyAsync(context.Request, cancellationToken);
             if (tooLarge)
             {
@@ -114,10 +117,11 @@ public sealed class BudgetApi(FinanceGuard guard,
 
             BudgetReportResponse response = await reportStore.BudgetQueryAsync(authority, request!, cancellationToken);
             return Results.Json(response);
-        }, "budgets_query");
+        }, "budgets_query", _logger, cancellationToken), "budgets_query");
+    }
 
     private Task<IResult> GetImpactAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(() => FinanceGuard.ReadWithRetryAsync(async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -144,7 +148,7 @@ public sealed class BudgetApi(FinanceGuard guard,
                 BudgetImpactOutcome.NotFound => Errors.NotFound(),
                 _ => Errors.Internal(),
             };
-        }, "categories_budget_impact");
+        }, "categories_budget_impact", _logger, cancellationToken), "categories_budget_impact");
 
     private async Task<IResult> GuardedAsync(Func<Task<IResult>> action, string operation)
     {
@@ -196,6 +200,16 @@ public sealed class BudgetApi(FinanceGuard guard,
         }
         catch (Exception exception) when (PersistenceErrors.FindPostgresException(exception) is { } postgres)
         {
+            if (PersistenceErrors.IsRetryable(exception))
+            {
+                _logger.LogWarning(
+                    "finance_operation_failed operation={Operation} error_class={ErrorClass} sql_state={SqlState}",
+                    operation,
+                    "postgres_retryable",
+                    postgres.SqlState);
+                return BudgetError(BudgetErrorCodes.Busy);
+            }
+
             _logger.LogError(
                 "finance_operation_failed operation={Operation} error_class={ErrorClass} sql_state={SqlState}",
                 operation,

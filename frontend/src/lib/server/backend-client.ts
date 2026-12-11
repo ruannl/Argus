@@ -282,6 +282,24 @@ export type DeleteCategoryResult = {
   removed_planned_amount: string | null;
 };
 
+export type CategoryGroup = {
+  id: string;
+  display_name: string;
+};
+
+export type CategoryGroupCategory = {
+  id: string;
+  display_name: string;
+  is_archived: boolean;
+  group_id: string | null;
+};
+
+export type CategoryGroupSnapshot = {
+  revision: string;
+  groups: CategoryGroup[];
+  categories: CategoryGroupCategory[];
+};
+
 export type DeleteMerchantTagResult = {
   deleted: boolean;
   unassigned_transaction_count: number;
@@ -301,6 +319,10 @@ export type FinanceRequestErrorKind =
   | "budget_impact_confirmation_required"
   | "budget_impact_changed"
   | "budget_busy"
+  | "category_group_version_conflict"
+  | "duplicate_group_name"
+  | "category_group_category_ineligible"
+  | "category_group_busy"
   | "unknown_outcome"
   | "unavailable";
 
@@ -599,6 +621,18 @@ async function classifyFinanceFailure(response: Response): Promise<FinanceReques
         if (error === "budget_busy") {
           return "budget_busy";
         }
+        if (error === "category_group_version_conflict") {
+          return "category_group_version_conflict";
+        }
+        if (error === "duplicate_group_name") {
+          return "duplicate_group_name";
+        }
+        if (error === "category_group_category_ineligible") {
+          return "category_group_category_ineligible";
+        }
+        if (error === "category_group_busy") {
+          return "category_group_busy";
+        }
       }
       if (response.status === 400) {
         if (error === "invalid_request") {
@@ -895,6 +929,151 @@ export async function deleteCategory(
     budgetImpact,
     isDeleteCategoryResult,
   );
+}
+
+// --- Expense category groups ----------------------------------------------
+
+export async function listCategoryGroups(
+  sessionToken: string,
+): Promise<FinanceRequestResult<CategoryGroupSnapshot>> {
+  return financeRequest<CategoryGroupSnapshot>(
+    sessionToken,
+    "GET",
+    "/v1/finance/category-groups",
+    undefined,
+    undefined,
+    isCategoryGroupSnapshot,
+  );
+}
+
+export async function createCategoryGroup(
+  sessionToken: string,
+  input: { display_name: string; expected_revision: string },
+): Promise<FinanceRequestResult<CategoryGroupSnapshot>> {
+  return financeRequest<CategoryGroupSnapshot>(
+    sessionToken,
+    "POST",
+    "/v1/finance/category-groups",
+    { display_name: input.display_name, expected_revision: input.expected_revision },
+    undefined,
+    isCategoryGroupSnapshot,
+  );
+}
+
+export async function renameCategoryGroup(
+  sessionToken: string,
+  id: string,
+  input: { display_name: string; expected_revision: string },
+): Promise<FinanceRequestResult<CategoryGroupSnapshot>> {
+  return financeRequest<CategoryGroupSnapshot>(
+    sessionToken,
+    "PATCH",
+    `/v1/finance/category-groups/${encodeURIComponent(id)}`,
+    { display_name: input.display_name, expected_revision: input.expected_revision },
+    undefined,
+    isCategoryGroupSnapshot,
+  );
+}
+
+export async function deleteCategoryGroup(
+  sessionToken: string,
+  id: string,
+  expectedRevision: string,
+): Promise<FinanceRequestResult<CategoryGroupSnapshot>> {
+  return financeRequest<CategoryGroupSnapshot>(
+    sessionToken,
+    "DELETE",
+    `/v1/finance/category-groups/${encodeURIComponent(id)}`,
+    { expected_revision: expectedRevision },
+    undefined,
+    isCategoryGroupSnapshot,
+  );
+}
+
+export async function setCategoryGroupMembership(
+  sessionToken: string,
+  categoryId: string,
+  input: { group_id: string | null; expected_revision: string },
+): Promise<FinanceRequestResult<CategoryGroupSnapshot>> {
+  return financeRequest<CategoryGroupSnapshot>(
+    sessionToken,
+    "PATCH",
+    `/v1/finance/category-groups/memberships/${encodeURIComponent(categoryId)}`,
+    { group_id: input.group_id, expected_revision: input.expected_revision },
+    undefined,
+    isCategoryGroupSnapshot,
+  );
+}
+
+function isCategoryGroup(value: unknown): value is CategoryGroup {
+  return (
+    isRecord(value) &&
+    isCanonicalUuid(value.id) &&
+    typeof value.display_name === "string" &&
+    value.display_name.length > 0
+  );
+}
+
+function isCategoryGroupCategory(value: unknown): value is CategoryGroupCategory {
+  return (
+    isRecord(value) &&
+    isCanonicalUuid(value.id) &&
+    typeof value.display_name === "string" &&
+    value.display_name.length > 0 &&
+    typeof value.is_archived === "boolean" &&
+    (value.group_id === null || isCanonicalUuid(value.group_id))
+  );
+}
+
+function isCanonicalRevision(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^(0|[1-9][0-9]{0,18})$/.test(value) &&
+    BigInt(value) <= MAX_SIGNED_BIGINT
+  );
+}
+
+/**
+ * A successful response is only accepted when it is a complete, self-consistent
+ * owned snapshot: a canonical revision, unique ids, and no membership pointing
+ * at a group the snapshot did not return. Name normalisation and uniqueness are
+ * the server's authority; the client must not reinterpret accepted names.
+ */
+function isCategoryGroupSnapshot(value: unknown): value is CategoryGroupSnapshot {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (
+    !isCanonicalRevision(value.revision) ||
+    !Array.isArray(value.groups) ||
+    !Array.isArray(value.categories)
+  ) {
+    return false;
+  }
+  if (!value.groups.every(isCategoryGroup) || !value.categories.every(isCategoryGroupCategory)) {
+    return false;
+  }
+
+  const groupIds = new Set<string>();
+  for (const group of value.groups) {
+    if (groupIds.has(group.id)) {
+      return false;
+    }
+    groupIds.add(group.id);
+  }
+
+  const categoryIds = new Set<string>();
+  for (const category of value.categories) {
+    if (categoryIds.has(category.id)) {
+      return false;
+    }
+    if (category.group_id !== null && !groupIds.has(category.group_id)) {
+      return false;
+    }
+    categoryIds.add(category.id);
+  }
+
+  return true;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -2894,6 +3073,30 @@ export type ReportGroupTotals = {
   count: number;
 };
 
+export type ReportExpenseGroupCategory = {
+  id: string;
+  display_name: string;
+  is_archived: boolean;
+  amount: string;
+  count: number;
+  prior_amount: string | null;
+  prior_count: number | null;
+  descriptor: ReportFilterDescriptor | null;
+};
+
+export type ReportExpenseGroup = {
+  id: string;
+  display_name: string;
+  amount: string;
+  prior_amount: string | null;
+  categories: ReportExpenseGroupCategory[];
+};
+
+export type ReportExpenseGroupBreakdown = {
+  groups: ReportExpenseGroup[];
+  ungrouped: ReportExpenseGroupCategory[];
+};
+
 export type ReportUntagged = {
   amount: string;
   count: number;
@@ -3114,6 +3317,7 @@ export type ReportResponse = {
   salary_cycle_trend?: ReportBucket[] | null;
   coverage: ReportCoveragePair | null;
   focus_group: ReportGroupTotals | null;
+  expense_group_breakdown?: ReportExpenseGroupBreakdown | null;
   transactions: ReportTransactionPage | null;
   category_changes: ReportCategoryChanges | null;
   setup: ReportSetup | null;
