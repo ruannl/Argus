@@ -16,9 +16,11 @@ public static class Brand
     public const string SessionHeader = "X-" + ProductToken + "-Session";
     public const string FrontendOriginHeader = "X-" + ProductToken + "-Frontend-Origin";
     public const string BudgetImpactHeader = "X-" + ProductToken + "-Budget-Impact";
+    public const string OperationalHealthCredentialHeader = "X-" + ProductToken + "-Operational-Health-Credential";
 
     public const string ApplicationSecretHeaderLowercase = "x-" + ProductToken + "-application-secret";
     public const string SessionHeaderLowercase = "x-" + ProductToken + "-session";
     public const string FrontendOriginHeaderLowercase = "x-" + ProductToken + "-frontend-origin";
     public const string BudgetImpactHeaderLowercase = "x-" + ProductToken + "-budget-impact";
+    public const string OperationalHealthCredentialHeaderLowercase = "x-" + ProductToken + "-operational-health-credential";
 }

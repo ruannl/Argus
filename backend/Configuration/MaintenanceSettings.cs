@@ -13,6 +13,8 @@ public sealed class MaintenanceSettings
     public required string DatabaseUrl { get; init; }
     public string? SeedDevPassword { get; init; }
     public string? SeedUserPassword { get; init; }
+    public string? OperationalHealthDeployment { get; init; }
+    public string? OperationalHealthSchema { get; init; }
 
     public static MaintenanceSettings Load()
     {
@@ -52,6 +54,8 @@ public sealed class MaintenanceSettings
             DatabaseUrl = databaseUrl,
             SeedDevPassword = Raw("SEED_DEV_PASSWORD"),
             SeedUserPassword = Raw("SEED_USER_PASSWORD"),
+            OperationalHealthDeployment = Raw("OPERATIONAL_HEALTH_DEPLOYMENT"),
+            OperationalHealthSchema = Raw("OPERATIONAL_HEALTH_SCHEMA"),
         };
     }
 

@@ -22,6 +22,13 @@ public sealed class AppSettings
     public required string BillingWebhookSecret { get; init; }
     public string? SeedDevPassword { get; init; }
     public string? SeedUserPassword { get; init; }
+    public bool OperationalHealthEnabled { get; init; }
+    public string? OperationalHealthDeployment { get; init; }
+    public string? OperationalHealthInstance { get; init; }
+    public string? OperationalHealthLaunchProof { get; init; }
+    public long? OperationalHealthLaunchGeneration { get; init; }
+    public Guid? OperationalHealthLaunchEpoch { get; init; }
+    public string? OperationalHealthFrontendCredentials { get; init; }
 
     [SuppressMessage("Major Code Smell", "S1075",
         Justification = "Local development default; ARGUS_DATABASE_URL overrides it.")]
@@ -99,6 +106,12 @@ public sealed class AppSettings
             throw new InvalidOperationException($"{Brand.EnvPrefix}PORT must be a valid TCP port");
         }
 
+        bool operationalHealthEnabled = string.Equals(Raw("OPERATIONAL_HEALTH_ENABLED"), "true", StringComparison.OrdinalIgnoreCase);
+        long? operationalHealthLaunchGeneration =
+            long.TryParse(Raw("OPERATIONAL_HEALTH_LAUNCH_GENERATION"), out long parsedGeneration) ? parsedGeneration : null;
+        Guid? operationalHealthLaunchEpoch =
+            Guid.TryParse(Raw("OPERATIONAL_HEALTH_LAUNCH_EPOCH"), out Guid parsedEpoch) ? parsedEpoch : null;
+
         return new AppSettings
         {
             DatabaseUrl = databaseUrl,
@@ -113,6 +126,13 @@ public sealed class AppSettings
             BillingWebhookSecret = billingSecret,
             SeedDevPassword = Raw("SEED_DEV_PASSWORD"),
             SeedUserPassword = Raw("SEED_USER_PASSWORD"),
+            OperationalHealthEnabled = operationalHealthEnabled,
+            OperationalHealthDeployment = Raw("OPERATIONAL_HEALTH_DEPLOYMENT"),
+            OperationalHealthInstance = Raw("OPERATIONAL_HEALTH_INSTANCE"),
+            OperationalHealthLaunchProof = Raw("OPERATIONAL_HEALTH_LAUNCH_PROOF"),
+            OperationalHealthLaunchGeneration = operationalHealthLaunchGeneration,
+            OperationalHealthLaunchEpoch = operationalHealthLaunchEpoch,
+            OperationalHealthFrontendCredentials = Raw("OPERATIONAL_HEALTH_FRONTEND_CREDENTIALS"),
         };
     }
 

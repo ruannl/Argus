@@ -47,6 +47,49 @@ the certificates, and the network boundary.
    Resend placeholder with a real key and a verified sender; otherwise users
    never receive verification or reset links.
 
+## Operational-health deployment requirements
+
+Telemetry is opt-in. When it is enabled, these conditions apply in addition to
+the general contract above.
+
+1. **The namespace is an explicit administrator prerequisite.** After ordinary
+   database and role provisioning, an administrator authorized to create a
+   schema runs `node scripts/provision-operational-health-schema.mjs` against
+   the verified target database. It creates only
+   `argus_operational_health`, owned by `argus_owner`, and makes no grants. Do
+   not give `argus_owner`, `argus_migrator` or `argus_runtime` database-level
+   `CREATE`, and do not create the namespace from the web host or normal
+   bootstrap.
+2. **Installation remains with the restricted maintenance authority.** The
+   existing `argus_migrator` login acting as `argus_owner` runs
+   `dotnet run -- operational-health install` with the deployment reference
+   configured. The runtime login receives only schema usage, telemetry reads
+   and proof-checked function execution; it never receives DDL, inventory
+   writes or launch-verifier access.
+3. **Each serving process has one private launch grant.** Before every spawn,
+   the launch supervisor runs
+   `dotnet run -- operational-health reserve-launch <service> <instance>`. The
+   proof, generation and epoch travel only to that process, never through
+   command arguments, logs, images or the repository. A delayed or superseded
+   start is refused without ownership writes; do not retry by asking the old
+   process to rediscover its predecessor.
+4. **Collector ingress is private.** The `/internal/operational-health/*`
+   endpoints accept only per-instance telemetry credentials over the private
+   frontend-to-backend path. Use TLS off loopback, keep the application secret,
+   session tokens and database credentials out of this registry, and never
+   expose the endpoints through the public ingress.
+5. **Deployment and instance identity are non-secret deployment facts.** Set
+   `ARGUS_OPERATIONAL_HEALTH_DEPLOYMENT` and
+   `ARGUS_OPERATIONAL_HEALTH_INSTANCE` per environment; do not reuse an
+   instance reference for concurrent replicas or share a telemetry database
+   between environments. Keep the frontend credential registry server-only and
+   out of example values.
+6. **Clock references are trusted and corroborated.** PostgreSQL UTC and the
+   backend or maintenance host UTC must be synchronized. A detected
+   discontinuity pauses reads and cleanup. Correct and corroborate the clocks,
+   then run `dotnet run -- operational-health resume-clock`; never lower the
+   fence, reset the database to recover sooner, or rewrite observation times.
+
 ## Statement import deployment requirements
 
 **Current scope:** Standard Bank PDF import is active for the approved

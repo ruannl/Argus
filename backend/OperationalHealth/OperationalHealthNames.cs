@@ -1,0 +1,50 @@
+namespace argus.Server.OperationalHealth;
+
+/// <summary>
+/// Fixed names and bounds for operational-health telemetry. Every structural
+/// value derives from the product brand; none is a request or customer value.
+/// </summary>
+public static class OperationalHealthNames
+{
+    public const string Schema = Brand.ProductSlug + "_operational_health";
+
+    public const string ServiceFrontend = "frontend";
+    public const string ServiceBackend = "backend";
+
+    public const string BoundaryFrontendOperation = "frontend_operation";
+    public const string BoundaryFrontendCall = "frontend_call";
+    public const string BoundaryBackendRest = "backend_rest";
+
+    public const string OutcomeSuccess = "success";
+    public const string OutcomeExpectedRefusal = "expected_refusal";
+    public const string OutcomeSystemFailure = "system_failure";
+    public const string OutcomeCancelled = "cancelled";
+    public const string OutcomeUnknownCompletion = "unknown_completion";
+
+    public const string DispositionComplete = "complete";
+    public const string DispositionPartial = "partial";
+
+    public const string CredentialHeader = Brand.OperationalHealthCredentialHeader;
+
+    public const int MaxBatchBytes = 256 * 1024;
+    public const int MaxObservationsPerSlice = 1000;
+    public const int MaxReapBatch = 1000;
+
+    public static readonly TimeSpan Retention = TimeSpan.FromDays(7);
+    public static readonly TimeSpan Staleness = TimeSpan.FromMinutes(2);
+    public static readonly TimeSpan LaunchGrantLifetime = TimeSpan.FromMinutes(2);
+    public static readonly TimeSpan ClockDisagreementTolerance = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan ClockQualification = TimeSpan.FromSeconds(1);
+
+    private const string IdentifierPattern = "^[a-z][a-z0-9_]*$";
+
+    public static string ValidateIdentifier(string value, string name)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(value, IdentifierPattern))
+        {
+            throw new InvalidOperationException($"{name} must be a lowercase identifier");
+        }
+
+        return value;
+    }
+}

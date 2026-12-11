@@ -8,6 +8,7 @@ using argus.Server.Goals;
 using argus.Server.Http;
 using argus.Server.Imports;
 using argus.Server.Mail;
+using argus.Server.OperationalHealth;
 using argus.Server.Reporting;
 using argus.Server.Security;
 using argus.Server.Transactions;
@@ -26,7 +27,9 @@ if (args.Contains("--parse-statement-pdf", StringComparer.Ordinal))
 
 // Maintenance commands never load the normal runtime configuration, build the
 // web host or start routes/cleanup services.
-if (args.Contains("migrate", StringComparer.Ordinal) || args.Contains("seed", StringComparer.Ordinal))
+if (args.Contains("migrate", StringComparer.Ordinal) ||
+    args.Contains("seed", StringComparer.Ordinal) ||
+    args.Contains("operational-health", StringComparer.Ordinal))
 {
     return await MaintenanceProgram.RunAsync(args);
 }
@@ -89,6 +92,27 @@ builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
 
 builder.Services.AddSingleton(settings);
 builder.Services.AddSingleton(TimeProvider.System);
+
+OperationalHealthSettings operationalHealth = OperationalHealthSettings.FromAppSettings(settings);
+builder.Services.AddSingleton(operationalHealth);
+builder.Services.AddSingleton<IOperationalHealthClock, OperationalHealthProcessClock>();
+if (operationalHealth.AnyEnabled)
+{
+    builder.Services.AddSingleton(provider =>
+        new OperationalHealthStore(settings.DatabaseUrl, OperationalHealthNames.Schema));
+}
+if (operationalHealth.CollectorEnabled)
+{
+    builder.Services.AddSingleton(provider => new OperationalHealthCollector(
+        operationalHealth,
+        provider.GetRequiredService<OperationalHealthStore>(),
+        provider.GetRequiredService<IOperationalHealthClock>(),
+        provider.GetRequiredService<ILoggerFactory>().CreateLogger("operational_health")));
+}
+if (operationalHealth.BackendEnabled)
+{
+    builder.Services.AddHostedService<OperationalHealthHostedService>();
+}
 builder.Services.AddSingleton<IInitializationFaultInjector>(NoopInitializationFaultInjector.Instance);
 builder.Services.AddPooledDbContextFactory<ArgusDbContext>(options => PersistenceOptions.Configure(options, PersistenceOptions.BuildConnectionString(settings.DatabaseUrl)));
 builder.Services.AddSingleton<Store>();
@@ -178,6 +202,11 @@ app.Services.GetRequiredService<SalaryCycleApi>().Map(app);
 app.Services.GetRequiredService<GoalApi>().Map(app);
 app.Services.GetRequiredService<BudgetApi>().Map(app);
 app.Services.GetRequiredService<ReportApi>().Map(app);
+
+if (operationalHealth.CollectorEnabled)
+{
+    app.Services.GetRequiredService<OperationalHealthCollector>().Map(app);
+}
 
 app.Run();
 return 0;

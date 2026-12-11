@@ -33,6 +33,7 @@ commands with the working directory inside the relevant tree.
 │   │                         import and transaction endpoints, bounded bodies
 │   ├── Mail/                 Resend mailer
 │   ├── Billing/              HMAC webhook verification and event parsing
+│   ├── OperationalHealth/    optional telemetry collector, storage, launch and clock guards
 │   ├── Seed.cs               idempotent dev-account seeding under an owner context
 │   ├── MaintenanceProgram.cs offline migrate/seed entry point
 │   ├── Program.cs            host, logging, middleware, routes, startup validation
@@ -58,6 +59,7 @@ commands with the working directory inside the relevant tree.
 ├── scripts/
 │   ├── bootstrap-dev.mjs / .test.mjs      first-run database, roles, env, migrate, seed
 │   ├── provision-db-roles.mjs / .test.mjs role provisioning and drift checks
+│   ├── provision-operational-health-schema.mjs / .test.mjs  explicit DBA namespace prerequisite
 │   ├── adopt-db-objects.mjs / .test.mjs   bounded previous-owner transfer
 │   └── run-backend-tests.mjs / .test.mjs  disposable PostgreSQL cluster launcher
 ├── docs/                     operational documentation (ships)
@@ -255,6 +257,49 @@ recorded amounts.
 the last displayed month for older consumers. The existing chart period
 amounts, totals, and transaction descriptors still cover their original
 displayed ranges.
+
+## Operational-health telemetry
+
+Telemetry is optional and disabled unless `ARGUS_OPERATIONAL_HEALTH_ENABLED=true`.
+A missing, invalid or incompatible telemetry configuration disables only that
+path; normal customer startup, routes and finance behaviour are unchanged.
+
+Installation is deliberately ordered and uses two different authorities:
+
+1. After ordinary database/role provisioning, a database administrator runs
+   `node scripts/provision-operational-health-schema.mjs` against an explicitly
+   named database. It creates only the empty `argus_operational_health`
+   namespace and assigns it to the existing no-login `argus_owner`; it makes no
+   grants and does not change existing roles.
+2. The existing maintenance child, logged in as `argus_migrator` and assuming
+   `argus_owner`, runs `dotnet run -- operational-health install`. It installs
+   the versioned tables and functions inside that namespace and gives
+   `argus_runtime` only schema usage, telemetry reads and proof-checked function
+   execution. It never creates the namespace and never grants database `CREATE`.
+3. Before each serving process spawn, the launch supervisor runs
+   `dotnet run -- operational-health reserve-launch <service> <instance>`. The
+   command prints one one-boot proof plus its generation and epoch on stdout;
+   that proof travels privately to the process and is never logged or committed.
+   The process activates it once; a superseded or late start writes nothing.
+
+`operational-health apply-inventory`, `operational-health reap` and
+`operational-health resume-clock` require the same migrator/owner proof. Runtime
+writers can append only through the active launch tuple; they cannot change
+ownership, inventory or the clock fence, and cannot read launch or guard
+verifiers. The collector endpoints are private, instance-authenticated and
+never use the application or session secret:
+
+| Method | Path                                      | Purpose                                      |
+| ------ | ----------------------------------------- | -------------------------------------------- |
+| POST   | `/internal/operational-health/starts`     | Activate one frontend launch proof           |
+| POST   | `/internal/operational-health/batches`    | Append one bounded frontend coverage slice   |
+
+The clock guard compares PostgreSQL UTC with the host UTC and monotonic
+reference. A detected discontinuity latches an incident before moving the
+fence, pauses reads and destructive cleanup, and requires corroborated UTC plus
+`operational-health resume-clock` to recover. It never lowers the fence or
+rewrites observation times. See `docs/tls-deployment-contract.md` for the
+deployment inputs and private-ingress requirements.
 
 ## CI
 
