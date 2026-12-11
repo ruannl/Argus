@@ -16,9 +16,10 @@ commands with the working directory inside the relevant tree.
 │   ├── Brand.cs              canonical brand/header/env constants
 │   ├── Configuration/        fail-closed prefixed configuration
 │   ├── Data/                 Npgsql connection, migrations, Store, FinanceStore,
-│   │                         BudgetStore, StatementImportStore, TransactionStore,
-│   │                         ReportStore, SalaryCycleStore, CustomerDbScope,
-│   │                         isolation contract/validators, cleanup services
+│   │                         BudgetStore, CategoryGroupStore, StatementImportStore,
+│   │                         TransactionStore, ReportStore, SalaryCycleStore,
+│   │                         CustomerDbScope, isolation contract/validators,
+│   │                         cleanup services
 │   ├── Reporting/            period/comparison/bucket rules, reporting clock,
 │   │                         report DTOs, limits and fault seam
 │   ├── Transactions/         filter/action/limit contracts, fault seam, shared DTOs
@@ -43,7 +44,7 @@ commands with the working directory inside the relevant tree.
 │   └── tests/argus.Server.Tests/   xunit isolation tests
 ├── frontend/
 │   ├── src/app/              App Router routes (landing, auth, workspace)
-│   ├── src/app/settings/     Accounts, Categories, Merchant tags, Profile
+│   ├── src/app/settings/     Accounts, Categories, Expense groups, Merchant tags, Profile
 │   ├── src/app/imports/      upload/confirm workspace, review pages, statement detail
 │   ├── src/app/transactions/ list/filter/bulk workspace, detail drawer/standalone page
 │   ├── src/app/home/         Overview Summary/Charts, category/tag/untagged detail,
@@ -127,6 +128,11 @@ stops serving traffic.
 | POST   | `/v1/finance/categories/{id}/restore`              | Restore a category                                                               |
 | DELETE | `/v1/finance/categories/{id}`                      | Delete a category, reassign to Uncategorised and remove a disclosed plan          |
 | GET    | `/v1/finance/categories/{id}/budget-impact`        | Current owned category and plan amount for confirmation                          |
+| GET    | `/v1/finance/category-groups`                      | Owned expense group snapshot with revision and Expense roster                    |
+| POST   | `/v1/finance/category-groups`                      | Create a group at the presented revision                                         |
+| PATCH  | `/v1/finance/category-groups/{id}`                 | Rename a group at the presented revision                                         |
+| DELETE | `/v1/finance/category-groups/{id}`                 | Remove a group and ungroup its categories at the presented revision              |
+| PATCH  | `/v1/finance/category-groups/memberships/{categoryId}` | Set one group id or clear the membership at the presented revision           |
 | GET    | `/v1/finance/budgets`                              | Standing Expense plan roster and workspace revision                              |
 | PATCH  | `/v1/finance/budgets`                              | Versioned atomic set/clear of up to 100 plan amounts                             |
 | POST   | `/v1/finance/budgets/query`                        | One all-account comparison, or an explicit unsupported-period result             |

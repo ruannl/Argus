@@ -54,6 +54,40 @@ public sealed class FinanceGuard(AppSettings settings, Store store, RateLimiter 
     }
 
     /// <summary>
+    /// Retries one idempotent read, including its guard and session touch, when
+    /// a same-session request loses a PostgreSQL row race. The whole action is
+    /// retried so a guard-time session touch failure is covered too. Only the
+    /// transient subset is retried; query cancellation escapes to the caller's
+    /// sanitized busy mapping.
+    /// </summary>
+    public static async Task<IResult> ReadWithRetryAsync(Func<Task<IResult>> action,
+                                                         string operation,
+                                                         ILogger logger,
+                                                         CancellationToken cancellationToken)
+    {
+        const int MaxAttempts = 3;
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await action();
+            }
+            catch (Exception exception) when (
+                attempt < MaxAttempts &&
+                !cancellationToken.IsCancellationRequested &&
+                PersistenceErrors.IsTransient(exception))
+            {
+                logger.LogWarning(
+                    "finance_read_retry operation={Operation} attempt={Attempt} sql_state={SqlState}",
+                    operation,
+                    attempt,
+                    PersistenceErrors.FindPostgresException(exception)?.SqlState);
+                await Task.Delay(TimeSpan.FromMilliseconds(25 * attempt), cancellationToken);
+            }
+        }
+    }
+
+    /// <summary>
     /// Converts an unexpected persistence failure into a sanitized log line
     /// plus the frozen 500 body. PostgreSQL exceptions are never logged whole:
     /// their Detail can echo user-supplied names or financial values.

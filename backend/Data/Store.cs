@@ -155,7 +155,9 @@ public sealed class Store(IDbContextFactory<ArgusDbContext> contextFactory)
     /// <summary>
     /// Returns the owning customer when the session is not revoked, not past its
     /// absolute expiry, and not idle beyond the idle window; touching the row
-    /// and enforcing the idle check happen in one conditional UPDATE.
+    /// and enforcing the idle check happen in one conditional UPDATE. The
+    /// returned row is the outcome of that update, so a concurrent revocation
+    /// that wins the row race cannot be answered from an older snapshot.
     /// </summary>
     public async Task<Guid?> ValidateAndTouchSessionAsync(string tokenHash, CancellationToken cancellationToken = default)
     {

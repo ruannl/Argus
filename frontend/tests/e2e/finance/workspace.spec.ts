@@ -297,6 +297,7 @@ for (const theme of ["light", "dark"]) {
         [`/imports/${ids.statement}`, "Statement detail"],
         ["/settings", "Settings"],
         ["/settings?tab=categories", "Settings"],
+        ["/settings?tab=category-groups", "Settings"],
         ["/settings?tab=merchant-tags", "Settings"],
         ["/settings?tab=aliases", "Settings"],
         ["/settings?tab=profile", "Settings"],

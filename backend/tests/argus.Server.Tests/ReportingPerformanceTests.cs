@@ -119,6 +119,21 @@ public sealed class ReportingPerformanceTests(KitFactory factory, ITestOutputHel
             ("customer_id", customerId));
         seedWatch.Stop();
 
+        HttpResponseMessage groupResponse = await SendAsync(Post(
+            "/v1/finance/category-groups",
+            Json(new { display_name = "Performance transport", expected_revision = "0" }),
+            session: session));
+        Assert.Equal(HttpStatusCode.Created, groupResponse.StatusCode);
+        Guid performanceGroupId = (await BodyAsync(groupResponse))
+            .GetProperty("groups")[0]
+            .GetProperty("id")
+            .GetGuid();
+        HttpResponseMessage membershipResponse = await SendAsync(Patch(
+            $"/v1/finance/category-groups/memberships/{expenseId}",
+            Json(new { group_id = performanceGroupId, expected_revision = "1" }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, membershipResponse.StatusCode);
+
         // The fixture inserts 20,000 rows after the table was truncated; without
         // planner statistics PostgreSQL still estimates the table as empty and
         // can choose a nested-loop plan that misses the measurement target.
@@ -173,6 +188,14 @@ public sealed class ReportingPerformanceTests(KitFactory factory, ITestOutputHel
                 Assert.Equal(HttpStatusCode.OK, response.StatusCode);
                 using JsonDocument document = JsonDocument.Parse(payload);
                 Assert.Equal("ready", document.RootElement.GetProperty("status").GetString());
+                JsonElement grouped = document.RootElement.GetProperty("expense_group_breakdown");
+                JsonElement contributing = grouped.GetProperty("groups").EnumerateArray()
+                    .Single(group => group.GetProperty("display_name").GetString() == "Performance transport");
+                Assert.True(
+                    decimal.Parse(
+                        contributing.GetProperty("amount").GetString()!,
+                        System.Globalization.CultureInfo.InvariantCulture) > 0m,
+                    $"{name} grouped response did not contain contributing Transport spending");
                 measurements.Add((name, watch.Elapsed.TotalMilliseconds, payload.Length));
             }
         }

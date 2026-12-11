@@ -249,6 +249,31 @@ public static class CustomerIsolationSql
         return builder.ToString();
     }
 
+    /// <summary>
+    /// Adds isolation for the expense category group tables introduced by
+    /// migration 0016. The runtime may read, insert and delete groups and
+    /// memberships, update only the displayed/normalized name or a membership's
+    /// group, and update only the revision row. The revision row is never
+    /// deletable by the runtime.
+    /// </summary>
+    public static string BuildCategoryGroupIsolationSql()
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("-- Anchor every unqualified reference on the controlled application schema.");
+        builder.AppendLine("SELECT set_config('search_path', format('%I, pg_catalog, pg_temp', current_schema()), true);");
+        builder.AppendLine();
+        AppendPolicies(builder, DatabaseIsolationContract.CategoryGroupTables);
+        builder.AppendLine($"GRANT SELECT, INSERT, DELETE ON TABLE category_groups TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine($"GRANT UPDATE ({string.Join(", ", DatabaseIsolationContract.RuntimeUpdateColumns["category_groups"])}) ON TABLE category_groups TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine($"GRANT SELECT, INSERT, DELETE ON TABLE category_group_memberships TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine($"GRANT UPDATE ({string.Join(", ", DatabaseIsolationContract.RuntimeUpdateColumns["category_group_memberships"])}) ON TABLE category_group_memberships TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine($"GRANT SELECT, INSERT ON TABLE category_group_state TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine($"GRANT UPDATE ({string.Join(", ", DatabaseIsolationContract.RuntimeUpdateColumns["category_group_state"])}) ON TABLE category_group_state TO {DatabaseIsolationContract.RuntimeRole};");
+        builder.AppendLine();
+
+        return builder.ToString();
+    }
+
     private static void AppendAliasPreflight(StringBuilder builder)
     {
         builder.AppendLine("""

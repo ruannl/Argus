@@ -42,6 +42,12 @@ const ERROR_MESSAGES: Record<FinanceRequestErrorKind, string> = {
   budget_impact_changed:
     "The planned amount changed after you reviewed it. Load it and confirm again.",
   budget_busy: "The plan is busy. Please try again.",
+  category_group_version_conflict:
+    "The expense groups changed in another tab. Reload the current configuration.",
+  duplicate_group_name: "A group with that name already exists.",
+  category_group_category_ineligible:
+    "That category is not an Expense category, so it cannot join an expense group.",
+  category_group_busy: "The group editor is busy. Please try again.",
   unknown_outcome:
     "We could not confirm whether that change was saved. Reload the current values before trying again.",
   unavailable: "Something went wrong. Please try again later.",

@@ -14,18 +14,20 @@ import type { Category, MerchantAlias, MerchantTag } from "@/lib/server/backend-
 import FormResult from "./form-result";
 import {
   BUTTON_CLASS,
+  COMPACT_BUTTON_CLASS,
+  COMPACT_ROW_CLASS,
+  COMPACT_TABLE_CLASS,
+  COMPACT_TD_CLASS,
+  COMPACT_TH_CLASS,
   EDITOR_ROW_CLASS,
   EMPTY_STATE_CLASS,
   FIELD_CLASS,
+  FILTER_LABEL_CLASS,
   LABEL_CLASS,
   PRIMARY_BUTTON_CLASS,
-  TABLE_CLASS,
-  TABLE_HEAD_CLASS,
-  TABLE_ROW_CLASS,
   TABLE_WRAPPER_CLASS,
-  TD_CLASS,
-  TH_CLASS,
 } from "./settings-ui";
+import { SettingsTablePager, useTablePage } from "./settings-table";
 
 const MAX_ALIASES = 100;
 
@@ -127,32 +129,32 @@ function AliasRow({
 
   return (
     <Fragment>
-      <tr className={TABLE_ROW_CLASS}>
-        <td data-label="Alias" className={`${TD_CLASS} font-semibold text-ink`}>
+      <tr className={COMPACT_ROW_CLASS}>
+        <td data-label="Alias" className={`${COMPACT_TD_CLASS} text-xs font-semibold text-ink`}>
           {alias.display_alias}
         </td>
-        <td data-label="Suggests tag" className={TD_CLASS}>
+        <td data-label="Suggests tag" className={`${COMPACT_TD_CLASS} text-xs`}>
           {alias.tag_display_name}
         </td>
-        <td data-label="Suggests category" className={`${TD_CLASS} text-muted`}>
+        <td data-label="Suggests category" className={`${COMPACT_TD_CLASS} text-xs text-muted`}>
           {alias.category_display_name ?? "—"}
         </td>
-        <td data-label="Actions" className={TD_CLASS}>
-          <div className="flex flex-wrap justify-end gap-2">
+        <td data-label="Actions" className={COMPACT_TD_CLASS}>
+          <div className="flex flex-wrap justify-end gap-1.5">
             <button
               aria-controls={editorId}
               aria-expanded={editing}
               aria-label={`${editing ? "Close" : "Edit"} alias ${alias.display_alias}`}
-              className={BUTTON_CLASS}
+              className={COMPACT_BUTTON_CLASS}
               onClick={() => setEditing((current) => !current)}
               type="button"
             >
               {editing ? "Close" : "Edit"}
             </button>
             {confirmingDelete ? (
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
-                  className={BUTTON_CLASS}
+                  className={COMPACT_BUTTON_CLASS}
                   onClick={() => setConfirmingDelete(false)}
                   type="button"
                 >
@@ -166,7 +168,7 @@ function AliasRow({
                   <input name="id" type="hidden" value={alias.id} />
                   <button
                     aria-label={`Confirm delete alias ${alias.display_alias}`}
-                    className="inline-flex items-center justify-center rounded-full border border-warning-line bg-warning-soft px-4 py-2 text-sm font-bold text-warning-ink"
+                    className="inline-flex items-center justify-center rounded-md border border-warning-line bg-warning-soft px-2 py-1 text-xs font-semibold text-warning-ink"
                     type="submit"
                   >
                     Confirm delete
@@ -176,7 +178,7 @@ function AliasRow({
             ) : (
               <button
                 aria-label={`Delete alias ${alias.display_alias}`}
-                className={BUTTON_CLASS}
+                className={COMPACT_BUTTON_CLASS}
                 onClick={() => setConfirmingDelete(true)}
                 type="button"
               >
@@ -188,13 +190,13 @@ function AliasRow({
       </tr>
       {result ? (
         <tr>
-          <td className="px-4 pb-4" colSpan={4}>
+          <td className="px-2 pb-2" colSpan={4}>
             <FormResult result={result} />
           </td>
         </tr>
       ) : null}
       <tr className={EDITOR_ROW_CLASS} hidden={!editing} id={editorId}>
-        <td className="px-4 py-4" colSpan={4}>
+        <td className="px-2 py-2" colSpan={4}>
           <form
             action={async (formData) => {
               setResult(await updateAliasAction(formData));
@@ -222,10 +224,21 @@ export default function AliasesSection({
   tags: MerchantTag[];
 }) {
   const [createResult, setCreateResult] = useState<AliasActionResult | null>(null);
+  const [query, setQuery] = useState("");
   const atAliasLimit = aliases.length >= MAX_ALIASES;
   const ordered = [...aliases].sort((left, right) =>
     left.display_alias.localeCompare(right.display_alias, "en", { sensitivity: "base" }),
   );
+  const filtered = ordered.filter((alias) => {
+    const search = query.trim().toLowerCase();
+    if (!search) {
+      return true;
+    }
+    return [alias.display_alias, alias.tag_display_name, alias.category_display_name ?? ""].some(
+      (value) => value.toLowerCase().includes(search),
+    );
+  });
+  const table = useTablePage(filtered);
 
   return (
     <section aria-labelledby="settings-aliases-title">
@@ -266,35 +279,69 @@ export default function AliasesSection({
       {ordered.length === 0 ? (
         <p className={EMPTY_STATE_CLASS}>No aliases yet. Add one above.</p>
       ) : (
-        <div className={TABLE_WRAPPER_CLASS}>
-          <table
-            role="table"
-            aria-label="Merchant aliases"
-            className={`${TABLE_CLASS} min-w-[46rem]`}
-          >
-            <thead className={TABLE_HEAD_CLASS}>
-              <tr>
-                <th className={TH_CLASS} scope="col">
-                  Alias
-                </th>
-                <th className={TH_CLASS} scope="col">
-                  Suggests tag
-                </th>
-                <th className={TH_CLASS} scope="col">
-                  Suggests category
-                </th>
-                <th className={`${TH_CLASS} text-right`} scope="col">
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {ordered.map((alias) => (
-                <AliasRow alias={alias} categories={categories} key={alias.id} tags={tags} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="mt-3 flex flex-wrap items-end gap-2 rounded-xl border border-line bg-surface p-2">
+            <div className="min-w-[14rem] flex-1">
+              <label className={FILTER_LABEL_CLASS} htmlFor="aliases-search">
+                Search aliases
+              </label>
+              <input
+                className="mt-1 w-full rounded-lg border border-line bg-page px-2 py-1 text-sm text-ink outline-none focus:border-accent-text focus-visible:ring-2 focus-visible:ring-accent-ring"
+                id="aliases-search"
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  table.resetPage();
+                }}
+                placeholder="Filter by alias, tag or category"
+                type="search"
+                value={query}
+              />
+            </div>
+          </div>
+          <div className={TABLE_WRAPPER_CLASS}>
+            <table
+              role="table"
+              aria-label="Merchant aliases"
+              className={`${COMPACT_TABLE_CLASS} min-w-[46rem]`}
+            >
+              <thead>
+                <tr className="border-b border-line bg-elevated">
+                  <th className={COMPACT_TH_CLASS} scope="col">
+                    Alias
+                  </th>
+                  <th className={COMPACT_TH_CLASS} scope="col">
+                    Suggests tag
+                  </th>
+                  <th className={COMPACT_TH_CLASS} scope="col">
+                    Suggests category
+                  </th>
+                  <th className={`${COMPACT_TH_CLASS} text-right`} scope="col">
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {table.visible.map((alias) => (
+                  <AliasRow alias={alias} categories={categories} key={alias.id} tags={tags} />
+                ))}
+              </tbody>
+            </table>
+            {table.visible.length === 0 ? (
+              <p className="px-2 py-3 text-sm text-muted">No aliases match these filters.</p>
+            ) : null}
+          </div>
+          <SettingsTablePager
+            end={table.end}
+            label="aliases"
+            onPage={table.setPage}
+            onPageSize={table.setPageSize}
+            page={table.page}
+            pageCount={table.pageCount}
+            pageSize={table.pageSize}
+            start={table.start}
+            total={filtered.length}
+          />
+        </>
       )}
     </section>
   );

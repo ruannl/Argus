@@ -1348,4 +1348,5 @@ public sealed class FinanceContractTests(KitFactory factory) : ApiTestBase(facto
         Assert.False(Factory.LogCapture.Contains(canary), string.Join("\n", Factory.LogCapture.Snapshot()));
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(Get(AccountsPath, session: session))).StatusCode);
     }
+
 }

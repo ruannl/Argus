@@ -551,6 +551,13 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
             _ = await BudgetPlanRevision.NextAsync(context, customerId, cancellationToken);
         }
 
+        // The membership FK fixes the category kind to Expense, so the
+        // association must be removed explicitly before the kind changes.
+        if (leavingExpense)
+        {
+            _ = await CategoryGroupStore.RemoveMembershipAsync(context, customerId, id, cancellationToken);
+        }
+
         try
         {
             await context.Database.ExecuteSqlInterpolatedAsync($"""
@@ -673,6 +680,11 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
         {
             _ = await BudgetPlanRevision.NextAsync(context, customerId, cancellationToken);
         }
+
+        // Group membership is a reporting association, not part of category
+        // identity. Removing it must advance the grouping revision, but only
+        // when the category actually left an Expense group.
+        _ = await CategoryGroupStore.RemoveMembershipAsync(context, customerId, id, cancellationToken);
 
         Guid? uncategorisedId = await context.Categories
             .Where(item => item.CustomerId == customerId && item.IsSystem)

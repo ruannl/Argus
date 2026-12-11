@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/server/budget-actions", () => ({
@@ -232,7 +233,255 @@ const report = {
 } as unknown as ReportResponse;
 
 describe("overview category breakdown", () => {
-  it("lists every Money out category individually in descending amount order", () => {
+  it("groups Money out rows behind a keyboard disclosure without changing the headline", async () => {
+    const fuelId = "77777777-7777-4777-8777-777777777777";
+    const parkingId = "88888888-8888-4888-8888-888888888888";
+    const groceriesId = "99999999-9999-4999-8999-999999999999";
+    const groupedReport = {
+      ...report,
+      current: {
+        ...report.current,
+        money: {
+          money_in: "0.00",
+          money_out: "300.00",
+          net: "-300.00",
+          included_count: 4,
+          zero_count: 0,
+        },
+      },
+      expense_group_breakdown: {
+        groups: [
+          {
+            id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            display_name: "Transport",
+            amount: "100.00",
+            prior_amount: "80.00",
+            categories: [
+              {
+                id: fuelId,
+                display_name: "Fuel",
+                is_archived: false,
+                amount: "90.00",
+                count: 1,
+                prior_amount: "60.00",
+                prior_count: 1,
+                descriptor: { ...descriptor, category_id: fuelId },
+              },
+              {
+                id: parkingId,
+                display_name: "Parking and tolls",
+                is_archived: true,
+                amount: "10.00",
+                count: 1,
+                prior_amount: "20.00",
+                prior_count: 1,
+                descriptor: { ...descriptor, category_id: parkingId },
+              },
+            ],
+          },
+        ],
+        ungrouped: [
+          {
+            id: groceriesId,
+            display_name: "Groceries",
+            is_archived: false,
+            amount: "200.00",
+            count: 2,
+            prior_amount: "150.00",
+            prior_count: 2,
+            descriptor: { ...descriptor, category_id: groceriesId },
+          },
+        ],
+      },
+    } as unknown as ReportResponse;
+    const user = userEvent.setup();
+
+    render(
+      <OverviewWorkspace
+        accounts={[]}
+        categories={[]}
+        error={null}
+        report={groupedReport}
+        starts={[]}
+        state={{
+          view: "summary",
+          mode: "calendar",
+          preset: "month",
+          month: "2026-10",
+        }}
+        tags={[]}
+      />,
+    );
+
+    expect(screen.getByText("R 300.00")).toBeInTheDocument();
+    expect(screen.getByText(/Money out by expense group/)).toBeInTheDocument();
+    expect(screen.getAllByText(/prior/).length).toBeGreaterThan(0);
+
+    const card = screen.getByText(/Money out by expense group/).closest("div");
+    expect(card).not.toBeNull();
+    // Named groups come before ungrouped rows even when an ungrouped category
+    // has the larger current amount.
+    expect(card!.querySelector("ul")?.firstElementChild?.textContent).toContain("Transport");
+    const disclosure = card!.querySelector("details")!;
+    const summary = disclosure.querySelector("summary")!;
+    expect(disclosure.open).toBe(false);
+
+    summary.focus();
+    expect(document.activeElement).toBe(summary);
+    await user.click(summary);
+    expect(disclosure.open).toBe(true);
+    expect(screen.getAllByText("Fuel").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Parking and tolls/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/R 90\.00/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/R 200\.00/).length).toBeGreaterThan(0);
+
+    const categoryLink = screen.getAllByRole("link", { name: /Fuel/ })[0];
+    expect(categoryLink.getAttribute("href")).toContain(
+      "category=77777777-7777-4777-8777-777777777777",
+    );
+    await user.click(screen.getByText("View money out by group as a table"));
+    expect(screen.getByRole("rowheader", { name: "Fuel in group Transport" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("rowheader", {
+        name: "Parking and tolls (archived) in group Transport",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Groups use current membership/)).toBeInTheDocument();
+  });
+
+  it("lists a prior-only group above ungrouped current spending", async () => {
+    const housingId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const electricityId = "77777777-7777-4777-8777-777777777777";
+    const groceriesId = "99999999-9999-4999-8999-999999999999";
+    const priorOnlyReport = {
+      ...report,
+      current: {
+        ...report.current,
+        money: {
+          money_in: "0.00",
+          money_out: "200.00",
+          net: "-200.00",
+          included_count: 2,
+          zero_count: 0,
+        },
+      },
+      expense_group_breakdown: {
+        groups: [
+          {
+            id: housingId,
+            display_name: "Housing",
+            amount: "0.00",
+            prior_amount: "9024.00",
+            categories: [
+              {
+                id: electricityId,
+                display_name: "Electricity",
+                is_archived: false,
+                amount: "0.00",
+                count: 0,
+                prior_amount: "9024.00",
+                prior_count: 1,
+                descriptor: null,
+              },
+            ],
+          },
+        ],
+        ungrouped: [
+          {
+            id: groceriesId,
+            display_name: "Groceries",
+            is_archived: false,
+            amount: "200.00",
+            count: 2,
+            prior_amount: null,
+            prior_count: null,
+            descriptor: { ...descriptor, category_id: groceriesId },
+          },
+        ],
+      },
+    } as unknown as ReportResponse;
+    const user = userEvent.setup();
+
+    render(
+      <OverviewWorkspace
+        accounts={[]}
+        categories={[]}
+        error={null}
+        report={priorOnlyReport}
+        starts={[]}
+        state={{
+          view: "summary",
+          mode: "calendar",
+          preset: "month",
+          month: "2026-12",
+        }}
+        tags={[]}
+      />,
+    );
+
+    const card = screen.getByText(/Money out by expense group/).closest("div")!;
+    const list = card.querySelector("ul")!;
+    expect(list.firstElementChild?.textContent).toContain("Housing");
+    expect(list.lastElementChild?.textContent).toContain("Groceries");
+
+    await user.click(list.querySelector("summary")!);
+    expect(screen.getAllByText("Electricity").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/prior/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/R 9 024\.00/).length).toBeGreaterThan(0);
+  });
+
+  it("keeps Charts flat when Summary carries a group projection", () => {
+    const grouped = {
+      ...report,
+      expense_group_breakdown: {
+        groups: [
+          {
+            id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            display_name: "Transport",
+            amount: "100.00",
+            prior_amount: null,
+            categories: [
+              {
+                id: "77777777-7777-4777-8777-777777777777",
+                display_name: "Fuel",
+                is_archived: false,
+                amount: "100.00",
+                count: 1,
+                prior_amount: null,
+                prior_count: null,
+                descriptor,
+              },
+            ],
+          },
+        ],
+        ungrouped: [],
+      },
+    } as unknown as ReportResponse;
+
+    render(
+      <OverviewWorkspace
+        accounts={[]}
+        categories={[]}
+        error={null}
+        report={grouped}
+        starts={[]}
+        state={{
+          view: "charts",
+          mode: "calendar",
+          preset: "month",
+          month: "2026-10",
+        }}
+        tags={[]}
+      />,
+    );
+
+    expect(screen.queryByText(/Money out by expense group/)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Money out by category" })).toBeInTheDocument();
+    expect(screen.getAllByText("Medical and insurance").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Groceries").length).toBeGreaterThan(0);
+  });
+
+  it("keeps the flat Money out fallback when no group projection is returned", () => {
     render(
       <OverviewWorkspace
         accounts={[]}

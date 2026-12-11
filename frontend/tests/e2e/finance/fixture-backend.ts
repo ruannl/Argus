@@ -7,12 +7,14 @@ import { createServer } from "node:http";
 import type {
   BudgetReportResponse,
   BudgetSnapshot,
+  CategoryGroupSnapshot,
   TransactionPage,
   ImportReviewDetail,
   ReportResponse,
   ReportFilterDescriptor,
   ReportCategoryBreakdown,
   ReportCategoryRank,
+  ReportExpenseGroupBreakdown,
 } from "../../../src/lib/server/backend-client";
 import type { Goal, GoalEntry } from "../../../src/lib/goal-contract";
 
@@ -41,6 +43,81 @@ let categoryState = { ...category, kind: category.kind as string };
 let categoryDeleted = false;
 let budgetAmount: string | null = "5000.00";
 let budgetRevision = 1;
+
+const groupCategoryIds = {
+  fuel: "aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+  parking: "aaaaaaa2-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+  groceries: "aaaaaaa3-aaaa-4aaa-8aaa-aaaaaaaaaaa3",
+};
+
+const groupCategories = [
+  { id: groupCategoryIds.fuel, display_name: "Fuel", is_archived: false },
+  { id: groupCategoryIds.parking, display_name: "Parking and tolls", is_archived: false },
+  { id: groupCategoryIds.groceries, display_name: "Groceries", is_archived: false },
+];
+
+const groupAmounts: Record<string, string> = {
+  [groupCategoryIds.fuel]: "900.00",
+  [groupCategoryIds.parking]: "100.00",
+  [groupCategoryIds.groceries]: "200.00",
+};
+
+let groups: Array<{ id: string; display_name: string }> = [];
+let groupMemberships = new Map<string, string>();
+let groupRevision = 0;
+
+function categoryGroupSnapshot(): CategoryGroupSnapshot {
+  return {
+    revision: String(groupRevision),
+    groups: groups.map((group) => ({ ...group })),
+    categories: groupCategories.map((row) => ({
+      ...row,
+      group_id: groupMemberships.get(row.id) ?? null,
+    })),
+  };
+}
+
+function expenseGroupBreakdown(): ReportExpenseGroupBreakdown | undefined {
+  const contributingGroups = groups
+    .map((group) => {
+      const members = groupCategories
+        .filter((row) => groupMemberships.get(row.id) === group.id)
+        .filter((row) => groupAmounts[row.id] !== "0.00")
+        .map((row) => ({
+          ...row,
+          amount: groupAmounts[row.id],
+          count: 1,
+          prior_amount: null,
+          prior_count: null,
+          descriptor: { ...descriptor, category_id: row.id, direction: "out" as const },
+        }));
+      const total = members.reduce((sum, row) => sum + Number(row.amount), 0);
+      return {
+        id: group.id,
+        display_name: group.display_name,
+        amount: total.toFixed(2),
+        prior_amount: null,
+        categories: members,
+      };
+    })
+    .filter((group) => group.categories.length > 0);
+  if (contributingGroups.length === 0) {
+    return undefined;
+  }
+  const ungrouped = groupCategories
+    .filter((row) => !groupMemberships.has(row.id))
+    .filter((row) => groupAmounts[row.id] !== "0.00")
+    .map((row) => ({
+      ...row,
+      amount: groupAmounts[row.id],
+      count: 1,
+      prior_amount: null,
+      prior_count: null,
+      descriptor: { ...descriptor, category_id: row.id, direction: "out" as const },
+    }));
+
+  return { groups: contributingGroups, ungrouped };
+}
 const tag = {
   id: ids.tag,
   display_name: "Synthetic corner shop",
@@ -590,6 +667,48 @@ const fullCoverage = {
 
 const zeroFlow = { count: "0", money_out: "0.00", money_in: "0.00", net_spending: "0.00" };
 
+function categoryGroupReport(): ReportResponse {
+  const breakdown = expenseGroupBreakdown();
+  const ranks = groupCategories.map((row, index) =>
+    categoryRank(
+      row.id,
+      row.display_name,
+      groupAmounts[row.id],
+      ["75.0", "8.3", "16.7"][index] ?? "0.0",
+    ),
+  );
+
+  return {
+    ...report,
+    current: {
+      ...report.current!,
+      money: {
+        money_in: "0.00",
+        money_out: "1200.00",
+        net: "-1200.00",
+        included_count: 3,
+        zero_count: 0,
+      },
+      uncategorised_money_out: "0.00",
+      uncategorised_count: 0,
+      untagged_money_out: "1200.00",
+      untagged_count: 3,
+      tagged_count: 0,
+      transfers: diagnostic,
+      excluded: diagnostic,
+      hidden: diagnostic,
+    },
+    prior: null,
+    comparison: null,
+    categories: {
+      money_in: { ranks: [], uncategorised: null, other: emptyOtherCategories("in") },
+      money_out: { ranks, uncategorised: null, other: emptyOtherCategories("out") },
+    },
+    focus_group: null,
+    ...(breakdown ? { expense_group_breakdown: breakdown } : {}),
+  };
+}
+
 function budgetSnapshot(): BudgetSnapshot {
   const eligible = !categoryDeleted && categoryState.kind === "Expense";
   return {
@@ -783,6 +902,9 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
       categoryDeleted = false;
       budgetAmount = "5000.00";
       budgetRevision = 1;
+      groups = [];
+      groupMemberships = new Map();
+      groupRevision = 0;
       return send({ scenario });
     }
     if (
@@ -830,6 +952,65 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
       return scenario === "partial"
         ? send({ error: "unavailable" }, 503)
         : send({ categories: categoryDeleted ? [] : [categoryState] });
+    if (path === "/v1/finance/category-groups" && req.method === "GET")
+      return send(categoryGroupSnapshot());
+    if (path === "/v1/finance/category-groups" && req.method === "POST") {
+      const revision = String(body.expected_revision);
+      if (revision !== String(groupRevision))
+        return send({ error: "category_group_version_conflict" }, 409);
+      const name = String(body.display_name ?? "").trim();
+      if (!name) return send({ error: "invalid_request" }, 400);
+      if (groups.some((group) => group.display_name.toLowerCase() === name.toLowerCase()))
+        return send({ error: "duplicate_group_name" }, 409);
+      groups.push({ id: crypto.randomUUID(), display_name: name });
+      groupRevision += 1;
+      return send(categoryGroupSnapshot(), 201);
+    }
+    if (path.startsWith("/v1/finance/category-groups/memberships/") && req.method === "PATCH") {
+      const categoryId = path.slice("/v1/finance/category-groups/memberships/".length);
+      if (!groupCategories.some((row) => row.id === categoryId))
+        return send({ error: "not_found" }, 404);
+      if (String(body.expected_revision) !== String(groupRevision))
+        return send({ error: "category_group_version_conflict" }, 409);
+      const groupId = body.group_id === null ? null : String(body.group_id);
+      if (groupId !== null && !groups.some((group) => group.id === groupId))
+        return send({ error: "not_found" }, 404);
+      const current = groupMemberships.get(categoryId) ?? null;
+      if (current !== groupId) {
+        if (groupId === null) groupMemberships.delete(categoryId);
+        else groupMemberships.set(categoryId, groupId);
+        groupRevision += 1;
+      }
+      return send(categoryGroupSnapshot());
+    }
+    if (path.startsWith("/v1/finance/category-groups/")) {
+      const groupId = path.slice("/v1/finance/category-groups/".length);
+      const group = groups.find((item) => item.id === groupId);
+      if (!group) return send({ error: "not_found" }, 404);
+      if (String(body.expected_revision) !== String(groupRevision))
+        return send({ error: "category_group_version_conflict" }, 409);
+      if (req.method === "PATCH") {
+        const name = String(body.display_name ?? "").trim();
+        if (!name) return send({ error: "invalid_request" }, 400);
+        if (
+          groups.some(
+            (item) => item.id !== groupId && item.display_name.toLowerCase() === name.toLowerCase(),
+          )
+        )
+          return send({ error: "duplicate_group_name" }, 409);
+        group.display_name = name;
+        groupRevision += 1;
+        return send(categoryGroupSnapshot());
+      }
+      if (req.method === "DELETE") {
+        groups = groups.filter((item) => item.id !== groupId);
+        for (const [categoryId, assigned] of groupMemberships.entries()) {
+          if (assigned === groupId) groupMemberships.delete(categoryId);
+        }
+        groupRevision += 1;
+        return send(categoryGroupSnapshot());
+      }
+    }
     if (path === `/v1/finance/categories/${ids.category}/budget-impact`) {
       if (categoryDeleted) return send({ error: "not_found" }, 404);
       return send({
@@ -1067,6 +1248,7 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
     if (path === "/v1/finance/salary-cycles")
       return send({ revision: "0", starts: [], next_before_date: null });
     if (path === "/v1/finance/reports/query") {
+      if (scenario === "category-groups") return send(categoryGroupReport());
       if (scenario !== "category-change" || !report.coverage) return send(report);
 
       return send({

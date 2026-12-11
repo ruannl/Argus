@@ -93,6 +93,7 @@ builder.Services.AddSingleton<IInitializationFaultInjector>(NoopInitializationFa
 builder.Services.AddPooledDbContextFactory<ArgusDbContext>(options => PersistenceOptions.Configure(options, PersistenceOptions.BuildConnectionString(settings.DatabaseUrl)));
 builder.Services.AddSingleton<Store>();
 builder.Services.AddSingleton<FinanceStore>();
+builder.Services.AddSingleton<CategoryGroupStore>();
 builder.Services.AddSingleton<Policy>();
 builder.Services.AddSingleton<RateLimiter>();
 builder.Services.AddSingleton<FinanceGuard>();
@@ -100,6 +101,7 @@ builder.Services.AddSingleton<IPwnedScreener, HibpScreener>();
 builder.Services.AddSingleton<IMailer, ResendMailer>();
 builder.Services.AddSingleton<AccountApi>();
 builder.Services.AddSingleton<FinanceApi>();
+builder.Services.AddSingleton<CategoryGroupApi>();
 builder.Services.AddSingleton<argus.Server.Imports.ParserAdmission>();
 builder.Services.AddSingleton<argus.Server.Imports.PdfParserRunner>(provider =>
     new argus.Server.Imports.PdfParserRunner(admission: provider.GetRequiredService<argus.Server.Imports.ParserAdmission>()));
@@ -143,7 +145,8 @@ app.Use(async (context, next) =>
         context.Request.Path.StartsWithSegments("/v1/finance/salary-cycles") ||
         context.Request.Path.StartsWithSegments("/v1/finance/goals") ||
         context.Request.Path.StartsWithSegments("/v1/finance/budgets") ||
-        context.Request.Path.StartsWithSegments("/v1/finance/categories"))
+        context.Request.Path.StartsWithSegments("/v1/finance/categories") ||
+        context.Request.Path.StartsWithSegments("/v1/finance/category-groups"))
     {
         context.Response.Headers.CacheControl = "no-store";
     }
@@ -168,6 +171,7 @@ await RuntimeDatabaseValidator.ValidateAsync(settings.DatabaseUrl);
 
 app.Services.GetRequiredService<AccountApi>().Map(app);
 app.Services.GetRequiredService<FinanceApi>().Map(app);
+app.Services.GetRequiredService<CategoryGroupApi>().Map(app);
 app.Services.GetRequiredService<StatementImportApi>().Map(app);
 app.Services.GetRequiredService<TransactionApi>().Map(app);
 app.Services.GetRequiredService<SalaryCycleApi>().Map(app);

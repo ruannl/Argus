@@ -191,6 +191,15 @@ public static class PersistenceTestSupport
                     string salarySql = CustomerIsolationSql.BuildSalaryCycleIsolationSql().Replace("{", "{{").Replace("}", "}}");
                     await context.Database.ExecuteSqlRawAsync(salarySql, cancellationToken);
                 }
+
+                bool groupExists = await context.Database
+                    .SqlQueryRaw<bool>("SELECT to_regclass('category_groups') IS NOT NULL AS \"Value\"")
+                    .SingleAsync(cancellationToken);
+                if (groupExists)
+                {
+                    string groupSql = CustomerIsolationSql.BuildCategoryGroupIsolationSql().Replace("{", "{{").Replace("}", "}}");
+                    await context.Database.ExecuteSqlRawAsync(groupSql, cancellationToken);
+                }
             }
         }
 

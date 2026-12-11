@@ -7,7 +7,7 @@ ownership filters.
 
 ## Protected tables
 
-Row-level security is enabled and forced on these nineteen relations:
+Row-level security is enabled and forced on these twenty-two relations:
 
 - finance reference data: `financial_accounts`, `categories`, `merchant_tags`,
   `merchant_aliases`;
@@ -21,7 +21,11 @@ Row-level security is enabled and forced on these nineteen relations:
 - customer-confirmed savings goals: `savings_goals`;
 - the immutable savings-goal movement ledger: `savings_goal_entries`;
 - the standing category plan revision: `budget_plan_state`;
-- per-category standing amounts: `category_budget_plans`.
+- per-category standing amounts: `category_budget_plans`;
+- owned expense groups: `category_groups`;
+- one optional Expense category membership per category:
+  `category_group_memberships`;
+- the monotonic grouping revision: `category_group_state`.
 
 The authoritative owner is each row's `customer_id`. No request field supplies
 database authority. Customers, sessions and verification/reset tokens are the
@@ -140,6 +144,19 @@ grants even when the runtime's effective privileges are unchanged.
 Operation manifests, receipts and durable snapshots deliberately keep stale
 identifiers after target deletion; do not add live cascading foreign keys there.
 RLS confines the containing rows and all dereferencing queries.
+
+The prefix-16 group tables use customer-inclusive primary keys and a
+workspace-local normalized-name unique key. Membership carries a fixed
+`category_kind = 'Expense'` check and a non-deferrable, non-cascading
+`(customer_id, category_id, category_kind)` foreign key to `categories`, plus a
+non-cascading `(customer_id, group_id)` foreign key to `category_groups`. A
+category kind change or deletion must therefore remove the membership explicitly
+in the same transaction, which advances `category_group_state.revision` exactly
+once. Runtime may read, insert and delete groups and memberships, update only
+their display/normalized name or membership group, and update only the revision
+row. It can never delete `category_group_state`, so a previously presented
+revision cannot become valid again. All three tables are checked for PUBLIC
+table and column grants.
 
 Two no-argument owner-owned `SECURITY DEFINER` functions perform the existing
 cleanup duties:

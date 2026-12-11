@@ -45,6 +45,8 @@
   --success-soft: #edf4fc;
   --success-line: #245484;
   --success-ink: #245484;
+  --status-active: #15803d;
+  --status-inactive: #c2410c;
   --suggestion-soft: #dfecff;
   --suggestion-line: #29528c;
   --suggestion-ink: #29528c;
@@ -94,6 +96,8 @@
   --success-soft: #0a2a20;
   --success-line: #34d399;
   --success-ink: #a7f3d0;
+  --status-active: #4ade80;
+  --status-inactive: #fb923c;
   --suggestion-soft: #213758;
   --suggestion-line: #9ac2ff;
   --suggestion-ink: #dcecff;
@@ -135,6 +139,8 @@
   --color-success-soft: var(--success-soft);
   --color-success-line: var(--success-line);
   --color-success-ink: var(--success-ink);
+  --color-status-active: var(--status-active);
+  --color-status-inactive: var(--status-inactive);
   --color-suggestion-soft: var(--suggestion-soft);
   --color-suggestion-line: var(--suggestion-line);
   --color-suggestion-ink: var(--suggestion-ink);

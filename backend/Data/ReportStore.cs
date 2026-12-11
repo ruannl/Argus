@@ -163,6 +163,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
                 null,
                 null,
                 setup,
+                null,
                 _policyLabels);
         }
 
@@ -219,6 +220,22 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
         ReportCategoryBreakdownResponse? categories = includeBreakdowns
             ? BuildCategoryBreakdown(current, currentCategories, priorCategories, period, comparisonResolution.Period, plan, systemCategory)
             : null;
+
+        ReportExpenseGroupBreakdownResponse? expenseGroupBreakdown = null;
+        if (includeBreakdowns && plan.View == "overview")
+        {
+            List<GroupMembershipRow> memberships = await LoadExpenseGroupMembershipsAsync(
+                context,
+                customerId,
+                cancellationToken);
+            expenseGroupBreakdown = BuildExpenseGroupBreakdown(
+                currentCategories,
+                priorCategories,
+                comparisonResolution.Period is not null && prior is not null && prior.Core.Count > 0,
+                period,
+                plan,
+                memberships);
+        }
 
         List<TagAmount> currentTags = includeBreakdowns
             ? await LoadTagAmountsAsync(context, customerId, includedFilter, cancellationToken)
@@ -392,6 +409,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             transactions,
             categoryChanges,
             setupResponse,
+            expenseGroupBreakdown,
             _policyLabels);
     }
 
@@ -419,6 +437,8 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
                                          decimal MoneyOut,
                                          long CountIn,
                                          long CountOut);
+
+    private sealed record GroupMembershipRow(Guid CategoryId, Guid GroupId, string GroupName);
 
     private sealed record TagAmount(Guid Id,
                                     string DisplayName,
@@ -629,6 +649,124 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
         return new ReportCategoryBreakdownResponse(
             BuildCategoryDirection(current, currentCategories, priorById, period, priorPeriod, plan, systemCategory, "in"),
             BuildCategoryDirection(current, currentCategories, priorById, period, priorPeriod, plan, systemCategory, "out"));
+    }
+
+    private static async Task<List<GroupMembershipRow>> LoadExpenseGroupMembershipsAsync(ArgusDbContext context,
+                                                                                        Guid customerId,
+                                                                                        CancellationToken cancellationToken) =>
+        await (
+            from membership in context.CategoryGroupMemberships.AsNoTracking()
+            join categoryGroup in context.CategoryGroups.AsNoTracking()
+                on new { membership.CustomerId, Id = membership.GroupId } equals new { categoryGroup.CustomerId, Id = categoryGroup.Id }
+            where membership.CustomerId == customerId
+            select new GroupMembershipRow(membership.CategoryId, categoryGroup.Id, categoryGroup.DisplayName))
+            .ToListAsync(cancellationToken);
+
+    /// <summary>
+    /// Builds the alternate Overview Money out projection from the same complete
+    /// category amounts already selected for the current and comparison periods.
+    /// One membership read supplies current membership for both periods; no
+    /// transaction, headline or budget pipeline is joined or re-aggregated.
+    /// </summary>
+    private ReportExpenseGroupBreakdownResponse? BuildExpenseGroupBreakdown(List<CategoryAmount> currentCategories,
+                                                                            List<CategoryAmount> priorCategories,
+                                                                            bool priorAvailable,
+                                                                            ResolvedPeriod period,
+                                                                            ReportQueryPlan plan,
+                                                                            List<GroupMembershipRow> memberships)
+    {
+        Dictionary<Guid, CategoryAmount> currentById = currentCategories.ToDictionary(item => item.Id);
+        Dictionary<Guid, CategoryAmount> priorById = priorCategories.ToDictionary(item => item.Id);
+        Dictionary<Guid, GroupMembershipRow> membershipByCategory = memberships.ToDictionary(item => item.CategoryId);
+        var interested = new HashSet<Guid>();
+        foreach (CategoryAmount item in currentCategories.Where(item => item.MoneyOut > 0m))
+        {
+            interested.Add(item.Id);
+        }
+        if (priorAvailable)
+        {
+            foreach (CategoryAmount item in priorCategories.Where(item => item.MoneyOut > 0m))
+            {
+                interested.Add(item.Id);
+            }
+        }
+
+        var groups = new Dictionary<Guid, GroupBuilder>();
+        var ungrouped = new List<GroupedCategoryRow>();
+        foreach (Guid id in interested)
+        {
+            CategoryAmount? currentItem = currentById.GetValueOrDefault(id);
+            CategoryAmount? priorItem = priorById.GetValueOrDefault(id);
+            CategoryAmount display = currentItem ?? priorItem!;
+            decimal currentAmount = currentItem?.MoneyOut ?? 0m;
+            decimal priorAmount = priorAvailable ? priorItem?.MoneyOut ?? 0m : 0m;
+            ReportExpenseGroupCategoryResponse row = new(
+                display.Id,
+                display.DisplayName,
+                display.IsArchived,
+                TransactionRequestParser.FormatAmount(currentAmount),
+                currentItem?.CountOut ?? 0,
+                priorAvailable ? TransactionRequestParser.FormatAmount(priorAmount) : null,
+                priorAvailable ? priorItem?.CountOut ?? 0 : null,
+                currentItem is not null && currentItem.MoneyOut > 0m
+                    ? Descriptor(period, plan, display.Id, "out", "visible", "included", [])
+                    : null);
+
+            if (string.Equals(display.Kind, "Expense", StringComparison.Ordinal) &&
+                membershipByCategory.TryGetValue(id, out GroupMembershipRow? membership))
+            {
+                if (!groups.TryGetValue(membership.GroupId, out GroupBuilder? builder))
+                {
+                    builder = new GroupBuilder(membership.GroupId, membership.GroupName);
+                    groups.Add(membership.GroupId, builder);
+                }
+                builder.Members.Add(new GroupedCategoryRow(row, currentAmount));
+                builder.Amount += currentAmount;
+                builder.PriorAmount += priorAmount;
+            }
+            else
+            {
+                ungrouped.Add(new GroupedCategoryRow(row, currentAmount));
+            }
+        }
+
+        if (groups.Count == 0)
+        {
+            return null;
+        }
+
+        ReportExpenseGroupResponse[] groupResponses = groups.Values
+            .OrderByDescending(builder => builder.Amount)
+            .ThenBy(builder => builder.Name, StringComparer.Ordinal)
+            .ThenBy(builder => builder.Id)
+            .Select(builder => new ReportExpenseGroupResponse(
+                builder.Id,
+                builder.Name,
+                TransactionRequestParser.FormatAmount(builder.Amount),
+                priorAvailable ? TransactionRequestParser.FormatAmount(builder.PriorAmount) : null,
+                OrderGroupedRows(builder.Members)))
+            .ToArray();
+
+        return new ReportExpenseGroupBreakdownResponse(groupResponses, OrderGroupedRows(ungrouped));
+    }
+
+    private static ReportExpenseGroupCategoryResponse[] OrderGroupedRows(IEnumerable<GroupedCategoryRow> rows) =>
+        rows
+            .OrderByDescending(row => row.CurrentAmount)
+            .ThenBy(row => row.Row.DisplayName, StringComparer.Ordinal)
+            .ThenBy(row => row.Row.Id)
+            .Select(row => row.Row)
+            .ToArray();
+
+    private sealed record GroupedCategoryRow(ReportExpenseGroupCategoryResponse Row, decimal CurrentAmount);
+
+    private sealed class GroupBuilder(Guid id, string name)
+    {
+        public Guid Id { get; } = id;
+        public string Name { get; } = name;
+        public List<GroupedCategoryRow> Members { get; } = [];
+        public decimal Amount { get; set; }
+        public decimal PriorAmount { get; set; }
     }
 
     private ReportCategoryDirectionResponse BuildCategoryDirection(TotalsBundle current,
