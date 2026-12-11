@@ -71,10 +71,33 @@ public sealed class OperationalHealthHostedService : BackgroundService
     {
         while (!stoppingToken.IsCancellationRequested)
         {
+            try
+            {
+                ReapOutcome outcome = await _store.ReapAsync(
+                    _clock.GuardId,
+                    _clock.UtcNow,
+                    _clock.MonotonicMs,
+                    OperationalHealthNames.MaxReapBatch,
+                    stoppingToken);
+                if (outcome.Status == "unavailable" && outcome.Reason == "qualifying")
+                {
+                    await Task.Delay(OperationalHealthNames.ClockQualification, stoppingToken);
+                    continue;
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning("operational_health background reap failed: {Category}", exception.GetType().Name);
+            }
+
             // Observation producers and sealed-slice dispatch arrive with
             // phase 2. The host-owned worker seam exists now so a producer can
             // never run during build, parser or maintenance work.
-            await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+            await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
         }
     }
 }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -31,6 +32,117 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
         {
             await ExecuteAdminSqlAsync($"DROP SCHEMA IF EXISTS {wrongOwner} CASCADE");
         }
+    }
+
+    [Fact]
+    public async Task LiveProvisionerAndInstallerCreateOnlyTheEmptyOwnedSchema()
+    {
+        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
+        await DatabaseRoleFixture.EnsureAsync(databaseUrl);
+        string? container = Environment.GetEnvironmentVariable("ARGUS_TEST_CLUSTER_NAME");
+        string? clusterId = Environment.GetEnvironmentVariable("ARGUS_TEST_CLUSTER_ID");
+        Assert.False(string.IsNullOrEmpty(container));
+
+        string repoRoot = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(repoRoot, "scripts", "provision-operational-health-schema.mjs")))
+        {
+            DirectoryInfo? parent = Directory.GetParent(repoRoot);
+            Assert.NotNull(parent);
+            repoRoot = parent.FullName;
+        }
+
+        await PersistenceTestSupport.DropSchemaAsync(databaseUrl, OperationalHealthNames.Schema);
+        try
+        {
+            var start = new ProcessStartInfo("node", "scripts/provision-operational-health-schema.mjs")
+            {
+                WorkingDirectory = repoRoot,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            start.Environment["ARGUS_ADMIN_DATABASE_URL"] = databaseUrl;
+            start.Environment["ARGUS_OPERATIONAL_HEALTH_DATABASE"] = "argus_test";
+            start.Environment["ARGUS_DOCKER_CONTAINER"] = container;
+            start.Environment["ARGUS_OPERATIONAL_HEALTH_SCHEMA"] = OperationalHealthNames.Schema;
+            start.Environment["ARGUS_OPERATIONAL_HEALTH_CLUSTER_NAME"] = container;
+            if (!string.IsNullOrEmpty(clusterId))
+            {
+                start.Environment["ARGUS_OPERATIONAL_HEALTH_CLUSTER_ID"] = clusterId;
+            }
+
+            using var process = Process.Start(start);
+            Assert.NotNull(process);
+            Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+            Task<string> stderr = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            string output = await stdout;
+            string error = await stderr;
+            Assert.True(process.ExitCode == 0, $"provisioner failed: {error} {output}");
+
+            string maintenanceUrl = DatabaseRoleFixture.AppendRole(
+                DatabaseRoleFixture.MigratorUrl(databaseUrl),
+                DatabaseIsolationContract.OwnerRole);
+            await OperationalHealthStore.InstallAsync(
+                maintenanceUrl,
+                OperationalHealthNames.Schema,
+                Deployment);
+            var live = new OperationalHealthStore(maintenanceUrl, OperationalHealthNames.Schema, Deployment);
+            Assert.Equal(Deployment, await live.ReadDeploymentAsync());
+        }
+        finally
+        {
+            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, OperationalHealthNames.Schema);
+        }
+    }
+
+    [Fact]
+    public async Task InstallRefusesRuntimeSchemaCreate()
+    {
+        await ExecuteOwnerSqlAsync($"GRANT CREATE ON SCHEMA {Schema} TO argus_runtime");
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                OperationalHealthStore.InstallAsync(MaintenanceDatabaseUrl, Schema, Deployment));
+        }
+        finally
+        {
+            await ExecuteOwnerSqlAsync($"REVOKE CREATE ON SCHEMA {Schema} FROM argus_runtime");
+        }
+    }
+
+    [Fact]
+    public async Task RepeatInstallOfTheSameDeploymentSucceeds()
+    {
+        await OperationalHealthStore.InstallAsync(MaintenanceDatabaseUrl, Schema, Deployment);
+
+        Assert.Equal(Deployment, await MaintenanceStore.ReadDeploymentAsync());
+        Assert.Equal(1L, await ScalarOwnerAsync(
+            $"SELECT coalesce(max(version), 0)::bigint FROM {Schema}.schema_version"));
+    }
+
+    [Fact]
+    public async Task MisboundRuntimeCannotAdmitOrReadTelemetry()
+    {
+        var misbound = new OperationalHealthStore(RuntimeDatabaseUrl, Schema, "other-deployment");
+
+        await Assert.ThrowsAsync<OperationalHealthUnavailableException>(() =>
+            misbound.CheckClockAsync(Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs));
+        await Assert.ThrowsAsync<OperationalHealthUnavailableException>(() =>
+            misbound.ReadRosterAsync(Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, DateTimeOffset.UtcNow));
+        Assert.Equal(0L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation"));
+    }
+
+    [Fact]
+    public async Task InstallRefusesADifferentDeploymentBeforeChangingTheCatalog()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            OperationalHealthStore.InstallAsync(MaintenanceDatabaseUrl, Schema, "other-deployment"));
+
+        Assert.Equal(Deployment, await MaintenanceStore.ReadDeploymentAsync());
+        Assert.Equal(1L, await ScalarOwnerAsync(
+            $"SELECT coalesce(max(version), 0)::bigint FROM {Schema}.schema_version"));
+        Assert.Equal(1L, await ScalarOwnerAsync(
+            $"SELECT count(*)::bigint FROM pg_namespace WHERE nspname = '{Schema}'"));
     }
 
     [Fact]
@@ -114,6 +226,20 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
         Assert.Equal(replacement.Generation, await ScalarAsync(
             $"SELECT active_generation FROM {Schema}.source_status WHERE service = 'frontend' AND instance_ref = 'instance-1'"));
 
+        ActivationOutcome wrongEpoch = await RuntimeStore.ActivateAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "instance-1",
+            replacement.Generation,
+            Guid.NewGuid(),
+            replacement.Proof,
+            Clock.GuardId,
+            Clock.UtcNow,
+            Clock.MonotonicMs);
+        Assert.Equal("rejected", wrongEpoch.Status);
+        Assert.Equal("epoch", wrongEpoch.Reason);
+        Assert.Equal(replacement.Generation, await ScalarAsync(
+            $"SELECT active_generation FROM {Schema}.source_status WHERE service = 'frontend' AND instance_ref = 'instance-1'"));
+
         string payload = ObservationJson(1, DateTimeOffset.UtcNow.AddSeconds(-5));
         BatchOutcome wrongProof = await RuntimeStore.AppendBatchAsync(
             OperationalHealthNames.ServiceFrontend,
@@ -178,14 +304,86 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
     }
 
     [Fact]
+    public async Task ExpiredFirstStartWritesNothing()
+    {
+        await QualifyClockAsync();
+        LaunchGrant grant = await MaintenanceStore.ReserveLaunchAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "instance-1",
+            OperationalHealthNames.LaunchGrantLifetime);
+        await ExecuteOwnerSqlAsync(
+            $"UPDATE {Schema}.launch_reservation SET expires_at = clock_timestamp() - interval '1 second' " +
+            $"WHERE service = 'frontend' AND instance_ref = 'instance-1' AND generation = {grant.Generation}");
+        long fenceBefore = await ScalarAsync(
+            $"SELECT extract(epoch FROM fence)::bigint FROM {Schema}.clock_state");
+
+        ActivationOutcome outcome = await RuntimeStore.ActivateAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "instance-1",
+            grant.Generation,
+            grant.Epoch,
+            grant.Proof,
+            Clock.GuardId,
+            Clock.UtcNow,
+            Clock.MonotonicMs);
+
+        Assert.Equal("rejected", outcome.Status);
+        Assert.Equal("expired", outcome.Reason);
+        Assert.Equal(0L, await ScalarAsync(
+            $"SELECT count(*) FROM {Schema}.source_status WHERE active_generation = {grant.Generation}"));
+        Assert.Equal(fenceBefore, await ScalarAsync(
+            $"SELECT extract(epoch FROM fence)::bigint FROM {Schema}.clock_state"));
+    }
+
+    [Fact]
+    public async Task ReservationCleanupDoesNotReuseAnIssuedGeneration()
+    {
+        await QualifyClockAsync();
+        LaunchGrant first = await MaintenanceStore.ReserveLaunchAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "instance-1",
+            OperationalHealthNames.LaunchGrantLifetime);
+        await ExecuteOwnerSqlAsync(
+            $"DELETE FROM {Schema}.launch_reservation " +
+            $"WHERE service = 'frontend' AND instance_ref = 'instance-1' AND generation = {first.Generation}");
+
+        LaunchGrant second = await MaintenanceStore.ReserveLaunchAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "instance-1",
+            OperationalHealthNames.LaunchGrantLifetime);
+
+        Assert.Equal(first.Generation + 1, second.Generation);
+        ActivationOutcome missing = await RuntimeStore.ActivateAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "instance-1",
+            first.Generation,
+            first.Epoch,
+            first.Proof,
+            Clock.GuardId,
+            Clock.UtcNow,
+            Clock.MonotonicMs);
+        Assert.Equal("rejected", missing.Status);
+        ActivationOutcome active = await RuntimeStore.ActivateAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "instance-1",
+            second.Generation,
+            second.Epoch,
+            second.Proof,
+            Clock.GuardId,
+            Clock.UtcNow,
+            Clock.MonotonicMs);
+        Assert.Equal("active", active.Status);
+    }
+
+    [Fact]
     public async Task SliceReplayIsIdempotentAndAConflictingRetryWritesNothing()
     {
         (LaunchGrant grant, ActivationOutcome outcome) =
             await ReserveAndActivateAsync(OperationalHealthNames.ServiceFrontend, "instance-1");
         Assert.Equal("active", outcome.Status);
 
-        DateTimeOffset start = DateTimeOffset.UtcNow.AddSeconds(-10);
-        string payload = ObservationJson(2, start.AddSeconds(1));
+        (DateTimeOffset start, DateTimeOffset end) = await LiveWindowAsync();
+        string payload = ObservationJson(2, Midpoint(start, end));
         string payloadHash = Hash(payload);
 
         BatchOutcome accepted = await RuntimeStore.AppendBatchAsync(
@@ -195,7 +393,7 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             grant.Proof,
             1,
             start,
-            start.AddSeconds(10),
+            end,
             2,
             OperationalHealthNames.DispositionComplete,
             payloadHash,
@@ -207,6 +405,7 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
         Assert.Equal(2L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation"));
         Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM {Schema}.coverage_status"));
 
+        (DateTimeOffset partialStart, DateTimeOffset partialEnd) = await LiveWindowAsync();
         string partialPayload = "[]";
         BatchOutcome partial = await RuntimeStore.AppendBatchAsync(
             OperationalHealthNames.ServiceFrontend,
@@ -214,8 +413,8 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             grant.Epoch,
             grant.Proof,
             2,
-            start.AddSeconds(10),
-            start.AddSeconds(20),
+            partialStart,
+            partialEnd,
             0,
             OperationalHealthNames.DispositionPartial,
             Hash(partialPayload),
@@ -234,7 +433,7 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             grant.Proof,
             1,
             start,
-            start.AddSeconds(10),
+            end,
             2,
             OperationalHealthNames.DispositionComplete,
             payloadHash,
@@ -252,11 +451,11 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             grant.Proof,
             1,
             start,
-            start.AddSeconds(10),
+            start.AddSeconds(1),
             2,
             OperationalHealthNames.DispositionComplete,
             Hash("different"),
-            ObservationJson(2, start.AddSeconds(2)),
+            ObservationJson(2, start.AddMilliseconds(500)),
             Clock.GuardId,
             Clock.UtcNow,
             Clock.MonotonicMs);
@@ -329,7 +528,11 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
         await ExecuteOwnerSqlAsync(
             $"UPDATE {Schema}.clock_state SET incident = false, fence = clock_timestamp(), " +
             $"last_validated_at = clock_timestamp() - interval '1 hour', " +
-            $"last_monotonic_ms = {Clock.MonotonicMs - 1000}, last_guard_id = '{Clock.GuardId}'");
+            $"last_monotonic_ms = {Clock.MonotonicMs - 1000}, last_guard_id = '{Clock.GuardId}'; " +
+            $"UPDATE {Schema}.clock_guard SET qualified = true, " +
+            $"last_validated_at = clock_timestamp() - interval '1 hour', " +
+            $"last_monotonic_ms = {Clock.MonotonicMs - 1000}, " +
+            $"last_host_utc = clock_timestamp() - interval '1 hour' WHERE guard_id = '{Clock.GuardId}'");
         Clock.OffsetMs += 1000;
         ClockOutcome forward = await RuntimeStore.CheckClockAsync(
             Clock.GuardId,
@@ -338,6 +541,37 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
         Assert.False(forward.Allowed);
         Assert.Equal("forward", forward.Reason);
         Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM {Schema}.clock_state WHERE incident"));
+    }
+
+    [Fact]
+    public async Task HeldClockLockDoesNotLatchAFalseIncident()
+    {
+        await QualifyClockAsync();
+        string ownerUrl = DatabaseRoleFixture.AppendRole(
+            DatabaseRoleFixture.MigratorUrl(DatabaseUrl),
+            DatabaseIsolationContract.OwnerRole);
+        await using var owner = new NpgsqlConnection(PersistenceOptions.BuildConnectionString(ownerUrl));
+        await owner.OpenAsync();
+        await using var transaction = await owner.BeginTransactionAsync();
+        await using (var lockCommand = owner.CreateCommand())
+        {
+            lockCommand.Transaction = transaction;
+            lockCommand.CommandText = $"SELECT 1 FROM {Schema}.clock_state WHERE singleton = true FOR UPDATE";
+            await lockCommand.ExecuteNonQueryAsync();
+        }
+
+        Task<ClockOutcome> waiting = RuntimeStore.CheckClockAsync(
+            Clock.GuardId,
+            Clock.UtcNow,
+            Clock.MonotonicMs);
+        await Task.Delay(2500);
+        await transaction.CommitAsync();
+        ClockOutcome outcome = await waiting;
+
+        Assert.False(outcome.Allowed);
+        Assert.Equal("disagreement", outcome.Reason);
+        Assert.Equal(0L, await ScalarAsync(
+            $"SELECT count(*) FROM {Schema}.clock_state WHERE incident"));
     }
 
     [Fact]
@@ -368,16 +602,16 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
 
         long expired = await ScalarAsync(
             $"SELECT count(*) FROM {Schema}.observation " +
-            $"WHERE observed_at < (SELECT fence - interval '7 days' FROM {Schema}.clock_state)");
+            $"WHERE observed_at < (SELECT fence - interval '168 hours' FROM {Schema}.clock_state)");
         long eligible = await ScalarAsync(
             $"SELECT count(*) FROM {Schema}.observation " +
-            $"WHERE observed_at >= (SELECT fence - interval '7 days' FROM {Schema}.clock_state)");
+            $"WHERE observed_at >= (SELECT fence - interval '168 hours' FROM {Schema}.clock_state)");
         Assert.Equal(1L, expired);
         Assert.Equal(1L, eligible);
 
         long expiredOneMicrosecondLater = await ScalarAsync(
             $"SELECT count(*) FROM {Schema}.observation " +
-            $"WHERE observed_at < (SELECT (fence + interval '1 microsecond') - interval '7 days' FROM {Schema}.clock_state)");
+            $"WHERE observed_at < (SELECT (fence + interval '1 microsecond') - interval '168 hours' FROM {Schema}.clock_state)");
         Assert.Equal(2L, expiredOneMicrosecondLater);
 
         Guid reapSlice = Guid.NewGuid();
@@ -414,14 +648,118 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
     }
 
     [Fact]
+    public async Task SliceAdmissionRejectsExpiredFutureAndStaleSequences()
+    {
+        (LaunchGrant grant, ActivationOutcome outcome) =
+            await ReserveAndActivateAsync(OperationalHealthNames.ServiceFrontend, "instance-1");
+        Assert.Equal("active", outcome.Status);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        (DateTimeOffset validStart, DateTimeOffset validEnd) = await LiveWindowAsync();
+
+        string futurePayload = ObservationJson(1, now.AddMinutes(9).AddSeconds(1));
+        BatchOutcome future = await RuntimeStore.AppendBatchAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "instance-1",
+            grant.Epoch,
+            grant.Proof,
+            1,
+            now.AddMinutes(9),
+            now.AddMinutes(10),
+            1,
+            OperationalHealthNames.DispositionComplete,
+            Hash(futurePayload),
+            futurePayload,
+            Clock.GuardId,
+            Clock.UtcNow,
+            Clock.MonotonicMs);
+        Assert.Equal("rejected", future.Status);
+        Assert.Equal("outside_retention", future.Reason);
+
+        string expiredPayload = ObservationJson(1, now.AddDays(-8));
+        BatchOutcome expired = await RuntimeStore.AppendBatchAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "instance-1",
+            grant.Epoch,
+            grant.Proof,
+            1,
+            now.AddDays(-8),
+            now.AddDays(-8).AddMinutes(1),
+            1,
+            OperationalHealthNames.DispositionComplete,
+            Hash(expiredPayload),
+            expiredPayload,
+            Clock.GuardId,
+            Clock.UtcNow,
+            Clock.MonotonicMs);
+        Assert.Equal("rejected", expired.Status);
+        Assert.Equal("outside_retention", expired.Reason);
+
+        string validPayload = ObservationJson(1, Midpoint(validStart, validEnd));
+        BatchOutcome accepted = await RuntimeStore.AppendBatchAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "instance-1",
+            grant.Epoch,
+            grant.Proof,
+            1,
+            validStart,
+            validEnd,
+            1,
+            OperationalHealthNames.DispositionComplete,
+            Hash(validPayload),
+            validPayload,
+            Clock.GuardId,
+            Clock.UtcNow,
+            Clock.MonotonicMs);
+        Assert.Equal("accepted", accepted.Status);
+
+        string stalePayload = ObservationJson(1, Midpoint(validStart, validEnd));
+        BatchOutcome stale = await RuntimeStore.AppendBatchAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "instance-1",
+            grant.Epoch,
+            grant.Proof,
+            0,
+            validStart,
+            validEnd,
+            1,
+            OperationalHealthNames.DispositionComplete,
+            Hash(stalePayload),
+            stalePayload,
+            Clock.GuardId,
+            Clock.UtcNow,
+            Clock.MonotonicMs);
+        Assert.Equal("rejected", stale.Status);
+        Assert.Equal("stale_sequence", stale.Reason);
+
+        string outsidePayload = ObservationJson(1, validStart.AddMinutes(-1));
+        BatchOutcome outside = await RuntimeStore.AppendBatchAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "instance-1",
+            grant.Epoch,
+            grant.Proof,
+            2,
+            validStart,
+            validEnd,
+            1,
+            OperationalHealthNames.DispositionComplete,
+            Hash(outsidePayload),
+            outsidePayload,
+            Clock.GuardId,
+            Clock.UtcNow,
+            Clock.MonotonicMs);
+        Assert.Equal("rejected", outside.Status);
+        Assert.Equal("invalid_observation", outside.Reason);
+    }
+
+    [Fact]
     public async Task EpochRestartKeepsCommittedHistoryAndRejectsTheRetiredOwner()
     {
         (LaunchGrant first, ActivationOutcome firstOutcome) =
             await ReserveAndActivateAsync(OperationalHealthNames.ServiceFrontend, "instance-1");
         Assert.Equal("active", firstOutcome.Status);
 
-        DateTimeOffset start = DateTimeOffset.UtcNow.AddSeconds(-10);
-        string payload = ObservationJson(2, start.AddSeconds(1));
+        (DateTimeOffset start, DateTimeOffset end) = await LiveWindowAsync();
+        string payload = ObservationJson(2, Midpoint(start, end));
         BatchOutcome firstBatch = await RuntimeStore.AppendBatchAsync(
             OperationalHealthNames.ServiceFrontend,
             "instance-1",
@@ -429,7 +767,7 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             first.Proof,
             1,
             start,
-            start.AddSeconds(10),
+            end,
             2,
             OperationalHealthNames.DispositionComplete,
             Hash(payload),
@@ -442,6 +780,7 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
         (LaunchGrant second, ActivationOutcome secondOutcome) =
             await ReserveAndActivateAsync(OperationalHealthNames.ServiceFrontend, "instance-1");
         Assert.Equal("active", secondOutcome.Status);
+        (DateTimeOffset secondStart, DateTimeOffset secondEnd) = await LiveWindowAsync();
 
         BatchOutcome oldOwner = await RuntimeStore.AppendBatchAsync(
             OperationalHealthNames.ServiceFrontend,
@@ -449,12 +788,12 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             first.Epoch,
             first.Proof,
             2,
-            start.AddSeconds(10),
-            start.AddSeconds(20),
+            secondStart,
+            secondEnd,
             1,
             OperationalHealthNames.DispositionComplete,
-            Hash(ObservationJson(1, start.AddSeconds(15))),
-            ObservationJson(1, start.AddSeconds(15)),
+            Hash(ObservationJson(1, Midpoint(secondStart, secondEnd))),
+            ObservationJson(1, Midpoint(secondStart, secondEnd)),
             Clock.GuardId,
             Clock.UtcNow,
             Clock.MonotonicMs);
@@ -467,7 +806,7 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             first.Proof,
             1,
             start,
-            start.AddSeconds(10),
+            end,
             2,
             OperationalHealthNames.DispositionComplete,
             Hash(payload),
@@ -486,14 +825,14 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
         InventoryOutcome first = await MaintenanceStore.ApplyInventoryAsync(
             1,
             DateTimeOffset.UtcNow.AddMinutes(-1),
-            null,
+            DateTimeOffset.UtcNow.AddDays(1),
             """{"frontend":["instance-1"],"backend":["backend-1"]}""");
         Assert.Equal("applied", first.Status);
 
         InventoryOutcome stale = await MaintenanceStore.ApplyInventoryAsync(
             1,
             DateTimeOffset.UtcNow,
-            null,
+            DateTimeOffset.UtcNow.AddDays(1),
             """{"frontend":[],"backend":[]}""");
         Assert.Equal("rejected", stale.Status);
         Assert.Equal("stale_generation", stale.Reason);
@@ -514,8 +853,8 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             await ReserveAndActivateAsync(OperationalHealthNames.ServiceFrontend, "instance-1");
         Assert.Equal("active", active.Status);
 
-        DateTimeOffset start = DateTimeOffset.UtcNow.AddSeconds(-10);
-        string payload = ObservationJson(1, start.AddSeconds(5));
+        (DateTimeOffset start, DateTimeOffset end) = await LiveWindowAsync();
+        string payload = ObservationJson(1, Midpoint(start, end));
         BatchOutcome accepted = await RuntimeStore.AppendBatchAsync(
             OperationalHealthNames.ServiceFrontend,
             "instance-1",
@@ -523,7 +862,7 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             grant.Proof,
             1,
             start,
-            start.AddSeconds(10),
+            end,
             1,
             OperationalHealthNames.DispositionComplete,
             Hash(payload),
@@ -536,7 +875,11 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
         await ExecuteOwnerSqlAsync(
             $"UPDATE {Schema}.clock_state SET incident = false, fence = clock_timestamp(), " +
             $"last_validated_at = clock_timestamp() - interval '1 hour', " +
-            $"last_monotonic_ms = {Clock.MonotonicMs - 1000}, last_guard_id = '{Clock.GuardId}'");
+            $"last_monotonic_ms = {Clock.MonotonicMs - 1000}, last_guard_id = '{Clock.GuardId}'; " +
+            $"UPDATE {Schema}.clock_guard SET qualified = true, " +
+            $"last_validated_at = clock_timestamp() - interval '1 hour', " +
+            $"last_monotonic_ms = {Clock.MonotonicMs - 1000}, " +
+            $"last_host_utc = clock_timestamp() - interval '1 hour' WHERE guard_id = '{Clock.GuardId}'");
         Clock.OffsetMs += 1000;
         ClockOutcome forward = await RuntimeStore.CheckClockAsync(
             Clock.GuardId,
@@ -559,18 +902,19 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             Clock.MonotonicMs);
         Assert.Equal("unavailable", blockedActivation.Status);
 
+        string blockedPayload = ObservationJson(1, Midpoint(start, end));
         BatchOutcome blockedBatch = await RuntimeStore.AppendBatchAsync(
             OperationalHealthNames.ServiceFrontend,
             "instance-1",
             grant.Epoch,
             grant.Proof,
             2,
-            start.AddSeconds(10),
-            start.AddSeconds(20),
+            start,
+            end,
             1,
             OperationalHealthNames.DispositionComplete,
-            Hash(payload),
-            payload,
+            Hash(blockedPayload),
+            blockedPayload,
             Clock.GuardId,
             Clock.UtcNow,
             Clock.MonotonicMs);
@@ -596,10 +940,7 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
         Assert.False(blockedRead.Allowed);
         Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation"));
 
-        ClockResumeOutcome resumed = await MaintenanceStore.ResumeClockAsync(
-            Clock.GuardId,
-            Clock.UtcNow,
-            Clock.MonotonicMs);
+        ClockResumeOutcome resumed = await MaintenanceStore.ResumeClockAsync(Clock);
         Assert.Equal("resumed", resumed.Status);
 
         ClockOutcome resumedRead = await RuntimeStore.AdmitReadAsync(
@@ -609,7 +950,7 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             Clock.MonotonicMs);
         Assert.True(resumedRead.Allowed);
 
-        var restartedRuntime = new OperationalHealthStore(RuntimeDatabaseUrl, Schema);
+        var restartedRuntime = new OperationalHealthStore(RuntimeDatabaseUrl, Schema, Deployment);
         ClockOutcome restartedRead = await restartedRuntime.AdmitReadAsync(
             "saved-anchor",
             Clock.GuardId,
@@ -617,7 +958,10 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             Clock.MonotonicMs);
         Assert.True(restartedRead.Allowed);
 
-        DateTimeOffset postRecoveryStart = DateTimeOffset.UtcNow;
+        await Task.Delay(100);
+        (DateTimeOffset postRecoveryStart, DateTimeOffset postRecoveryEnd) = await LiveWindowAsync(
+            after: DateTimeOffset.UtcNow);
+        string postRecoveryPayload = ObservationJson(1, Midpoint(postRecoveryStart, postRecoveryEnd));
         BatchOutcome afterRecovery = await RuntimeStore.AppendBatchAsync(
             OperationalHealthNames.ServiceFrontend,
             "instance-1",
@@ -625,28 +969,29 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             grant.Proof,
             2,
             postRecoveryStart,
-            postRecoveryStart.AddSeconds(1),
+            postRecoveryEnd,
             1,
             OperationalHealthNames.DispositionComplete,
-            Hash(payload),
-            payload,
+            Hash(postRecoveryPayload),
+            postRecoveryPayload,
             Clock.GuardId,
             Clock.UtcNow,
             Clock.MonotonicMs);
         Assert.Equal("accepted", afterRecovery.Status);
 
+        string stalePayload = ObservationJson(1, Midpoint(start, end));
         BatchOutcome staleBuffered = await RuntimeStore.AppendBatchAsync(
             OperationalHealthNames.ServiceFrontend,
             "instance-1",
             grant.Epoch,
             grant.Proof,
             3,
-            DateTimeOffset.UtcNow.AddMinutes(-1),
-            DateTimeOffset.UtcNow.AddSeconds(-30),
+            start,
+            end,
             1,
             OperationalHealthNames.DispositionPartial,
-            Hash(payload),
-            payload,
+            Hash(stalePayload),
+            stalePayload,
             Clock.GuardId,
             Clock.UtcNow,
             Clock.MonotonicMs);

@@ -42,6 +42,11 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
         (int activeStatus, string activeBody) = await ExecuteAsync(collector, StartBody(grant), Credential, start: true);
         Assert.Equal(200, activeStatus);
         Assert.Contains("\"active\"", activeBody, StringComparison.Ordinal);
+        Assert.Equal(1L, await ScalarAsync(
+            $"SELECT count(*) FROM {Schema}.source_status WHERE service = 'frontend' AND instance_ref = 'frontend-1'"));
+        Assert.Equal(1L, await ScalarAsync(
+            $"SELECT count(*) FROM {Schema}.source_status WHERE service = 'frontend' AND instance_ref = 'frontend-1' AND active_since IS NOT NULL"));
+        (DateTimeOffset batchStart, DateTimeOffset batchEnd) = await LiveWindowAsync(instance: "frontend-1");
 
         LaunchGrant other = await MaintenanceStore.ReserveLaunchAsync(
             OperationalHealthNames.ServiceFrontend,
@@ -52,22 +57,23 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
 
         (int invalidStatus, _) = await ExecuteAsync(
             collector,
-            BatchBody(grant, outcome: "not_a_real_outcome"),
+            BatchBody(grant, "not_a_real_outcome", batchStart, batchEnd),
             Credential,
             start: false);
         Assert.Equal(400, invalidStatus);
         Assert.Equal(0L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation"));
 
-        (int acceptedStatus, _) = await ExecuteAsync(collector, BatchBody(grant, outcome: "success"), Credential, start: false);
+        (int acceptedStatus, _) = await ExecuteAsync(collector, BatchBody(grant, "success", batchStart, batchEnd), Credential, start: false);
         Assert.Equal(200, acceptedStatus);
         Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation"));
 
         string claimedIdentity = JsonSerializer.Serialize(new
         {
+            wire_version = 1,
             epoch = grant.Epoch,
             sequence = 2L,
-            start = DateTimeOffset.UtcNow.AddSeconds(-10),
-            end = DateTimeOffset.UtcNow,
+            start = batchStart,
+            end = batchEnd,
             count = 1,
             disposition = "complete",
             proof = grant.Proof,
@@ -78,18 +84,18 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
                 new
                 {
                     boundary = "frontend_operation",
-                    operation = "test.operation",
+                    operation = "frontend.operation",
                     outcome = "success",
                     status = 200,
                     duration_ms = 10,
                     failure_category = (string?)null,
                     correlation_ref = (string?)null,
-                    observed_at = DateTimeOffset.UtcNow.AddSeconds(-5),
+                    observed_at = batchStart + TimeSpan.FromTicks((batchEnd - batchStart).Ticks / 2),
                 },
             },
         });
         (int claimedStatus, _) = await ExecuteAsync(collector, claimedIdentity, Credential, start: false);
-        Assert.Equal(200, claimedStatus);
+        Assert.Equal(400, claimedStatus);
         Assert.Equal(0L, await ScalarAsync(
             $"SELECT count(*) FROM {Schema}.observation WHERE service = 'backend' OR instance_ref = 'other-instance'"));
     }
@@ -105,13 +111,15 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
         OperationalHealthCollector collector = Collector();
         (int activeStatus, _) = await ExecuteAsync(collector, StartBody(grant), Credential, start: true);
         Assert.Equal(200, activeStatus);
+        (DateTimeOffset batchStart, DateTimeOffset batchEnd) = await LiveWindowAsync(instance: "frontend-1");
 
         string mismatch = JsonSerializer.Serialize(new
         {
+            wire_version = 1,
             epoch = grant.Epoch,
             sequence = 1L,
-            start = DateTimeOffset.UtcNow.AddSeconds(-10),
-            end = DateTimeOffset.UtcNow,
+            start = batchStart,
+            end = batchEnd,
             count = 2,
             disposition = "complete",
             proof = grant.Proof,
@@ -120,13 +128,13 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
                 new
                 {
                     boundary = "frontend_operation",
-                    operation = "test.operation",
+                    operation = "frontend.operation",
                     outcome = "success",
                     status = 200,
                     duration_ms = 10,
                     failure_category = (string?)null,
                     correlation_ref = (string?)null,
-                    observed_at = DateTimeOffset.UtcNow.AddSeconds(-5),
+                    observed_at = batchStart + TimeSpan.FromTicks((batchEnd - batchStart).Ticks / 2),
                 },
             },
         });
@@ -137,6 +145,51 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
         string oversized = new string('x', OperationalHealthNames.MaxBatchBytes + 1);
         (int oversizedStatus, _) = await ExecuteAsync(collector, oversized, Credential, start: false);
         Assert.Equal(413, oversizedStatus);
+    }
+
+    [Fact]
+    public async Task RejectsUnsupportedWireVersionBoundaryAndFreeText()
+    {
+        await QualifyClockAsync();
+        LaunchGrant grant = await MaintenanceStore.ReserveLaunchAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "frontend-1",
+            OperationalHealthNames.LaunchGrantLifetime);
+        OperationalHealthCollector collector = Collector();
+        (int activeStatus, _) = await ExecuteAsync(collector, StartBody(grant), Credential, start: true);
+        Assert.Equal(200, activeStatus);
+        (DateTimeOffset batchStart, DateTimeOffset batchEnd) = await LiveWindowAsync(instance: "frontend-1");
+
+        string valid = BatchBody(grant, "success", batchStart, batchEnd);
+        (int missingVersion, _) = await ExecuteAsync(
+            collector,
+            valid.Replace("\"wire_version\":1,", string.Empty, StringComparison.Ordinal),
+            Credential,
+            start: false);
+        Assert.Equal(400, missingVersion);
+
+        (int backendBoundary, _) = await ExecuteAsync(
+            collector,
+            valid.Replace("\"boundary\":\"frontend_operation\"", "\"boundary\":\"backend_rest\"", StringComparison.Ordinal),
+            Credential,
+            start: false);
+        Assert.Equal(400, backendBoundary);
+
+        (int freeOperation, _) = await ExecuteAsync(
+            collector,
+            valid.Replace("\"frontend.operation\"", "\"customer supplied text\"", StringComparison.Ordinal),
+            Credential,
+            start: false);
+        Assert.Equal(400, freeOperation);
+
+        (int unknownCategory, _) = await ExecuteAsync(
+            collector,
+            valid.Replace("\"failure_category\":null", "\"failure_category\":\"customer@example\"", StringComparison.Ordinal),
+            Credential,
+            start: false);
+        Assert.Equal(400, unknownCategory);
+
+        Assert.Equal(0L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation"));
     }
 
     private OperationalHealthCollector Collector() =>
@@ -158,31 +211,37 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
     private static string StartBody(LaunchGrant grant) =>
         JsonSerializer.Serialize(new
         {
+            wire_version = 1,
             generation = grant.Generation,
             epoch = grant.Epoch,
             proof = grant.Proof,
         });
 
-    private static string BatchBody(LaunchGrant grant, string outcome, int count = 1) =>
+    private static string BatchBody(LaunchGrant grant,
+                                    string outcome,
+                                    DateTimeOffset start,
+                                    DateTimeOffset end,
+                                    int count = 1) =>
         JsonSerializer.Serialize(new
         {
+            wire_version = 1,
             epoch = grant.Epoch,
             sequence = 1L,
-            start = DateTimeOffset.UtcNow.AddSeconds(-10),
-            end = DateTimeOffset.UtcNow,
+            start,
+            end,
             count,
             disposition = "complete",
             proof = grant.Proof,
             observations = Enumerable.Range(0, count).Select(index => new
             {
                 boundary = "frontend_operation",
-                operation = "test.operation",
+                operation = "frontend.operation",
                 outcome,
                 status = 200,
                 duration_ms = 10,
                 failure_category = (string?)null,
                 correlation_ref = (string?)null,
-                observed_at = DateTimeOffset.UtcNow.AddSeconds(-5 + index),
+                observed_at = start + TimeSpan.FromTicks((end - start).Ticks * (index + 1) / (count + 1)),
             }).ToArray(),
         });
 

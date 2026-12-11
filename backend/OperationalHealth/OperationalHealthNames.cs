@@ -40,9 +40,9 @@ public static class OperationalHealthNames
 
     public static string ValidateIdentifier(string value, string name)
     {
-        if (!System.Text.RegularExpressions.Regex.IsMatch(value, IdentifierPattern))
+        if (value.Length > 63 || !System.Text.RegularExpressions.Regex.IsMatch(value, IdentifierPattern))
         {
-            throw new InvalidOperationException($"{name} must be a lowercase identifier");
+            throw new InvalidOperationException($"{name} must be a lowercase PostgreSQL identifier");
         }
 
         return value;

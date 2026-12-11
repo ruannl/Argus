@@ -285,8 +285,10 @@ Installation is deliberately ordered and uses two different authorities:
 `operational-health apply-inventory`, `operational-health reap` and
 `operational-health resume-clock` require the same migrator/owner proof. Runtime
 writers can append only through the active launch tuple; they cannot change
-ownership, inventory or the clock fence, and cannot read launch or guard
-verifiers. The collector endpoints are private, instance-authenticated and
+ownership or inventory, clear an incident or lower the clock fence, and cannot
+read launch or guard verifiers. Guarded calls may advance the fence and latch an
+incident; the runtime status view exposes only the deployment reference and
+schema version, not verifiers. The collector endpoints are private, instance-authenticated and
 never use the application or session secret:
 
 | Method | Path                                      | Purpose                                      |

@@ -27,19 +27,24 @@ public static class OperationalHealthMaintenance
         }
 
         string command = args[index + 1];
-        string schema = OperationalHealthNames.ValidateIdentifier(
-            settings.OperationalHealthSchema ?? OperationalHealthNames.Schema,
-            "telemetry schema");
+        string schema = OperationalHealthNames.Schema;
+        if (!string.IsNullOrEmpty(settings.OperationalHealthSchema)
+            && !string.Equals(settings.OperationalHealthSchema, schema, StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine("operational-health: only the canonical telemetry schema is supported");
+            return 1;
+        }
+
+        string deployment = settings.OperationalHealthDeployment
+            ?? throw new InvalidOperationException("ARGUS_OPERATIONAL_HEALTH_DEPLOYMENT is required");
 
         try
         {
-            var store = new OperationalHealthStore(settings.DatabaseUrl, schema);
+            var store = new OperationalHealthStore(settings.DatabaseUrl, schema, deployment);
             switch (command)
             {
                 case "install":
                 {
-                    string deployment = settings.OperationalHealthDeployment
-                        ?? throw new InvalidOperationException("ARGUS_OPERATIONAL_HEALTH_DEPLOYMENT is required for install");
                     await OperationalHealthStore.InstallAsync(
                         settings.DatabaseUrl,
                         schema,
@@ -54,14 +59,12 @@ public static class OperationalHealthMaintenance
                     if (tail.Length < 4)
                     {
                         throw new InvalidOperationException(
-                            "usage: operational-health apply-inventory <generation> <from-utc> <to-utc|-> <expected-json|->");
+                            "usage: operational-health apply-inventory <generation> <from-utc> <to-utc> <expected-json|->");
                     }
 
                     long generation = long.Parse(tail[0], CultureInfo.InvariantCulture);
                     DateTimeOffset from = DateTimeOffset.Parse(tail[1], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-                    DateTimeOffset? to = tail[2] == "-"
-                        ? null
-                        : DateTimeOffset.Parse(tail[2], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+                    DateTimeOffset to = DateTimeOffset.Parse(tail[2], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
                     string expected = tail[3] == "-" ? await Console.In.ReadToEndAsync(cancellationToken) : tail[3];
                     InventoryOutcome outcome = await store.ApplyInventoryAsync(
                         generation,
@@ -118,11 +121,7 @@ public static class OperationalHealthMaintenance
                 case "resume-clock":
                 {
                     var clock = new OperationalHealthProcessClock();
-                    ClockResumeOutcome outcome = await store.ResumeClockAsync(
-                        clock.GuardId,
-                        clock.UtcNow,
-                        clock.MonotonicMs,
-                        cancellationToken);
+                    ClockResumeOutcome outcome = await store.ResumeClockAsync(clock, cancellationToken);
                     WriteOutcome(outcome.Status, outcome.Reason);
                     return outcome.Status == "resumed" ? 0 : 1;
                 }

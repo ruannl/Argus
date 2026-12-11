@@ -73,12 +73,17 @@ public sealed class OperationalHealthSettings
                 }
                 else
                 {
+                    var seenCredentials = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var item in parsed)
                     {
                         string? credentialInstance = NormalizeReference(item.Key);
-                        if (credentialInstance is null || string.IsNullOrEmpty(item.Value) || item.Value.Length < 32)
+                        if (credentialInstance is null
+                            || string.IsNullOrEmpty(item.Value)
+                            || item.Value.Length < 32
+                            || string.Equals(item.Value, settings.ApiSecret, StringComparison.Ordinal)
+                            || !seenCredentials.Add(item.Value))
                         {
-                            collectorReason = "frontend credential registry contains an invalid entry";
+                            collectorReason = "frontend credential registry contains an invalid or reused entry";
                             credentials.Clear();
                             break;
                         }

@@ -6,25 +6,18 @@ function ok(stdout = "") {
   return { status: 0, stdout, stderr: "" };
 }
 
-function fakeSpawn({ database = "argus_test", schemaOwner = "" } = {}) {
+function fakeSpawn({ failure } = {}) {
   const calls = [];
   const spawn = (command, args, options = {}) => {
-    const sql = options.input ?? "";
-    calls.push({ command, args, options, sql });
-    if (sql.includes("SELECT current_database()")) {
-      return ok(database);
-    }
-    if (sql.includes("pg_get_userbyid(n.nspowner)")) {
-      return ok(schemaOwner);
-    }
-    return ok();
+    calls.push({ command, args, options, sql: options.input ?? "" });
+    return failure ? { status: 1, stdout: "", stderr: failure } : ok();
   };
   return { spawn, calls };
 }
 
 const root = new URL("..", import.meta.url).pathname;
 
-test("creates only the empty schema owned by the existing application owner", () => {
+test("provisions the canonical schema in one verified administrator transaction", () => {
   const { spawn, calls } = fakeSpawn();
   const lines = [];
   const result = provisionOperationalHealthSchema({
@@ -39,69 +32,22 @@ test("creates only the empty schema owned by the existing application owner", ()
     schema: "argus_operational_health",
     owner: "argus_owner",
     database: "argus_test",
-    created: true,
   });
-  const sql = calls.map((call) => call.sql).join("\n");
+  assert.equal(calls.length, 1);
+  const sql = calls[0].sql;
+  assert.match(sql, /IF v_database <> 'argus_test'/);
+  assert.match(sql, /rolcanlogin/);
   assert.match(sql, /CREATE SCHEMA "argus_operational_health" AUTHORIZATION "argus_owner"/);
   assert.doesNotMatch(sql, /GRANT|REVOKE|ALTER SCHEMA|CREATE ROLE|CREATE DATABASE/);
   const output = lines.join("\n");
-  assert.match(output, /schema argus_operational_health created on argus_test \(owner argus_owner\)/);
+  assert.match(output, /schema argus_operational_health ready on argus_test \(owner argus_owner\)/);
   assert.doesNotMatch(output, /admin-secret|postgres:\/\//);
   for (const call of calls) {
     assert.doesNotMatch(call.args.join(" "), /admin-secret/);
   }
 });
 
-test("keeps a correctly owned schema without changing it", () => {
-  const { spawn, calls } = fakeSpawn({ schemaOwner: "argus_owner" });
-  const result = provisionOperationalHealthSchema({
-    spawnSync: spawn,
-    root,
-    adminUrl: "postgres://postgres:secret@127.0.0.1:5432/argus_test",
-    expectedDatabase: "argus_test",
-    log: () => {},
-  });
-
-  assert.equal(result.created, false);
-  const sql = calls.map((call) => call.sql).join("\n");
-  assert.doesNotMatch(sql, /CREATE SCHEMA|GRANT|REVOKE|ALTER SCHEMA/);
-});
-
-test("refuses a schema owned by another role rather than adopting it", () => {
-  const { spawn, calls } = fakeSpawn({ schemaOwner: "someone_else" });
-
-  assert.throws(
-    () =>
-      provisionOperationalHealthSchema({
-        spawnSync: spawn,
-        root,
-        adminUrl: "postgres://postgres:secret@127.0.0.1:5432/argus_test",
-        expectedDatabase: "argus_test",
-        log: () => {},
-      }),
-    /owned by someone_else, expected argus_owner/,
-  );
-  assert.doesNotMatch(calls.map((call) => call.sql).join("\n"), /CREATE SCHEMA|ALTER SCHEMA/);
-});
-
-test("refuses a connection to the wrong database before any schema write", () => {
-  const { spawn, calls } = fakeSpawn({ database: "argus_other" });
-
-  assert.throws(
-    () =>
-      provisionOperationalHealthSchema({
-        spawnSync: spawn,
-        root,
-        adminUrl: "postgres://postgres:secret@127.0.0.1:5432/argus_other",
-        expectedDatabase: "argus_test",
-        log: () => {},
-      }),
-    /target database mismatch/,
-  );
-  assert.doesNotMatch(calls.map((call) => call.sql).join("\n"), /CREATE SCHEMA/);
-});
-
-test("rejects an unsafe schema identifier", () => {
+test("requires the explicit expected database", () => {
   const { spawn } = fakeSpawn();
 
   assert.throws(
@@ -110,9 +56,74 @@ test("rejects an unsafe schema identifier", () => {
         spawnSync: spawn,
         root,
         adminUrl: "postgres://postgres:secret@127.0.0.1:5432/argus_test",
+        log: () => {},
+      }),
+    /ARGUS_OPERATIONAL_HEALTH_DATABASE is required/,
+  );
+});
+
+test("refuses a non-canonical schema", () => {
+  const { spawn } = fakeSpawn();
+
+  assert.throws(
+    () =>
+      provisionOperationalHealthSchema({
+        spawnSync: spawn,
+        root,
+        adminUrl: "postgres://postgres:secret@127.0.0.1:5432/argus_test",
+        expectedDatabase: "argus_test",
+        schema: "other_schema",
+        log: () => {},
+      }),
+    /canonical argus_operational_health/,
+  );
+});
+
+test("surfaces a wrong-owner or missing-role refusal without changing the target", () => {
+  const { spawn, calls } = fakeSpawn({
+    failure: "ERROR: operational-health schema argus_operational_health is owned by someone_else",
+  });
+
+  assert.throws(
+    () =>
+      provisionOperationalHealthSchema({
+        spawnSync: spawn,
+        root,
+        adminUrl: "postgres://postgres:secret@127.0.0.1:5432/argus_test",
+        expectedDatabase: "argus_test",
+        log: () => {},
+      }),
+    /owned by someone_else/,
+  );
+  assert.equal(calls.length, 1);
+});
+
+test("rejects an unsafe schema identifier and a mismatched target", () => {
+  const { spawn } = fakeSpawn();
+
+  assert.throws(
+    () =>
+      provisionOperationalHealthSchema({
+        spawnSync: spawn,
+        root,
+        adminUrl: "postgres://postgres:secret@127.0.0.1:5432/argus_test",
+        expectedDatabase: "argus_test",
         schema: "argus; DROP SCHEMA public",
         log: () => {},
       }),
-    /must be a lowercase identifier/,
+    /must be a lowercase PostgreSQL identifier|canonical/,
+  );
+
+  const mismatch = fakeSpawn({ failure: "ERROR: target database mismatch: argus_other" });
+  assert.throws(
+    () =>
+      provisionOperationalHealthSchema({
+        spawnSync: mismatch.spawn,
+        root,
+        adminUrl: "postgres://postgres:secret@127.0.0.1:5432/argus_other",
+        expectedDatabase: "argus_test",
+        log: () => {},
+      }),
+    /target database mismatch/,
   );
 });

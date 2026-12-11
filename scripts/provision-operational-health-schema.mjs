@@ -3,9 +3,11 @@
  * Create the empty operational-health schema for one Argus database.
  *
  * This is the explicit database-administrator prerequisite for the telemetry
- * installer. It creates only the schema and assigns ownership to the existing
- * no-login application owner; it makes no grants, changes no existing schema,
- * and never runs from the normal bootstrap or web host.
+ * installer. It verifies the intended database, canonical namespace, existing
+ * roles and schema owner, then creates only the empty namespace owned by the
+ * existing no-login application owner in one transaction. It makes no grants,
+ * changes no existing schema, and never runs from the normal bootstrap or web
+ * host.
  *
  * CLI:
  *   ARGUS_ADMIN_DATABASE_URL=postgres://... \
@@ -13,13 +15,13 @@
  *   node scripts/provision-operational-health-schema.mjs
  *
  * Set ARGUS_DOCKER_CONTAINER=argus_pg16_t10 to use the container's psql when
- * no local psql client is installed.
+ * no local psql client is installed. The container selection is explicit; the
+ * expected database name is still required and verified inside that client.
  */
 import { spawnSync as defaultSpawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  databaseName,
   productSlug,
   runAdminSql,
   sanitizeToolError,
@@ -28,8 +30,8 @@ import {
 const _identifierPattern = /^[a-z][a-z0-9_]*$/;
 
 function requireIdentifier(value, name) {
-  if (!_identifierPattern.test(value)) {
-    throw new Error(`${name} must be a lowercase identifier`);
+  if (!_identifierPattern.test(value) || value.length > 63) {
+    throw new Error(`${name} must be a lowercase PostgreSQL identifier`);
   }
   return value;
 }
@@ -38,12 +40,8 @@ function quoteIdentifier(value) {
   return `"${String(value).replaceAll('"', '""')}"`;
 }
 
-function queryValue(spawn, sql, options, fallback) {
-  const result = runAdminSql(spawn, sql, options);
-  if (result.error || result.status !== 0) {
-    throw new Error(sanitizeToolError(result.stderr, fallback));
-  }
-  return (result.stdout ?? "").trim();
+function literal(value) {
+  return `'${String(value).replaceAll("'", "''")}'`;
 }
 
 export function provisionOperationalHealthSchema(options = {}) {
@@ -55,72 +53,119 @@ export function provisionOperationalHealthSchema(options = {}) {
     throw new Error("ARGUS_ADMIN_DATABASE_URL is required");
   }
 
-  const slug = options.slug ?? productSlug(root);
-  const owner = options.owner ?? `${slug}_owner`;
-  const schema = requireIdentifier(
-    options.schema ?? process.env.ARGUS_OPERATIONAL_HEALTH_SCHEMA ?? `${slug}_operational_health`,
-    "operational-health schema",
-  );
   const expectedDatabase =
     options.expectedDatabase ?? process.env.ARGUS_OPERATIONAL_HEALTH_DATABASE;
+  if (!expectedDatabase) {
+    throw new Error("ARGUS_OPERATIONAL_HEALTH_DATABASE is required");
+  }
+  const expectedClusterName =
+    options.expectedClusterName ?? process.env.ARGUS_OPERATIONAL_HEALTH_CLUSTER_NAME;
+  const expectedClusterId =
+    options.expectedClusterId ?? process.env.ARGUS_OPERATIONAL_HEALTH_CLUSTER_ID;
+  if (!/^[a-z][a-z0-9_]{0,62}$/.test(expectedDatabase)) {
+    throw new Error("ARGUS_OPERATIONAL_HEALTH_DATABASE must be a lowercase identifier");
+  }
+  if (expectedClusterName && !/^[A-Za-z0-9_]{1,63}$/.test(expectedClusterName)) {
+    throw new Error("ARGUS_OPERATIONAL_HEALTH_CLUSTER_NAME must be an alphanumeric identifier");
+  }
+  if (expectedClusterId && !/^[0-9]{1,20}$/.test(expectedClusterId)) {
+    throw new Error("ARGUS_OPERATIONAL_HEALTH_CLUSTER_ID must be numeric");
+  }
+
+  const slug = options.slug ?? productSlug(root);
+  const owner = options.owner ?? `${slug}_owner`;
+  const migrator = `${slug}_migrator`;
+  const runtime = `${slug}_runtime`;
+  const canonicalSchema = `${slug}_operational_health`;
+  const schema = requireIdentifier(
+    options.schema ?? process.env.ARGUS_OPERATIONAL_HEALTH_SCHEMA ?? canonicalSchema,
+    "operational-health schema",
+  );
+  if (schema !== canonicalSchema) {
+    throw new Error(`operational-health schema must be the canonical ${canonicalSchema}`);
+  }
+
   const configuredContainer =
     options.dockerContainer ?? process.env.ARGUS_DOCKER_CONTAINER;
-  const sqlOptions = {
-    adminUrl,
-    dockerContainer: configuredContainer === "none" ? undefined : configuredContainer,
-  };
-
-  const actualDatabase = queryValue(
-    spawn,
-    "SELECT current_database()",
-    sqlOptions,
-    "could not read the target database",
-  );
-  const urlDatabase = databaseName(adminUrl);
-  if (expectedDatabase && actualDatabase !== expectedDatabase) {
+  const dockerContainer = configuredContainer === "none" ? undefined : configuredContainer;
+  if (dockerContainer && (!expectedClusterName || !expectedClusterId)) {
     throw new Error(
-      `target database mismatch: connected to ${actualDatabase}, expected ${expectedDatabase}`,
+      "Docker provisioning requires ARGUS_OPERATIONAL_HEALTH_CLUSTER_NAME and ARGUS_OPERATIONAL_HEALTH_CLUSTER_ID",
     );
   }
-  if (urlDatabase && urlDatabase !== actualDatabase) {
-    throw new Error(
-      `target database mismatch: URL names ${urlDatabase}, server reports ${actualDatabase}`,
-    );
-  }
+  const sqlOptions = { adminUrl, dockerContainer };
 
-  const identifier = quoteIdentifier(schema);
-  const existingOwner = queryValue(
-    spawn,
-    `SELECT coalesce(pg_get_userbyid(n.nspowner), '') AS owner
-       FROM pg_namespace n
-      WHERE n.nspname = '${schema.replaceAll("'", "''")}'`,
-    sqlOptions,
-    "could not read the operational-health schema",
-  );
-
-  let created = false;
-  if (existingOwner === "") {
-    const result = runAdminSql(
-      spawn,
-      `CREATE SCHEMA ${identifier} AUTHORIZATION ${quoteIdentifier(owner)};`,
-      sqlOptions,
-    );
-    if (result.error || result.status !== 0) {
-      throw new Error(sanitizeToolError(result.stderr, "could not create the operational-health schema"));
+  const sql = `
+DO $provision$
+DECLARE
+    v_database text := current_database();
+    v_owner_ok boolean;
+    v_migrator_ok boolean;
+    v_runtime_ok boolean;
+    v_schema_owner text;
+BEGIN
+    IF v_database <> ${literal(expectedDatabase)} THEN
+        RAISE EXCEPTION 'target database mismatch: %', v_database;
+    END IF;
+    ${
+      expectedClusterName
+        ? `IF current_setting('cluster_name', true) <> ${literal(expectedClusterName)} THEN
+        RAISE EXCEPTION 'target cluster name mismatch: %', current_setting('cluster_name', true);
+    END IF;`
+        : ""
     }
-    created = true;
-  } else if (existingOwner !== owner) {
-    throw new Error(
-      `operational-health schema ${schema} is owned by ${existingOwner}, expected ${owner}; refusing to adopt it`,
-    );
+    ${
+      expectedClusterId
+        ? `IF (SELECT system_identifier::text FROM pg_control_system()) <> ${literal(expectedClusterId)} THEN
+        RAISE EXCEPTION 'target cluster identity mismatch';
+    END IF;`
+        : ""
+    }
+
+    SELECT (NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls AND NOT rolinherit
+            AND NOT rolcreatedb AND NOT rolcreaterole)
+      INTO v_owner_ok FROM pg_roles WHERE rolname = ${literal(owner)};
+    IF v_owner_ok IS NOT TRUE THEN
+        RAISE EXCEPTION 'owner role % is missing or has unexpected attributes', ${literal(owner)};
+    END IF;
+
+    SELECT (rolcanlogin AND NOT rolsuper AND NOT rolbypassrls AND NOT rolinherit
+            AND NOT rolcreatedb AND NOT rolcreaterole)
+      INTO v_migrator_ok FROM pg_roles WHERE rolname = ${literal(migrator)};
+    IF v_migrator_ok IS NOT TRUE THEN
+        RAISE EXCEPTION 'migrator role % is missing or has unexpected attributes', ${literal(migrator)};
+    END IF;
+
+    SELECT (rolcanlogin AND NOT rolsuper AND NOT rolbypassrls AND NOT rolinherit
+            AND NOT rolcreatedb AND NOT rolcreaterole)
+      INTO v_runtime_ok FROM pg_roles WHERE rolname = ${literal(runtime)};
+    IF v_runtime_ok IS NOT TRUE THEN
+        RAISE EXCEPTION 'runtime role % is missing or has unexpected attributes', ${literal(runtime)};
+    END IF;
+
+    SELECT pg_get_userbyid(n.nspowner) INTO v_schema_owner
+      FROM pg_namespace n WHERE n.nspname = ${literal(schema)};
+    IF v_schema_owner IS NULL THEN
+        EXECUTE 'CREATE SCHEMA ${quoteIdentifier(schema)} AUTHORIZATION ${quoteIdentifier(owner)}';
+    ELSIF v_schema_owner <> ${literal(owner)} THEN
+        RAISE EXCEPTION 'operational-health schema % is owned by %, expected %',
+            ${literal(schema)}, v_schema_owner, ${literal(owner)};
+    END IF;
+END
+$provision$;
+`;
+
+  const result = runAdminSql(spawn, sql, sqlOptions);
+  if (result.error || result.status !== 0) {
+    throw new Error(sanitizeToolError(result.stderr, "could not provision the operational-health schema"));
   }
 
   log(
-    `==> operational-health schema ${schema} ${created ? "created" : "already present"} ` +
-      `on ${actualDatabase} (owner ${owner})`,
+    `==> operational-health schema ${schema} ready on ${expectedDatabase} ` +
+      `(owner ${owner})`,
   );
 
-  return { schema, owner, database: actualDatabase, created };
+  return { schema, owner, database: expectedDatabase };
 }
 
 function main() {

@@ -42,9 +42,9 @@ public abstract class OperationalHealthTestBase : IAsyncLifetime
         MaintenanceDatabaseUrl = maintenanceUrl;
         await OperationalHealthStore.InstallAsync(maintenanceUrl, Schema, Deployment);
 
-        MaintenanceStore = new OperationalHealthStore(maintenanceUrl, Schema);
+        MaintenanceStore = new OperationalHealthStore(maintenanceUrl, Schema, Deployment);
         RuntimeDatabaseUrl = DatabaseRoleFixture.RuntimeUrl(DatabaseUrl);
-        RuntimeStore = new OperationalHealthStore(RuntimeDatabaseUrl, Schema);
+        RuntimeStore = new OperationalHealthStore(RuntimeDatabaseUrl, Schema, Deployment);
     }
 
     public async Task DisposeAsync()
@@ -93,6 +93,28 @@ public abstract class OperationalHealthTestBase : IAsyncLifetime
         return (grant, outcome);
     }
 
+    protected async Task<(DateTimeOffset Start, DateTimeOffset End)> LiveWindowAsync(
+        string service = OperationalHealthNames.ServiceFrontend,
+        string instance = "instance-1",
+        int delayMilliseconds = 30,
+        DateTimeOffset? after = null)
+    {
+        DateTimeOffset activeSince = await RuntimeStore.ReadActiveSinceAsync(service, instance);
+        DateTimeOffset start = after is { } requested && requested > activeSince ? requested : activeSince;
+        await Task.Delay(delayMilliseconds);
+        DateTimeOffset end = DateTimeOffset.UtcNow;
+        if (end <= start)
+        {
+            await Task.Delay(delayMilliseconds);
+            end = DateTimeOffset.UtcNow;
+        }
+
+        return (start, end);
+    }
+
+    protected static DateTimeOffset Midpoint(DateTimeOffset start, DateTimeOffset end) =>
+        start + TimeSpan.FromTicks((end - start).Ticks / 2);
+
     protected async Task ExecuteOwnerSqlAsync(string sql)
     {
         await using var connection = new NpgsqlConnection(
@@ -121,6 +143,19 @@ public abstract class OperationalHealthTestBase : IAsyncLifetime
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
         await command.ExecuteNonQueryAsync();
+    }
+
+    protected async Task<long> ScalarOwnerAsync(string sql)
+    {
+        await using var connection = new NpgsqlConnection(
+            PersistenceOptions.BuildConnectionString(DatabaseRoleFixture.AppendRole(
+                DatabaseRoleFixture.MigratorUrl(DatabaseUrl),
+                DatabaseIsolationContract.OwnerRole)));
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+
+        return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L);
     }
 
     protected async Task<long> ScalarAsync(string sql)
