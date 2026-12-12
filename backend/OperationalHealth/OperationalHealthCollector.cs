@@ -16,6 +16,7 @@ public sealed class OperationalHealthCollector
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
         PropertyNameCaseInsensitive = false,
+        AllowDuplicateProperties = false,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         MaxDepth = 16,
     };
@@ -24,6 +25,7 @@ public sealed class OperationalHealthCollector
     private readonly OperationalHealthStore _store;
     private readonly IOperationalHealthClock _clock;
     private readonly ILogger _logger;
+    private readonly SemaphoreSlim _requests = new(4, 4);
 
     public OperationalHealthCollector(OperationalHealthSettings settings,
                                       OperationalHealthStore store,
@@ -36,13 +38,15 @@ public sealed class OperationalHealthCollector
         _logger = logger;
     }
 
-    public void Map(IEndpointRouteBuilder app)
-    {
-        app.MapPost("/internal/operational-health/starts", StartAsync);
-        app.MapPost("/internal/operational-health/batches", BatchAsync);
-    }
+    public void Map(IEndpointRouteBuilder app) => Http.OperationalHealthCollectorEndpoints.Map(app, this);
 
-    internal async Task<IResult> StartAsync(HttpContext context, CancellationToken cancellationToken)
+    internal Task<IResult> StartAsync(HttpContext context, CancellationToken cancellationToken) =>
+        CollectAsync(context, true, cancellationToken);
+
+    internal Task<IResult> BatchAsync(HttpContext context, CancellationToken cancellationToken) =>
+        CollectAsync(context, false, cancellationToken);
+
+    private async Task<IResult> CollectAsync(HttpContext context, bool start, CancellationToken cancellationToken)
     {
         if (!_settings.CollectorEnabled)
         {
@@ -55,12 +59,37 @@ public sealed class OperationalHealthCollector
             return Results.Json(new { error = "unauthorized" }, statusCode: StatusCodes.Status401Unauthorized);
         }
 
-        byte[]? body = await ReadBoundedAsync(context.Request, cancellationToken);
-        if (body is null)
+        if (!_requests.Wait(0))
         {
-            return Results.Json(new { error = "request_too_large" }, statusCode: StatusCodes.Status413PayloadTooLarge);
+            return Results.Json(new { error = "unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
         }
 
+        try
+        {
+            using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            byte[]? body = await ReadBoundedAsync(context.Request, deadline.Token);
+            if (body is null)
+            {
+                return Results.Json(new { error = "request_too_large" }, statusCode: StatusCodes.Status413PayloadTooLarge);
+            }
+
+            return start
+                ? await ActivateAsync(instance, body, deadline.Token)
+                : await AppendAsync(instance, body, deadline.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return Results.Json(new { error = "unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+        finally
+        {
+            _requests.Release();
+        }
+    }
+
+    private async Task<IResult> ActivateAsync(string instance, byte[] body, CancellationToken cancellationToken)
+    {
         StartRequest? request;
         try
         {
@@ -86,13 +115,13 @@ public sealed class OperationalHealthCollector
         try
         {
             outcome = await _store.ActivateAsync(
-            OperationalHealthNames.ServiceFrontend,
-            instance,
-            request.Generation.Value,
-            request.Epoch.Value,
-            request.Proof,
-            _clock.GuardId,
-            _clock.UtcNow,
+                OperationalHealthNames.ServiceFrontend,
+                instance,
+                request.Generation.Value,
+                request.Epoch.Value,
+                request.Proof,
+                _clock.GuardId,
+                _clock.UtcNow,
                 _clock.MonotonicMs,
                 cancellationToken);
         }
@@ -105,25 +134,8 @@ public sealed class OperationalHealthCollector
         return OutcomeResult(outcome.Status, outcome.Reason);
     }
 
-    internal async Task<IResult> BatchAsync(HttpContext context, CancellationToken cancellationToken)
+    private async Task<IResult> AppendAsync(string instance, byte[] body, CancellationToken cancellationToken)
     {
-        if (!_settings.CollectorEnabled)
-        {
-            return Results.NotFound();
-        }
-
-        string? instance = Authenticate(context);
-        if (instance is null)
-        {
-            return Results.Json(new { error = "unauthorized" }, statusCode: StatusCodes.Status401Unauthorized);
-        }
-
-        byte[]? body = await ReadBoundedAsync(context.Request, cancellationToken);
-        if (body is null)
-        {
-            return Results.Json(new { error = "request_too_large" }, statusCode: StatusCodes.Status413PayloadTooLarge);
-        }
-
         BatchRequest? request;
         try
         {
@@ -238,7 +250,7 @@ public sealed class OperationalHealthCollector
                 || (observation.CorrelationRef is not null
                     && !System.Text.RegularExpressions.Regex.IsMatch(
                         observation.CorrelationRef,
-                        "^[A-Za-z0-9_-]{22,128}$")))
+                        @"\A[A-Za-z0-9_-]{22,128}\z")))
             {
                 return "invalid_observation";
             }

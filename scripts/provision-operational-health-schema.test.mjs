@@ -17,6 +17,28 @@ function fakeSpawn({ failure } = {}) {
 
 const root = new URL("..", import.meta.url).pathname;
 
+test("rejects incomplete or ambiguous administrator targets before invoking psql", () => {
+  const { spawn, calls } = fakeSpawn();
+  const options = {
+    root,
+    adminUrl: "postgres://postgres:secret@127.0.0.1:5432/argus_test",
+    expectedDatabase: "argus_test",
+    spawnSync: spawn,
+    log: () => {},
+  };
+  for (const override of [
+    { adminUrl: "postgres://postgres@127.0.0.1:5432/" },
+    { adminUrl: "postgres://postgres@127.0.0.1:5432/other" },
+    { owner: "other" },
+    { dockerContainer: "db", expectedClusterName: "", expectedClusterId: "" },
+    { dockerContainer: "db", expectedClusterName: "test", expectedClusterId: "" },
+    { dockerContainer: "--help", expectedClusterName: "test", expectedClusterId: "1" },
+  ]) {
+    assert.throws(() => provisionOperationalHealthSchema({ ...options, ...override }));
+  }
+  assert.equal(calls.length, 0);
+});
+
 test("provisions the canonical schema in one verified administrator transaction", () => {
   const { spawn, calls } = fakeSpawn();
   const lines = [];

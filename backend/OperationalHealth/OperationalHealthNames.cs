@@ -36,7 +36,7 @@ public static class OperationalHealthNames
     public static readonly TimeSpan ClockDisagreementTolerance = TimeSpan.FromSeconds(2);
     public static readonly TimeSpan ClockQualification = TimeSpan.FromSeconds(1);
 
-    private const string IdentifierPattern = "^[a-z][a-z0-9_]*$";
+    private const string IdentifierPattern = @"\A[a-z][a-z0-9_]*\z";
 
     public static string ValidateIdentifier(string value, string name)
     {

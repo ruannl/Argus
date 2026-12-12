@@ -8,6 +8,8 @@
 | Auth.js secret (`ARGUS_AUTH_SECRET`) | `frontend/.env` | Encrypts the frontend session cookie |
 | Billing webhook secret (`ARGUS_BILLING_WEBHOOK_SECRET`) | `backend/.env`, provider dashboard | Verifies provider webhook signatures |
 | Resend API key (`ARGUS_RESEND_API_KEY`) | `backend/.env`, Resend dashboard | Sends verification and reset email |
+| Optional telemetry collector credential | Frontend instance's private server environment and its entry in the backend `ARGUS_OPERATIONAL_HEALTH_FRONTEND_CREDENTIALS` registry | Authenticates one frontend instance to the private collector |
+| Optional telemetry launch proof | Private launch supervisor output and the assigned process only | Authorizes one boot and that producer's batches |
 | Runtime database password (`argus_runtime`) | `backend/.env` `ARGUS_DATABASE_URL` | Normal web database access |
 | Migrator database password (`argus_migrator`) | ignored `backend/.env.maintenance` or a maintenance-child environment | Offline migrate/seed |
 | Test-maintenance database password | generated anew by the disposable test-cluster launcher | Isolation test fixtures |
@@ -50,6 +52,25 @@ environment may have leaked.
    restart the backend.
 3. Delete the old key. Delivery failures are logged, never surfaced to
    account flows, so monitor backend logs after rotating.
+
+## Operational health
+
+1. Generate a distinct random credential for the affected frontend instance.
+   Never reuse the application secret or another instance's credential.
+2. Replace that instance's entry in every backend collector's registry and
+   update only the corresponding frontend's private credential. Restart the
+   affected services with fresh launch grants. Until all collectors have
+   restarted, an old credential may still work on an old replica.
+3. Check that the old credential is refused and the new instance can report.
+   A mismatch interrupts telemetry, not business traffic. Do not change
+   inventory or mark an interrupted interval as quiet to hide that gap.
+
+If a launch proof leaks, stop the affected producer and activate a replacement
+with a fresh grant for the same slot. Reserving a grant or waiting for the
+start deadline does **not** revoke an already active writer. Confirm that the
+new generation is active. Keep the proof out of logs and command arguments.
+See `docs/tls-deployment-contract.md` for the clock recovery procedure if
+reservation or activation is paused.
 
 ## Database passwords
 

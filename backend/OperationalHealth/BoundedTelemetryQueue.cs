@@ -9,6 +9,8 @@ public sealed class BoundedTelemetryQueue<T>
     private readonly Queue<T> _items = new();
     private readonly int _capacity;
     private readonly object _gate = new();
+    private long _dropped;
+    private bool _interrupted;
 
     public BoundedTelemetryQueue(int capacity)
     {
@@ -20,7 +22,16 @@ public sealed class BoundedTelemetryQueue<T>
         _capacity = capacity;
     }
 
-    public long Dropped { get; private set; }
+    public long Dropped
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _dropped;
+            }
+        }
+    }
 
     public int Count
     {
@@ -39,13 +50,37 @@ public sealed class BoundedTelemetryQueue<T>
         {
             if (_items.Count >= _capacity)
             {
-                Dropped++;
+                _dropped++;
+                _interrupted = true;
                 return false;
             }
 
             _items.Enqueue(item);
 
             return true;
+        }
+    }
+
+    // Loss is control state, not another item competing for the last slot.
+    // A failed flush or skipped interval carries forward to the next seal.
+    public void MarkInterrupted()
+    {
+        lock (_gate)
+        {
+            _interrupted = true;
+        }
+    }
+
+    public (IReadOnlyList<T> Items, string Disposition) DrainSlice(int maximum)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximum);
+        lock (_gate)
+        {
+            IReadOnlyList<T> items = Drain(maximum);
+            bool partial = _interrupted || _items.Count != 0;
+            _interrupted = _items.Count != 0;
+
+            return (items, partial ? OperationalHealthNames.DispositionPartial : OperationalHealthNames.DispositionComplete);
         }
     }
 

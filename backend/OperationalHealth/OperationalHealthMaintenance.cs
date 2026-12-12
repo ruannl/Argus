@@ -40,7 +40,8 @@ public static class OperationalHealthMaintenance
 
         try
         {
-            var store = new OperationalHealthStore(settings.DatabaseUrl, schema, deployment);
+            OperationalHealthProcessClock clock = new();
+            OperationalHealthStore store = new(settings.DatabaseUrl, schema, deployment) { Clock = clock };
             switch (command)
             {
                 case "install":
@@ -98,7 +99,6 @@ public static class OperationalHealthMaintenance
                     int limit = tail.Length == 0
                         ? OperationalHealthNames.MaxReapBatch
                         : int.Parse(tail[0], CultureInfo.InvariantCulture);
-                    var clock = new OperationalHealthProcessClock();
                     for (int attempt = 0; attempt < 3; attempt++)
                     {
                         ReapOutcome outcome = await store.ReapAsync(
@@ -120,19 +120,18 @@ public static class OperationalHealthMaintenance
                 }
                 case "resume-clock":
                 {
-                    var clock = new OperationalHealthProcessClock();
                     ClockResumeOutcome outcome = await store.ResumeClockAsync(clock, cancellationToken);
                     WriteOutcome(outcome.Status, outcome.Reason);
                     return outcome.Status == "resumed" ? 0 : 1;
                 }
                 default:
-                    Console.Error.WriteLine($"unknown operational-health command '{command}'");
+                    Console.Error.WriteLine("unknown operational-health command");
                     return 1;
             }
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            Console.Error.WriteLine($"operational-health {command}: {exception.Message}");
+            Console.Error.WriteLine("operational-health: maintenance failed; check target, permissions, schema and inputs");
             return 1;
         }
     }

@@ -15,6 +15,10 @@ public sealed class OperationalHealthSettingsTests
         AppSettings reused = BaseSettings(
             """{"frontend-1":"application-secret-0123456789abcdef"}""");
         Assert.False(OperationalHealthSettings.FromAppSettings(reused).CollectorEnabled);
+
+        AppSettings duplicateInstance = BaseSettings(
+            """{"frontend-1":"credential-one-0123456789abcdef00","frontend-1":"credential-two-0123456789abcdef00"}""");
+        Assert.False(OperationalHealthSettings.FromAppSettings(duplicateInstance).CollectorEnabled);
     }
 
     [Fact]

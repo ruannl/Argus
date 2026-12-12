@@ -87,6 +87,38 @@ public static class OperationalHealthSchema
                 updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
             );
 
+            -- Only a sample issued and consumed inside this same short transaction
+            -- can authorize time-dependent work. The runtime cannot supply DB UTC.
+            CREATE TABLE IF NOT EXISTS __SCHEMA__.clock_sample (
+                singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+                transaction_id xid8 NOT NULL,
+                db_utc timestamptz NOT NULL,
+                sampled_at timestamptz NOT NULL,
+                host_before timestamptz NOT NULL,
+                monotonic_before bigint NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS __SCHEMA__.handoff (
+                service text NOT NULL,
+                instance_ref text NOT NULL,
+                generation bigint NOT NULL,
+                starts_at timestamptz NOT NULL,
+                ends_at timestamptz NOT NULL,
+                PRIMARY KEY (service, instance_ref, generation)
+            );
+
+            -- The previous catalog kept the launch receipt but not a separate
+            -- interval. Preserve its evidence before retiring old verifiers.
+            INSERT INTO __SCHEMA__.handoff (service, instance_ref, generation, starts_at, ends_at)
+            SELECT service, instance_ref, generation, issued_at, least(expires_at, superseded_at, consumed_at)
+              FROM __SCHEMA__.launch_reservation
+             WHERE predecessor_generation IS NOT NULL
+            ON CONFLICT DO NOTHING;
+            DELETE FROM __SCHEMA__.launch_reservation r USING __SCHEMA__.source_state s
+             WHERE r.service = s.service AND r.instance_ref = s.instance_ref
+               AND r.generation IS DISTINCT FROM s.active_generation
+               AND r.generation IS DISTINCT FROM s.last_issued_generation;
+
             CREATE TABLE IF NOT EXISTS __SCHEMA__.clock_resume (
                 guard_id text PRIMARY KEY,
                 first_host_utc timestamptz NOT NULL,
@@ -155,14 +187,13 @@ public static class OperationalHealthSchema
               FROM __SCHEMA__.producer_clock;
 
             CREATE OR REPLACE VIEW __SCHEMA__.pending_status AS
-            SELECT service, instance_ref, generation, predecessor_generation, expires_at
+            SELECT service, instance_ref, generation, predecessor_generation, expires_at, issued_at
               FROM __SCHEMA__.launch_reservation
-             WHERE consumed_at IS NULL AND superseded_at IS NULL
-               AND expires_at > clock_timestamp();
+             WHERE consumed_at IS NULL AND superseded_at IS NULL;
 
             CREATE OR REPLACE VIEW __SCHEMA__.runtime_status AS
             SELECT d.deployment_ref,
-                   (SELECT max(version) FROM __SCHEMA__.schema_version) AS schema_version
+                   (SELECT CASE WHEN count(*) = 1 THEN min(version) END FROM __SCHEMA__.schema_version) AS schema_version
               FROM __SCHEMA__.deployment AS d
              WHERE d.singleton;
 
@@ -173,7 +204,77 @@ public static class OperationalHealthSchema
             DROP FUNCTION IF EXISTS __SCHEMA__.oh_reap(text, timestamptz, bigint, integer);
             DROP FUNCTION IF EXISTS __SCHEMA__.oh_apply_inventory(bigint, timestamptz, timestamptz, jsonb);
             DROP FUNCTION IF EXISTS __SCHEMA__.oh_reserve_launch(text, text, uuid, text, integer);
+            DROP FUNCTION IF EXISTS __SCHEMA__.oh_reserve_launch(text, text, text, uuid, text, integer);
             DROP FUNCTION IF EXISTS __SCHEMA__.oh_resume_clock(text, timestamptz, bigint);
+
+            CREATE OR REPLACE FUNCTION __SCHEMA__.oh_sample_clock(
+                p_deployment text, p_service text, p_instance text, p_host_utc timestamptz, p_monotonic_ms bigint)
+            RETURNS boolean
+            LANGUAGE plpgsql
+            SECURITY DEFINER
+            SET search_path = pg_catalog, __SCHEMA__, pg_temp
+            AS $function$
+            DECLARE
+                v_db timestamptz;
+            BEGIN
+                IF NOT EXISTS (SELECT FROM __SCHEMA__.runtime_status
+                                WHERE deployment_ref = p_deployment AND schema_version = 1) THEN
+                    RETURN false;
+                END IF;
+                -- The first call waits for both locks, in producer-before-clock
+                -- order. The second call brackets only the actual DB sample.
+                IF p_service IS NOT NULL AND p_instance IS NOT NULL THEN
+                    PERFORM pg_advisory_xact_lock(hashtextextended(p_service || ':' || p_instance, 0));
+                END IF;
+                PERFORM pg_advisory_xact_lock(hashtextextended('__SCHEMA__.clock', 0));
+                -- Keep a newly added foreign key from redirecting control-row
+                -- deletes outside telemetry, including during requalification.
+                LOCK TABLE __SCHEMA__.clock_sample, __SCHEMA__.clock_guard,
+                           __SCHEMA__.clock_resume, __SCHEMA__.launch_reservation IN ROW EXCLUSIVE MODE;
+                IF EXISTS (SELECT FROM pg_constraint WHERE contype = 'f' AND confrelid IN
+                           ('__SCHEMA__.clock_sample'::regclass, '__SCHEMA__.clock_guard'::regclass,
+                            '__SCHEMA__.clock_resume'::regclass, '__SCHEMA__.launch_reservation'::regclass)) THEN
+                    RETURN false;
+                END IF;
+                PERFORM 1 FROM __SCHEMA__.clock_state WHERE singleton FOR UPDATE;
+                IF p_host_utc IS NULL THEN
+                    RETURN true;
+                END IF;
+                v_db := clock_timestamp();
+                INSERT INTO __SCHEMA__.clock_sample
+                    (transaction_id, db_utc, sampled_at, host_before, monotonic_before)
+                VALUES (pg_current_xact_id(), v_db, clock_timestamp(), p_host_utc, p_monotonic_ms)
+                ON CONFLICT (singleton) DO UPDATE SET
+                    transaction_id = excluded.transaction_id, db_utc = excluded.db_utc,
+                    sampled_at = excluded.sampled_at, host_before = excluded.host_before,
+                    monotonic_before = excluded.monotonic_before;
+                RETURN true;
+            END;
+            $function$;
+
+            CREATE OR REPLACE FUNCTION __SCHEMA__.oh_take_sample(p_host_utc timestamptz, p_monotonic_ms bigint)
+            RETURNS __SCHEMA__.clock_sample
+            LANGUAGE plpgsql
+            SET search_path = pg_catalog, __SCHEMA__, pg_temp
+            AS $function$
+            DECLARE
+                v_sample __SCHEMA__.clock_sample%ROWTYPE;
+                v_elapsed bigint;
+            BEGIN
+                DELETE FROM __SCHEMA__.clock_sample WHERE transaction_id = pg_current_xact_id()
+                 RETURNING * INTO v_sample;
+                IF NOT FOUND OR p_host_utc IS NULL OR p_monotonic_ms IS NULL THEN
+                    RETURN NULL;
+                END IF;
+                v_elapsed := p_monotonic_ms - v_sample.monotonic_before;
+                IF v_elapsed NOT BETWEEN 0 AND 2000 OR p_host_utc < v_sample.host_before
+                   OR abs(extract(epoch FROM (p_host_utc - v_sample.host_before)) * 1000 - v_elapsed) > 100
+                   OR abs(extract(epoch FROM (clock_timestamp() - v_sample.sampled_at))) > 2 THEN
+                    RETURN NULL;
+                END IF;
+                RETURN v_sample;
+            END;
+            $function$;
 
             CREATE OR REPLACE FUNCTION __SCHEMA__.oh_clock_check(
                 p_deployment text,
@@ -190,26 +291,23 @@ public static class OperationalHealthSchema
                 v_db timestamptz;
                 v_state __SCHEMA__.clock_state%ROWTYPE;
                 v_guard __SCHEMA__.clock_guard%ROWTYPE;
+                v_sample __SCHEMA__.clock_sample%ROWTYPE;
                 v_fence timestamptz;
                 v_reason text;
             BEGIN
-                IF p_deployment IS NULL
-                   OR NOT EXISTS (SELECT 1 FROM __SCHEMA__.deployment WHERE deployment_ref = p_deployment)
-                   OR (SELECT coalesce(max(version), 0) FROM __SCHEMA__.schema_version) <> 1 THEN
+                IF NOT EXISTS (SELECT FROM __SCHEMA__.runtime_status WHERE deployment_ref = p_deployment AND schema_version = 1) THEN
                     RETURN jsonb_build_object('allowed', false, 'reason', 'deployment_mismatch');
                 END IF;
                 IF p_guard IS NULL OR length(p_guard) = 0 OR p_host_utc IS NULL OR p_monotonic_ms IS NULL THEN
                     RETURN jsonb_build_object('allowed', false, 'reason', 'invalid', 'db_utc', clock_timestamp());
                 END IF;
 
-                INSERT INTO __SCHEMA__.clock_state (singleton) VALUES (true)
-                ON CONFLICT (singleton) DO NOTHING;
-                SELECT * INTO v_state FROM __SCHEMA__.clock_state WHERE singleton = true FOR UPDATE;
-                v_db := clock_timestamp();
-
-                IF p_deadline IS NOT NULL AND p_deadline <= v_db THEN
-                    RETURN jsonb_build_object('allowed', false, 'reason', 'expired', 'db_utc', v_db);
+                v_sample := __SCHEMA__.oh_take_sample(p_host_utc, p_monotonic_ms);
+                IF v_sample.db_utc IS NULL THEN
+                    RETURN jsonb_build_object('allowed', false, 'reason', 'invalid_bracket');
                 END IF;
+                v_db := v_sample.db_utc;
+                SELECT * INTO v_state FROM __SCHEMA__.clock_state WHERE singleton FOR UPDATE;
 
                 IF v_state.incident THEN
                     RETURN jsonb_build_object('allowed', false, 'reason', 'incident',
@@ -218,14 +316,14 @@ public static class OperationalHealthSchema
 
                 IF v_state.fence IS NOT NULL AND v_db < v_state.fence THEN
                     v_reason := 'backward';
-                ELSIF abs(extract(epoch FROM (v_db - p_host_utc))) > 2 THEN
+                ELSIF v_db < v_sample.host_before - interval '2 seconds' OR v_db > p_host_utc + interval '2 seconds' THEN
                     v_reason := 'disagreement';
                 END IF;
 
                 SELECT * INTO v_guard FROM __SCHEMA__.clock_guard
                  WHERE guard_id = p_guard FOR UPDATE;
 
-                IF v_reason IS NULL AND FOUND AND v_guard.qualified
+                IF v_reason IS NULL AND v_guard.guard_id IS NOT NULL
                    AND v_guard.last_validated_at IS NOT NULL
                    AND v_guard.last_monotonic_ms IS NOT NULL
                    AND p_monotonic_ms >= v_guard.last_monotonic_ms
@@ -235,11 +333,11 @@ public static class OperationalHealthSchema
                     v_reason := 'forward';
                 END IF;
 
-                IF v_reason = 'disagreement' THEN
-                    RETURN jsonb_build_object('allowed', false, 'reason', 'disagreement', 'db_utc', v_db);
-                END IF;
-
                 IF v_reason IS NOT NULL THEN
+                    -- Discard confirmations from any older incident under the
+                    -- clock lock. The faulty wall time is not a recovery floor.
+                    DELETE FROM __SCHEMA__.clock_resume;
+                    INSERT INTO __SCHEMA__.clock_state (singleton) VALUES (true) ON CONFLICT DO NOTHING;
                     UPDATE __SCHEMA__.clock_state
                        SET incident = true,
                            incident_at = clock_timestamp(),
@@ -250,18 +348,27 @@ public static class OperationalHealthSchema
                                               'fence', v_state.fence, 'db_utc', v_db);
                 END IF;
 
-                IF NOT FOUND THEN
+                IF p_deadline IS NOT NULL AND p_deadline <= v_db THEN
+                    RETURN jsonb_build_object('allowed', false, 'reason', 'expired', 'db_utc', v_db);
+                END IF;
+                INSERT INTO __SCHEMA__.clock_state (singleton) VALUES (true) ON CONFLICT DO NOTHING;
+                IF v_guard.guard_id IS NULL THEN
                     INSERT INTO __SCHEMA__.clock_guard
                         (guard_id, first_host_utc, first_monotonic_ms,
-                         last_host_utc, last_monotonic_ms, qualified)
-                    VALUES (p_guard, p_host_utc, p_monotonic_ms, p_host_utc, p_monotonic_ms, false);
+                         last_host_utc, last_monotonic_ms, last_validated_at, qualified)
+                    VALUES (p_guard, p_host_utc, p_monotonic_ms, p_host_utc, p_monotonic_ms, v_db, false);
                     RETURN jsonb_build_object('allowed', false, 'reason', 'qualifying',
                                               'fence', v_state.fence, 'db_utc', v_db);
                 END IF;
 
                 IF NOT v_guard.qualified THEN
-                    IF p_monotonic_ms - v_guard.first_monotonic_ms >= 1000
-                       AND abs(extract(epoch FROM (p_host_utc - v_guard.first_host_utc))) <= 2 THEN
+                    IF v_sample.monotonic_before - v_guard.first_monotonic_ms BETWEEN 1000 AND 5000
+                       AND v_guard.last_validated_at IS NOT NULL AND v_db >= v_guard.last_validated_at
+                       AND p_host_utc >= v_guard.first_host_utc
+                       AND abs(extract(epoch FROM (p_host_utc - v_guard.first_host_utc)) * 1000
+                               - (p_monotonic_ms - v_guard.first_monotonic_ms)) <= 2000
+                       AND abs(extract(epoch FROM (v_db - v_guard.last_validated_at)) * 1000
+                               - (p_monotonic_ms - v_guard.first_monotonic_ms)) <= 2000 THEN
                         UPDATE __SCHEMA__.clock_guard
                            SET qualified = true,
                                last_host_utc = p_host_utc,
@@ -269,27 +376,26 @@ public static class OperationalHealthSchema
                                last_validated_at = v_db,
                                updated_at = clock_timestamp()
                          WHERE guard_id = p_guard;
-                    ELSIF p_monotonic_ms - v_guard.first_monotonic_ms > 2000 THEN
+                    ELSIF p_monotonic_ms - v_guard.first_monotonic_ms > 5000
+                       OR v_guard.last_validated_at IS NULL OR v_db < v_guard.last_validated_at THEN
                         UPDATE __SCHEMA__.clock_guard
                            SET first_host_utc = p_host_utc,
                                first_monotonic_ms = p_monotonic_ms,
                                last_host_utc = p_host_utc,
                                last_monotonic_ms = p_monotonic_ms,
-                               last_validated_at = null,
+                               last_validated_at = v_db,
                                updated_at = clock_timestamp()
                          WHERE guard_id = p_guard;
                         RETURN jsonb_build_object('allowed', false, 'reason', 'qualifying',
                                                   'fence', v_state.fence, 'db_utc', v_db);
                     ELSE
-                        UPDATE __SCHEMA__.clock_guard
-                           SET last_host_utc = p_host_utc,
-                               last_monotonic_ms = p_monotonic_ms,
-                               updated_at = clock_timestamp()
-                         WHERE guard_id = p_guard;
                         RETURN jsonb_build_object('allowed', false, 'reason', 'qualifying',
                                                   'fence', v_state.fence, 'db_utc', v_db);
                     END IF;
                 ELSE
+                    IF p_monotonic_ms < v_guard.last_monotonic_ms THEN
+                        RETURN jsonb_build_object('allowed', false, 'reason', 'invalid_bracket');
+                    END IF;
                     UPDATE __SCHEMA__.clock_guard
                        SET last_host_utc = p_host_utc,
                            last_monotonic_ms = p_monotonic_ms,
@@ -334,9 +440,7 @@ public static class OperationalHealthSchema
                 v_clock jsonb;
                 v_db timestamptz;
             BEGIN
-                IF p_deployment IS NULL
-                   OR NOT EXISTS (SELECT 1 FROM __SCHEMA__.deployment WHERE deployment_ref = p_deployment)
-                   OR (SELECT coalesce(max(version), 0) FROM __SCHEMA__.schema_version) <> 1 THEN
+                IF NOT EXISTS (SELECT FROM __SCHEMA__.runtime_status WHERE deployment_ref = p_deployment AND schema_version = 1) THEN
                     RETURN jsonb_build_object('status', 'unavailable', 'reason', 'deployment_mismatch');
                 END IF;
                 PERFORM pg_advisory_xact_lock(hashtextextended(p_service || ':' || p_instance, 0));
@@ -345,6 +449,10 @@ public static class OperationalHealthSchema
                  WHERE service = p_service AND instance_ref = p_instance AND generation = p_generation
                  FOR UPDATE;
                 IF NOT FOUND THEN
+                    IF EXISTS (SELECT FROM __SCHEMA__.source_state
+                                WHERE service = p_service AND instance_ref = p_instance AND last_issued_generation > p_generation) THEN
+                        RETURN jsonb_build_object('status', 'rejected', 'reason', 'superseded_reservation');
+                    END IF;
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'no_reservation');
                 END IF;
                 IF v_reservation.proof_hash IS DISTINCT FROM p_proof_hash THEN
@@ -357,42 +465,20 @@ public static class OperationalHealthSchema
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'superseded_reservation');
                 END IF;
 
-                INSERT INTO __SCHEMA__.source_state (service, instance_ref)
-                VALUES (p_service, p_instance)
-                ON CONFLICT (service, instance_ref) DO NOTHING;
                 SELECT * INTO v_state FROM __SCHEMA__.source_state
                  WHERE service = p_service AND instance_ref = p_instance FOR UPDATE;
 
                 IF v_reservation.consumed_at IS NOT NULL THEN
-                    IF v_state.active_generation = p_generation
-                       AND v_state.active_epoch = p_epoch
-                       AND v_state.active_proof_hash = p_proof_hash
-                       AND v_reservation.expires_at > clock_timestamp() THEN
-                        RETURN jsonb_build_object('status', 'active',
-                                                  'generation', p_generation, 'epoch', p_epoch);
+                    IF v_state.active_generation IS DISTINCT FROM p_generation
+                       OR v_state.active_epoch IS DISTINCT FROM p_epoch
+                       OR v_state.active_proof_hash IS DISTINCT FROM p_proof_hash THEN
+                        RETURN jsonb_build_object('status', 'rejected', 'reason', 'not_pending');
                     END IF;
-                    RETURN jsonb_build_object('status', 'rejected', 'reason', 'not_pending');
-                END IF;
-
-                IF EXISTS (
-                    SELECT 1 FROM __SCHEMA__.launch_reservation
-                     WHERE service = p_service AND instance_ref = p_instance
-                       AND generation > p_generation
-                       AND consumed_at IS NULL AND superseded_at IS NULL) THEN
-                    RETURN jsonb_build_object('status', 'rejected', 'reason', 'superseded_reservation');
-                END IF;
-
-                IF v_state.last_issued_generation IS DISTINCT FROM p_generation THEN
+                ELSIF v_state.last_issued_generation IS DISTINCT FROM p_generation THEN
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'stale_generation');
-                END IF;
-
-                IF v_reservation.predecessor_generation IS DISTINCT FROM v_state.active_generation
-                   OR v_reservation.predecessor_epoch IS DISTINCT FROM v_state.active_epoch THEN
+                ELSIF v_reservation.predecessor_generation IS DISTINCT FROM v_state.active_generation
+                      OR v_reservation.predecessor_epoch IS DISTINCT FROM v_state.active_epoch THEN
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'stale_predecessor');
-                END IF;
-
-                IF v_reservation.expires_at <= clock_timestamp() THEN
-                    RETURN jsonb_build_object('status', 'rejected', 'reason', 'expired');
                 END IF;
 
                 v_clock := __SCHEMA__.oh_clock_check(p_deployment, p_guard, p_host_utc, p_monotonic_ms, v_reservation.expires_at);
@@ -404,18 +490,25 @@ public static class OperationalHealthSchema
                                               'reason', coalesce(v_clock ->> 'reason', 'clock'));
                 END IF;
                 v_db := (v_clock ->> 'db_utc')::timestamptz;
-                IF v_reservation.expires_at <= v_db THEN
-                    RETURN jsonb_build_object('status', 'rejected', 'reason', 'expired');
+                IF v_db < v_reservation.issued_at THEN
+                    RETURN jsonb_build_object('status', 'rejected', 'reason', 'not_yet_issued');
+                END IF;
+                IF v_reservation.consumed_at IS NOT NULL THEN
+                    RETURN jsonb_build_object('status', 'active', 'generation', p_generation, 'epoch', p_epoch);
                 END IF;
 
+                DELETE FROM __SCHEMA__.launch_reservation
+                 WHERE service = p_service AND instance_ref = p_instance AND generation < p_generation;
+                UPDATE __SCHEMA__.handoff SET ends_at = least(ends_at, v_db)
+                 WHERE service = p_service AND instance_ref = p_instance AND generation = p_generation;
                 UPDATE __SCHEMA__.launch_reservation
-                   SET consumed_at = clock_timestamp()
+                   SET consumed_at = v_db
                  WHERE service = p_service AND instance_ref = p_instance AND generation = p_generation;
                 UPDATE __SCHEMA__.source_state
                    SET active_generation = p_generation,
                        active_epoch = p_epoch,
                        active_proof_hash = p_proof_hash,
-                       active_since = clock_timestamp(),
+                       active_since = v_db,
                        active_sequence = -1,
                        updated_at = clock_timestamp()
                  WHERE service = p_service AND instance_ref = p_instance;
@@ -458,16 +551,14 @@ public static class OperationalHealthSchema
                 v_cutoff timestamptz;
                 v_db timestamptz;
             BEGIN
-                IF p_deployment IS NULL
-                   OR NOT EXISTS (SELECT 1 FROM __SCHEMA__.deployment WHERE deployment_ref = p_deployment)
-                   OR (SELECT coalesce(max(version), 0) FROM __SCHEMA__.schema_version) <> 1 THEN
+                IF NOT EXISTS (SELECT FROM __SCHEMA__.runtime_status WHERE deployment_ref = p_deployment AND schema_version = 1) THEN
                     RETURN jsonb_build_object('status', 'unavailable', 'reason', 'deployment_mismatch');
                 END IF;
                 PERFORM pg_advisory_xact_lock(hashtextextended(p_service || ':' || p_instance, 0));
 
                 SELECT * INTO v_state FROM __SCHEMA__.source_state
                  WHERE service = p_service AND instance_ref = p_instance FOR UPDATE;
-                IF NOT FOUND
+                IF NOT FOUND OR v_state.active_epoch IS NULL OR v_state.active_proof_hash IS NULL
                    OR v_state.active_epoch IS DISTINCT FROM p_epoch
                    OR v_state.active_proof_hash IS DISTINCT FROM p_proof_hash THEN
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'not_active');
@@ -545,8 +636,11 @@ public static class OperationalHealthSchema
                  WHERE service = p_service AND instance_ref = p_instance AND epoch = p_epoch
                  FOR UPDATE;
 
-                v_disposition := p_disposition;
+                v_disposition := CASE WHEN p_sequence > greatest(v_state.active_sequence, 0) + 1
+                                      THEN 'partial' ELSE p_disposition END;
                 IF v_last_observed IS NOT NULL AND p_slice_start < v_last_observed THEN
+                    -- Retain the interruption receipt, never replay observations
+                    -- into an interval whose watermark was already sealed.
                     v_regression := true;
                     v_disposition := 'partial';
                     v_interrupted := true;
@@ -557,7 +651,7 @@ public static class OperationalHealthSchema
                      event_count, disposition, payload_hash)
                 VALUES
                     (p_service, p_instance, p_epoch, p_sequence, p_slice_start, p_slice_end,
-                     p_count, v_disposition, p_payload_hash)
+                     CASE WHEN v_regression THEN 0 ELSE p_count END, v_disposition, p_payload_hash)
                 RETURNING slice_id INTO v_slice_id;
 
                 INSERT INTO __SCHEMA__.observation
@@ -568,7 +662,8 @@ public static class OperationalHealthSchema
                   FROM jsonb_to_recordset(p_observations) AS x(
                       boundary text, operation text, outcome text, status integer,
                       duration_ms integer, failure_category text, correlation_ref text,
-                      observed_at timestamptz);
+                      observed_at timestamptz)
+                 WHERE NOT v_regression;
 
                 UPDATE __SCHEMA__.producer_clock
                    SET last_observed_at = CASE
@@ -599,7 +694,10 @@ public static class OperationalHealthSchema
                 p_instance text,
                 p_epoch uuid,
                 p_proof_hash text,
-                p_lifetime_seconds integer)
+                p_lifetime_seconds integer,
+                p_guard text,
+                p_host_utc timestamptz,
+                p_monotonic_ms bigint)
             RETURNS jsonb
             LANGUAGE plpgsql
             SECURITY DEFINER
@@ -611,17 +709,28 @@ public static class OperationalHealthSchema
                 v_last_issued bigint;
                 v_generation bigint;
                 v_expires_at timestamptz;
+                v_issued_at timestamptz;
+                v_clock jsonb;
             BEGIN
-                IF p_deployment IS NULL
-                   OR NOT EXISTS (SELECT 1 FROM __SCHEMA__.deployment WHERE deployment_ref = p_deployment)
-                   OR (SELECT coalesce(max(version), 0) FROM __SCHEMA__.schema_version) <> 1 THEN
+                IF NOT EXISTS (SELECT FROM __SCHEMA__.runtime_status WHERE deployment_ref = p_deployment AND schema_version = 1) THEN
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'deployment_mismatch');
+                END IF;
+                IF p_service IS NULL OR p_service NOT IN ('frontend','backend') OR p_instance IS NULL
+                   OR p_instance !~ '^[A-Za-z0-9._-]{1,128}$' THEN
+                    RETURN jsonb_build_object('status', 'rejected', 'reason', 'invalid_source');
                 END IF;
                 IF p_lifetime_seconds IS NULL OR p_lifetime_seconds < 1 OR p_lifetime_seconds > 600 THEN
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'invalid_lifetime');
                 END IF;
 
                 PERFORM pg_advisory_xact_lock(hashtextextended(p_service || ':' || p_instance, 0));
+
+                v_clock := __SCHEMA__.oh_clock_check(p_deployment, p_guard, p_host_utc, p_monotonic_ms, null);
+                IF NOT coalesce((v_clock -> 'allowed')::boolean, false) THEN
+                    RETURN jsonb_build_object('status', 'unavailable', 'reason', v_clock ->> 'reason');
+                END IF;
+                v_issued_at := (v_clock ->> 'db_utc')::timestamptz;
+                v_expires_at := v_issued_at + make_interval(secs => p_lifetime_seconds);
 
                 INSERT INTO __SCHEMA__.source_state (service, instance_ref)
                 VALUES (p_service, p_instance)
@@ -638,23 +747,30 @@ public static class OperationalHealthSchema
                   INTO v_generation
                   FROM __SCHEMA__.launch_reservation
                  WHERE service = p_service AND instance_ref = p_instance;
-                v_expires_at := clock_timestamp() + make_interval(secs => p_lifetime_seconds);
-
-                UPDATE __SCHEMA__.launch_reservation
-                   SET superseded_at = clock_timestamp()
+                -- A checkpoint can contain a legacy receipt issued before
+                -- reservation was guarded. Never invert that interval.
+                UPDATE __SCHEMA__.handoff SET ends_at = least(ends_at, v_issued_at)
+                 WHERE service = p_service AND instance_ref = p_instance AND generation = v_last_issued
+                   AND starts_at <= v_issued_at;
+                DELETE FROM __SCHEMA__.launch_reservation
                  WHERE service = p_service AND instance_ref = p_instance
-                   AND consumed_at IS NULL AND superseded_at IS NULL;
+                   AND (consumed_at IS NULL OR generation IS DISTINCT FROM v_active_generation);
+
+                IF v_active_generation IS NOT NULL THEN
+                    INSERT INTO __SCHEMA__.handoff (service, instance_ref, generation, starts_at, ends_at)
+                    VALUES (p_service, p_instance, v_generation, v_issued_at, v_expires_at);
+                END IF;
 
                 INSERT INTO __SCHEMA__.launch_reservation
                     (service, instance_ref, generation, epoch, proof_hash,
-                     predecessor_generation, predecessor_epoch, expires_at)
+                     predecessor_generation, predecessor_epoch, issued_at, expires_at)
                 VALUES
                     (p_service, p_instance, v_generation, p_epoch, p_proof_hash,
-                     v_active_generation, v_active_epoch, v_expires_at);
+                     v_active_generation, v_active_epoch, v_issued_at, v_expires_at);
 
                 UPDATE __SCHEMA__.source_state
                    SET last_issued_generation = v_generation,
-                       updated_at = clock_timestamp()
+                       updated_at = v_issued_at
                  WHERE service = p_service AND instance_ref = p_instance;
 
                 RETURN jsonb_build_object(
@@ -683,9 +799,7 @@ public static class OperationalHealthSchema
                 v_observations integer;
                 v_slices integer;
             BEGIN
-                IF p_deployment IS NULL
-                   OR NOT EXISTS (SELECT 1 FROM __SCHEMA__.deployment WHERE deployment_ref = p_deployment)
-                   OR (SELECT coalesce(max(version), 0) FROM __SCHEMA__.schema_version) <> 1 THEN
+                IF NOT EXISTS (SELECT FROM __SCHEMA__.runtime_status WHERE deployment_ref = p_deployment AND schema_version = 1) THEN
                     RETURN jsonb_build_object('status', 'unavailable', 'reason', 'deployment_mismatch');
                 END IF;
                 IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
@@ -699,12 +813,26 @@ public static class OperationalHealthSchema
                 END IF;
                 v_cutoff := (v_clock ->> 'cutoff')::timestamptz;
 
+                -- Block concurrent ADD FOREIGN KEY until the sweep commits.
+                -- The only inbound reference in the installed schema is
+                -- observation.slice_id -> coverage_slice.slice_id.
+                LOCK TABLE __SCHEMA__.handoff, __SCHEMA__.observation, __SCHEMA__.coverage_slice,
+                           __SCHEMA__.inventory, __SCHEMA__.producer_clock IN ROW EXCLUSIVE MODE;
+                IF EXISTS (SELECT FROM pg_constraint WHERE contype = 'f' AND confrelid IN
+                           ('__SCHEMA__.handoff'::regclass, '__SCHEMA__.observation'::regclass,
+                            '__SCHEMA__.coverage_slice'::regclass, '__SCHEMA__.inventory'::regclass,
+                            '__SCHEMA__.producer_clock'::regclass)
+                           AND NOT (conrelid = '__SCHEMA__.observation'::regclass
+                                    AND confrelid = '__SCHEMA__.coverage_slice'::regclass
+                                    AND conname = 'observation_slice_id_fkey')) THEN
+                    RETURN jsonb_build_object('status', 'unavailable', 'reason', 'unsafe_dependency');
+                END IF;
+
                 WITH stale_launch AS (
                     SELECT service, instance_ref, generation
                       FROM __SCHEMA__.launch_reservation
-                     WHERE expires_at < v_cutoff
-                        OR (consumed_at IS NOT NULL AND consumed_at < v_cutoff)
-                        OR (superseded_at IS NOT NULL AND superseded_at < v_cutoff)
+                     WHERE expires_at <= (v_clock ->> 'db_utc')::timestamptz
+                        OR superseded_at IS NOT NULL
                      ORDER BY generation
                      LIMIT p_limit
                      FOR UPDATE SKIP LOCKED
@@ -712,6 +840,11 @@ public static class OperationalHealthSchema
                 DELETE FROM __SCHEMA__.launch_reservation AS l
                  WHERE (l.service, l.instance_ref, l.generation) IN
                        (SELECT service, instance_ref, generation FROM stale_launch);
+
+                DELETE FROM __SCHEMA__.handoff
+                 WHERE (service, instance_ref, generation) IN (
+                    SELECT service, instance_ref, generation FROM __SCHEMA__.handoff
+                     WHERE ends_at <= v_cutoff ORDER BY ends_at LIMIT p_limit FOR UPDATE SKIP LOCKED);
 
                 WITH expired AS (
                     SELECT observation_id FROM __SCHEMA__.observation
@@ -789,9 +922,7 @@ public static class OperationalHealthSchema
             DECLARE
                 v_max bigint;
             BEGIN
-                IF p_deployment IS NULL
-                   OR NOT EXISTS (SELECT 1 FROM __SCHEMA__.deployment WHERE deployment_ref = p_deployment)
-                   OR (SELECT coalesce(max(version), 0) FROM __SCHEMA__.schema_version) <> 1 THEN
+                IF NOT EXISTS (SELECT FROM __SCHEMA__.runtime_status WHERE deployment_ref = p_deployment AND schema_version = 1) THEN
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'deployment_mismatch');
                 END IF;
                 IF p_generation IS NULL OR p_generation < 1
@@ -842,18 +973,18 @@ public static class OperationalHealthSchema
             DECLARE
                 v_state __SCHEMA__.clock_state%ROWTYPE;
                 v_resume __SCHEMA__.clock_resume%ROWTYPE;
+                v_sample __SCHEMA__.clock_sample%ROWTYPE;
                 v_db timestamptz;
                 v_fence timestamptz;
             BEGIN
-                IF p_deployment IS NULL
-                   OR NOT EXISTS (SELECT 1 FROM __SCHEMA__.deployment WHERE deployment_ref = p_deployment)
-                   OR (SELECT coalesce(max(version), 0) FROM __SCHEMA__.schema_version) <> 1 THEN
+                IF NOT EXISTS (SELECT FROM __SCHEMA__.runtime_status WHERE deployment_ref = p_deployment AND schema_version = 1) THEN
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'deployment_mismatch');
                 END IF;
                 IF p_guard IS NULL OR length(p_guard) = 0 OR p_host_utc IS NULL OR p_monotonic_ms IS NULL THEN
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'invalid');
                 END IF;
 
+                v_sample := __SCHEMA__.oh_take_sample(p_host_utc, p_monotonic_ms);
                 SELECT * INTO v_state FROM __SCHEMA__.clock_state WHERE singleton = true FOR UPDATE;
                 IF NOT FOUND THEN
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'not_initialized');
@@ -862,11 +993,13 @@ public static class OperationalHealthSchema
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'no_incident');
                 END IF;
 
-                v_db := clock_timestamp();
-                IF abs(extract(epoch FROM (v_db - p_host_utc))) > 2 THEN
+                v_db := v_sample.db_utc;
+                IF v_db IS NULL OR v_db < v_sample.host_before - interval '2 seconds' OR v_db > p_host_utc + interval '2 seconds' THEN
+                    DELETE FROM __SCHEMA__.clock_resume WHERE guard_id = p_guard;
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'clock_disagreement');
                 END IF;
                 IF v_state.fence IS NOT NULL AND v_db < v_state.fence THEN
+                    DELETE FROM __SCHEMA__.clock_resume WHERE guard_id = p_guard;
                     RETURN jsonb_build_object('status', 'rejected', 'reason', 'behind_fence');
                 END IF;
 
@@ -879,11 +1012,13 @@ public static class OperationalHealthSchema
                     RETURN jsonb_build_object('status', 'confirm');
                 END IF;
 
-                IF p_monotonic_ms - v_resume.first_monotonic_ms < 1000 THEN
+                IF v_sample.monotonic_before - v_resume.first_monotonic_ms < 1000 THEN
                     RETURN jsonb_build_object('status', 'confirm');
                 END IF;
-                IF abs(extract(epoch FROM (p_host_utc - v_resume.first_host_utc))) > 2
-                   OR abs(extract(epoch FROM (v_db - v_resume.first_db_utc))) > 2
+                IF p_monotonic_ms - v_resume.first_monotonic_ms > 5000
+                   OR p_host_utc < v_resume.first_host_utc OR v_db < v_resume.first_db_utc
+                   OR abs(extract(epoch FROM (p_host_utc - v_resume.first_host_utc)) * 1000
+                          - (p_monotonic_ms - v_resume.first_monotonic_ms)) > 2000
                    OR abs(extract(epoch FROM
                        ((v_db - v_resume.first_db_utc)
                         - ((p_monotonic_ms - v_resume.first_monotonic_ms) * interval '1 millisecond')))) > 2 THEN
@@ -903,6 +1038,10 @@ public static class OperationalHealthSchema
                        coverage_floor = v_db,
                        updated_at = clock_timestamp()
                  WHERE singleton = true;
+                -- Only the maintainer just demonstrated two stable pairs.
+                -- Surviving processes must qualify against corrected UTC,
+                -- not compare it with a pre-incident monotonic reference.
+                DELETE FROM __SCHEMA__.clock_guard WHERE guard_id <> p_guard;
                 UPDATE __SCHEMA__.clock_guard
                    SET qualified = true,
                        last_host_utc = p_host_utc,
@@ -910,7 +1049,7 @@ public static class OperationalHealthSchema
                        last_validated_at = v_db,
                        updated_at = clock_timestamp()
                  WHERE guard_id = p_guard;
-                DELETE FROM __SCHEMA__.clock_resume WHERE guard_id = p_guard;
+                DELETE FROM __SCHEMA__.clock_resume;
 
                 RETURN jsonb_build_object('status', 'resumed', 'fence', v_fence, 'floor', v_db);
             END;
@@ -924,10 +1063,12 @@ public static class OperationalHealthSchema
             REVOKE ALL ON __SCHEMA__.source_state, __SCHEMA__.coverage_slice,
                           __SCHEMA__.producer_clock
                 FROM __RUNTIME__;
-            GRANT SELECT ON __SCHEMA__.observation, __SCHEMA__.inventory,
+            GRANT SELECT ON __SCHEMA__.observation, __SCHEMA__.inventory, __SCHEMA__.handoff,
                             __SCHEMA__.clock_state, __SCHEMA__.source_status,
                             __SCHEMA__.coverage_status, __SCHEMA__.producer_status,
                             __SCHEMA__.pending_status, __SCHEMA__.runtime_status
+                TO __RUNTIME__;
+            GRANT EXECUTE ON FUNCTION __SCHEMA__.oh_sample_clock(text, text, text, timestamptz, bigint)
                 TO __RUNTIME__;
             GRANT EXECUTE ON FUNCTION __SCHEMA__.oh_clock_check(text, text, timestamptz, bigint, timestamptz)
                 TO __RUNTIME__;

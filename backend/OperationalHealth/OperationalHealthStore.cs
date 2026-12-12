@@ -1,9 +1,12 @@
+using System.Data;
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using argus.Server.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 #pragma warning disable EF1002, EF1003 // Schema identifiers are validated by OperationalHealthNames.
@@ -44,6 +47,9 @@ public sealed class OperationalHealthStore
     private readonly string _schema;
     private readonly string? _deploymentReference;
     private readonly SemaphoreSlim _gate = new(4, 4);
+    private readonly SemaphoreSlim _readGate = new(2, 2);
+    internal IOperationalHealthClock Clock { get; init; } = new OperationalHealthProcessClock();
+    internal Func<Task>? BeforeFinalReadCheck { get; init; }
 
     public OperationalHealthStore(string databaseUrl, string schema, string? deploymentReference = null)
     {
@@ -63,205 +69,29 @@ public sealed class OperationalHealthStore
             throw new InvalidOperationException("deployment reference is missing or invalid");
         }
 
-        await using var context = new ArgusDbContext(PersistenceOptions.Build(maintenanceDatabaseUrl));
-        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+        await using ArgusDbContext context = new(PersistenceOptions.Build(maintenanceDatabaseUrl));
+        await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(cancellationToken);
 
-        string? owner = await context.Database
-            .SqlQueryRaw<string>(
-                "SELECT coalesce(pg_get_userbyid(n.nspowner), '') AS \"Value\" FROM pg_namespace n WHERE n.nspname = {0}",
-                identifier)
-            .SingleAsync(cancellationToken);
-        if (string.IsNullOrEmpty(owner))
+        await context.Database.ExecuteSqlRawAsync("SET LOCAL search_path = pg_catalog, pg_temp; SELECT pg_advisory_xact_lock(hashtextextended({0}, 0))", [identifier], cancellationToken);
+        bool installed = await OperationalHealthCatalog.InspectAsync(context, identifier, cancellationToken, preflight: true);
+        if (installed)
         {
-            throw new InvalidOperationException(
-                $"telemetry schema {identifier} does not exist; run the database-administrator provisioner first");
-        }
-        if (!string.Equals(owner, DatabaseIsolationContract.OwnerRole, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"telemetry schema {identifier} is owned by {owner}, expected {DatabaseIsolationContract.OwnerRole}");
-        }
-
-        bool hasVersionTable = await context.Database
-            .SqlQueryRaw<bool>($"SELECT (to_regclass('{identifier}.schema_version') IS NOT NULL) AS \"Value\"")
-            .SingleAsync(cancellationToken);
-        long version = 0;
-        if (hasVersionTable)
-        {
-            version = await context.Database
-                .SqlQueryRaw<long>($"SELECT coalesce(max(version), 0)::bigint AS \"Value\" FROM {identifier}.schema_version")
-                .SingleAsync(cancellationToken);
-            if (version > 1)
+            bool matches = await context.Database.SqlQueryRaw<bool>(
+                $"SELECT (SELECT count(*) = 1 AND min(version) = 1 FROM {identifier}.schema_version) AND " +
+                $"EXISTS (SELECT FROM {identifier}.deployment WHERE singleton AND deployment_ref = {{0}}) AS \"Value\"",
+                deploymentReference.Trim()).SingleAsync(cancellationToken);
+            if (!matches)
             {
-                throw new InvalidOperationException(
-                    $"telemetry schema {identifier} has unsupported version {version}");
+                throw new InvalidOperationException("incompatible telemetry version or deployment");
             }
-        }
-
-        bool hasDeploymentTable = await context.Database
-            .SqlQueryRaw<bool>($"SELECT (to_regclass('{identifier}.deployment') IS NOT NULL) AS \"Value\"")
-            .SingleAsync(cancellationToken);
-        if (hasDeploymentTable)
-        {
-            string? stored = await context.Database
-                .SqlQueryRaw<string>($"SELECT deployment_ref AS \"Value\" FROM {identifier}.deployment WHERE singleton = true")
-                .SingleOrDefaultAsync(cancellationToken);
-            if (stored is not null && !string.Equals(stored, deploymentReference.Trim(), StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    $"telemetry schema {identifier} is bound to a different deployment reference");
-            }
-        }
-
-        long unexpected = await context.Database
-            .SqlQueryRaw<long>("""
-                SELECT count(*)::bigint AS "Value"
-                  FROM (
-                      SELECT c.relname AS name
-                        FROM pg_class c
-                        JOIN pg_namespace n ON n.oid = c.relnamespace
-                       WHERE n.nspname = {0}
-                         AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
-                         AND c.relname NOT IN (
-                             'schema_version', 'deployment', 'inventory', 'source_state',
-                             'launch_reservation', 'clock_state', 'clock_guard', 'coverage_slice',
-                             'observation', 'producer_clock', 'clock_resume', 'observation_observation_id_seq', 'source_status',
-                             'coverage_status', 'producer_status', 'pending_status', 'runtime_status')
-                      UNION ALL
-                      SELECT p.proname AS name
-                        FROM pg_proc p
-                        JOIN pg_namespace n ON n.oid = p.pronamespace
-                       WHERE n.nspname = {0}
-                         AND (p.proname || '(' || oidvectortypes(p.proargtypes) || ')') NOT IN (
-                             'oh_clock_check(text, text, timestamp with time zone, bigint, timestamp with time zone)',
-                             'oh_activate(text, text, text, bigint, uuid, text, text, timestamp with time zone, bigint)',
-                             'oh_append_batch(text, text, text, uuid, text, bigint, timestamp with time zone, timestamp with time zone, integer, text, text, jsonb, text, timestamp with time zone, bigint)',
-                             'oh_reap(text, text, timestamp with time zone, bigint, integer)',
-                             'oh_apply_inventory(text, bigint, timestamp with time zone, timestamp with time zone, jsonb)',
-                             'oh_reserve_launch(text, text, text, uuid, text, integer)',
-                             'oh_resume_clock(text, text, timestamp with time zone, bigint)')
-                  ) AS unexpected
-                """,
-                identifier)
-            .SingleAsync(cancellationToken);
-        if (unexpected > 0)
-        {
-            throw new InvalidOperationException(
-                $"telemetry schema {identifier} contains objects outside the operational-health inventory");
-        }
-
-        bool runtimeCanCreate = await context.Database
-            .SqlQueryRaw<bool>(
-                $"SELECT has_schema_privilege({{0}}, {{1}}, 'CREATE') AS \"Value\"",
-                DatabaseIsolationContract.RuntimeRole,
-                identifier)
-            .SingleAsync(cancellationToken);
-        if (runtimeCanCreate)
-        {
-            throw new InvalidOperationException(
-                $"telemetry schema {identifier} grants runtime schema CREATE");
-        }
-
-        long runtimeWrites = await context.Database
-            .SqlQueryRaw<long>(
-                $$"""
-                SELECT count(*)::bigint AS "Value"
-                  FROM (VALUES
-                      ('{{identifier}}.source_state'),
-                      ('{{identifier}}.launch_reservation'),
-                      ('{{identifier}}.clock_state'),
-                      ('{{identifier}}.clock_guard'),
-                      ('{{identifier}}.clock_resume'),
-                      ('{{identifier}}.inventory'),
-                      ('{{identifier}}.coverage_slice'),
-                      ('{{identifier}}.producer_clock'),
-                      ('{{identifier}}.schema_version'),
-                      ('{{identifier}}.deployment')
-                  ) AS tables(name)
-                 WHERE to_regclass(tables.name) IS NOT NULL
-                   AND has_table_privilege({0}, tables.name, 'INSERT,UPDATE,DELETE')
-                """,
-                DatabaseIsolationContract.RuntimeRole)
-            .SingleAsync(cancellationToken);
-        if (runtimeWrites > 0)
-        {
-            throw new InvalidOperationException(
-                $"telemetry schema {identifier} grants runtime writes on protected telemetry tables");
-        }
-
-        long verifierReads = await context.Database
-            .SqlQueryRaw<long>(
-                $$"""
-                SELECT count(*)::bigint AS "Value"
-                  FROM (VALUES
-                      ('{{identifier}}.launch_reservation'),
-                      ('{{identifier}}.clock_guard'),
-                      ('{{identifier}}.clock_resume'),
-                      ('{{identifier}}.source_state'),
-                      ('{{identifier}}.coverage_slice'),
-                      ('{{identifier}}.producer_clock')
-                  ) AS tables(name)
-                 WHERE to_regclass(tables.name) IS NOT NULL
-                   AND has_table_privilege({0}, tables.name, 'SELECT')
-                """,
-                DatabaseIsolationContract.RuntimeRole)
-            .SingleAsync(cancellationToken);
-        if (verifierReads > 0)
-        {
-            throw new InvalidOperationException(
-                $"telemetry schema {identifier} grants runtime reads on protected verifier tables");
-        }
-
-        long maintenanceExecute = await context.Database
-            .SqlQueryRaw<long>(
-                $$"""
-                SELECT count(*)::bigint AS "Value"
-                  FROM (VALUES
-                      ('{{identifier}}.oh_apply_inventory(text, bigint, timestamp with time zone, timestamp with time zone, jsonb)'),
-                      ('{{identifier}}.oh_reserve_launch(text, text, text, uuid, text, integer)'),
-                      ('{{identifier}}.oh_resume_clock(text, text, timestamp with time zone, bigint)')
-                  ) AS functions(signature)
-                 WHERE to_regprocedure(functions.signature) IS NOT NULL
-                   AND has_function_privilege({0}, functions.signature, 'EXECUTE')
-                """,
-                DatabaseIsolationContract.RuntimeRole)
-            .SingleAsync(cancellationToken);
-        if (maintenanceExecute > 0)
-        {
-            throw new InvalidOperationException(
-                $"telemetry schema {identifier} grants runtime execution of maintenance functions");
-        }
-
-        long wrongOwners = await context.Database
-            .SqlQueryRaw<long>(
-                $$"""
-                SELECT count(*)::bigint AS "Value"
-                  FROM (
-                      SELECT c.relowner AS owner FROM pg_class c
-                        JOIN pg_namespace n ON n.oid = c.relnamespace
-                       WHERE n.nspname = {0} AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
-                      UNION ALL
-                      SELECT p.proowner FROM pg_proc p
-                        JOIN pg_namespace n ON n.oid = p.pronamespace
-                       WHERE n.nspname = {0}
-                  ) AS objects
-                 WHERE owner <> (SELECT oid FROM pg_roles WHERE rolname = {1})
-                """,
-                identifier,
-                DatabaseIsolationContract.OwnerRole)
-            .SingleAsync(cancellationToken);
-        if (wrongOwners > 0)
-        {
-            throw new InvalidOperationException(
-                $"telemetry schema {identifier} contains objects not owned by {DatabaseIsolationContract.OwnerRole}");
         }
 
         string installSql = OperationalHealthSchema.InstallScript(identifier)
             .Replace("{", "{{", StringComparison.Ordinal)
             .Replace("}", "}}", StringComparison.Ordinal);
-        await context.Database.ExecuteSqlRawAsync(installSql);
+        await context.Database.ExecuteSqlRawAsync(installSql, cancellationToken);
 
-        if (!hasVersionTable)
+        if (!installed)
         {
             await context.Database.ExecuteSqlRawAsync(
                 $"INSERT INTO {identifier}.schema_version (version) VALUES (1)");
@@ -280,6 +110,7 @@ public sealed class OperationalHealthStore
                 $"telemetry schema {identifier} is bound to a different deployment reference");
         }
 
+        await OperationalHealthCatalog.InspectAsync(context, identifier, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -312,7 +143,6 @@ public sealed class OperationalHealthStore
                                                       TimeSpan lifetime,
                                                       CancellationToken cancellationToken = default)
     {
-        await EnsureRuntimeBindingAsync(cancellationToken);
         if (lifetime <= TimeSpan.Zero || lifetime > TimeSpan.FromMinutes(10))
         {
             throw new ArgumentOutOfRangeException(nameof(lifetime));
@@ -324,26 +154,39 @@ public sealed class OperationalHealthStore
         string proofHash = HashProof(proof);
         int lifetimeSeconds = (int)Math.Ceiling(lifetime.TotalSeconds);
 
-        string json = await ExecuteJsonAsync(
-            $"SELECT {_schema}.oh_reserve_launch({{0}}, {{1}}, {{2}}, {{3}}, {{4}}, {{5}})::text",
-            [_deploymentReference!, service, instance, epoch, proofHash, lifetimeSeconds],
-            cancellationToken);
-        using JsonDocument document = JsonDocument.Parse(json);
-        JsonElement root = document.RootElement;
-        string status = RequiredString(root, "status");
-        if (status != "reserved")
+        // Only the maintenance launcher waits for a second cold-clock sample.
+        // The first transaction releases both locks before the delay. Never
+        // retry a reservation with an ambiguous commit or a different proof.
+        for (int attempt = 0; ; attempt++)
         {
-            throw new InvalidOperationException(
-                $"telemetry launch reservation failed: {status} ({OptionalString(root, "reason")})");
-        }
+            string json = await ExecuteGuardedAsync(
+                $"SELECT {_schema}.oh_reserve_launch({{0}}, {{1}}, {{2}}, {{3}}, {{4}}, {{5}}, {{6}}, {{7}}, {{8}})::text",
+                [_deploymentReference!, service, instance, epoch, proofHash, lifetimeSeconds],
+                Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, cancellationToken, service, instance);
+            using JsonDocument document = JsonDocument.Parse(json);
+            JsonElement root = document.RootElement;
+            string status = RequiredString(root, "status");
+            if (status == "unavailable")
+            {
+                string reason = OptionalString(root, "reason") ?? "clock";
+                if (reason == "qualifying" && attempt == 0)
+                {
+                    await Task.Delay(OperationalHealthNames.ClockQualification, cancellationToken);
+                    continue;
+                }
 
-        return new LaunchGrant(
-            proof,
-            root.GetProperty("generation").GetInt64(),
-            epoch,
-            OptionalInt64(root, "predecessor_generation"),
-            OptionalGuid(root, "predecessor_epoch"),
-            root.GetProperty("expires_at").GetDateTimeOffset());
+                throw new OperationalHealthUnavailableException(reason);
+            }
+
+            if (status != "reserved")
+            {
+                throw new InvalidOperationException($"telemetry launch reservation failed: {status} ({OptionalString(root, "reason")})");
+            }
+
+            return new LaunchGrant(proof, root.GetProperty("generation").GetInt64(), epoch,
+                                   OptionalInt64(root, "predecessor_generation"), OptionalGuid(root, "predecessor_epoch"),
+                                   root.GetProperty("expires_at").GetDateTimeOffset());
+        }
     }
 
     public async Task<ActivationOutcome> ActivateAsync(string service,
@@ -356,21 +199,10 @@ public sealed class OperationalHealthStore
                                                        long monotonicMs,
                                                        CancellationToken cancellationToken = default)
     {
-        await EnsureRuntimeBindingAsync(cancellationToken);
-        string json = await ExecuteJsonAsync(
+        string json = await ExecuteGuardedAsync(
             $"SELECT {_schema}.oh_activate({{0}}, {{1}}, {{2}}, {{3}}, {{4}}, {{5}}, {{6}}, {{7}}, {{8}})::text",
-            [
-                _deploymentReference!,
-                service,
-                instance,
-                generation,
-                epoch,
-                HashProof(proof),
-                guardId,
-                hostUtc,
-                monotonicMs,
-            ],
-            cancellationToken);
+            [_deploymentReference!, service, instance, generation, epoch, HashProof(proof)],
+            guardId, hostUtc, monotonicMs, cancellationToken, service, instance);
         using JsonDocument document = JsonDocument.Parse(json);
         JsonElement root = document.RootElement;
 
@@ -396,8 +228,7 @@ public sealed class OperationalHealthStore
                                                      long monotonicMs,
                                                      CancellationToken cancellationToken = default)
     {
-        await EnsureRuntimeBindingAsync(cancellationToken);
-        string json = await ExecuteJsonAsync(
+        string json = await ExecuteGuardedAsync(
             $"SELECT {_schema}.oh_append_batch({{0}}, {{1}}, {{2}}, {{3}}, {{4}}, {{5}}, {{6}}, {{7}}, " +
             "{8}, {9}, {10}, {11}::jsonb, {12}, {13}, {14})::text",
             [
@@ -413,11 +244,8 @@ public sealed class OperationalHealthStore
                 disposition,
                 payloadHash,
                 observationsJson,
-                guardId,
-                hostUtc,
-                monotonicMs,
             ],
-            cancellationToken);
+            guardId, hostUtc, monotonicMs, cancellationToken, service, instance);
         using JsonDocument document = JsonDocument.Parse(json);
         JsonElement root = document.RootElement;
 
@@ -439,11 +267,9 @@ public sealed class OperationalHealthStore
                                              int limit,
                                              CancellationToken cancellationToken = default)
     {
-        await EnsureRuntimeBindingAsync(cancellationToken);
-        string json = await ExecuteJsonAsync(
-            $"SELECT {_schema}.oh_reap({{0}}, {{1}}, {{2}}, {{3}}, {{4}})::text",
-            [_deploymentReference!, guardId, hostUtc, monotonicMs, limit],
-            cancellationToken);
+        string json = await ExecuteGuardedAsync(
+            $"SELECT {_schema}.oh_reap({{0}}, {{2}}, {{3}}, {{4}}, {{1}})::text",
+            [_deploymentReference!, limit], guardId, hostUtc, monotonicMs, cancellationToken);
         using JsonDocument document = JsonDocument.Parse(json);
         JsonElement root = document.RootElement;
 
@@ -458,26 +284,9 @@ public sealed class OperationalHealthStore
                                                     long monotonicMs,
                                                     CancellationToken cancellationToken = default)
     {
-        await EnsureRuntimeBindingAsync(cancellationToken);
-
-        ClockOutcome outcome = await CheckClockOnceAsync(guardId, hostUtc, monotonicMs, cancellationToken);
-        if (outcome.Reason == "disagreement")
-        {
-            outcome = await CheckClockOnceAsync(guardId, hostUtc, monotonicMs, cancellationToken);
-        }
-
-        return outcome;
-    }
-
-    private async Task<ClockOutcome> CheckClockOnceAsync(string guardId,
-                                                         DateTimeOffset hostUtc,
-                                                         long monotonicMs,
-                                                         CancellationToken cancellationToken)
-    {
-        string json = await ExecuteJsonAsync(
+        string json = await ExecuteGuardedAsync(
             $"SELECT {_schema}.oh_clock_check({{0}}, {{1}}, {{2}}, {{3}})::text",
-            [_deploymentReference!, guardId, hostUtc, monotonicMs],
-            cancellationToken);
+            [_deploymentReference!], guardId, hostUtc, monotonicMs, cancellationToken);
         using JsonDocument document = JsonDocument.Parse(json);
         JsonElement root = document.RootElement;
 
@@ -509,11 +318,9 @@ public sealed class OperationalHealthStore
                                                            long monotonicMs,
                                                            CancellationToken cancellationToken = default)
     {
-        await EnsureRuntimeBindingAsync(cancellationToken);
-        string json = await ExecuteJsonAsync(
+        string json = await ExecuteGuardedAsync(
             $"SELECT {_schema}.oh_resume_clock({{0}}, {{1}}, {{2}}, {{3}})::text",
-            [_deploymentReference!, guardId, hostUtc, monotonicMs],
-            cancellationToken);
+            [_deploymentReference!], guardId, hostUtc, monotonicMs, cancellationToken, recovery: true);
         using JsonDocument document = JsonDocument.Parse(json);
         JsonElement root = document.RootElement;
 
@@ -559,33 +366,43 @@ public sealed class OperationalHealthStore
         await EnsureRuntimeBindingAsync(cancellationToken);
         string? text = await ExecuteStringAsync(
             $"SELECT coalesce(active_since::text, '') FROM {_schema}.source_status " +
-            "WHERE service = {0} AND instance_ref = {1}",
-            [service, instance],
+            $"WHERE service = {{0}} AND instance_ref = {{1}} AND EXISTS (SELECT FROM {_schema}.runtime_status r CROSS JOIN {_schema}.clock_state c " +
+            "WHERE r.deployment_ref = {2} AND r.schema_version = 1 AND c.singleton AND NOT c.incident)",
+            [service, instance, _deploymentReference!],
             cancellationToken) ?? string.Empty;
         if (string.IsNullOrEmpty(text))
         {
             throw new OperationalHealthUnavailableException("source_not_active");
         }
 
-        return DateTimeOffset.Parse(
-            text,
-            System.Globalization.CultureInfo.InvariantCulture,
-            System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal);
+        return DateTimeOffset.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
     }
 
-    public async Task<RosterReport> ReadRosterAsync(string guardId,
-                                                    DateTimeOffset hostUtc,
-                                                    long monotonicMs,
-                                                    DateTimeOffset at,
-                                                    CancellationToken cancellationToken = default)
+    public Task<RosterReport> ReadRosterAsync(string guardId,
+                                              DateTimeOffset hostUtc,
+                                              long monotonicMs,
+                                              DateTimeOffset at,
+                                              CancellationToken cancellationToken = default) =>
+        ReadSnapshotAsync(guardId, hostUtc, monotonicMs,
+            (context, admission, token) => ProjectRosterAsync(context, admission, at, token),
+            reason => new RosterReport("unavailable", reason, []), cancellationToken);
+
+    private async Task<RosterReport> ProjectRosterAsync(ArgusDbContext context,
+                                                         ClockOutcome admission,
+                                                         DateTimeOffset at,
+                                                         CancellationToken cancellationToken)
     {
-        ClockOutcome admission = await AdmitReadAsync(null, guardId, hostUtc, monotonicMs, cancellationToken);
-        if (!admission.Allowed)
+        if (at < admission.Cutoff)
         {
-            return new RosterReport("unavailable", admission.Reason, []);
+            return new RosterReport("unknown", "outside_retention", []);
         }
 
-        string inventoryJson = await ExecuteJsonAsync(
+        if (at > admission.DatabaseUtc)
+        {
+            at = admission.DatabaseUtc.Value;
+        }
+
+        string inventoryJson = await ReadValueAsync<string>(context,
             $$"""
             SELECT coalesce(
                 jsonb_agg(jsonb_build_object('generation', generation, 'expected', expected,
@@ -594,10 +411,8 @@ public sealed class OperationalHealthStore
                 '[]'::jsonb)::text
               FROM {{_schema}}.inventory
              WHERE effective_from <= {0} AND (effective_to IS NULL OR effective_to > {0})
-               AND EXISTS (SELECT 1 FROM {{_schema}}.runtime_status r
-                            WHERE r.deployment_ref = {1} AND r.schema_version = 1)
             """,
-            [at, _deploymentReference!],
+            [at],
             cancellationToken);
         using JsonDocument inventoryDocument = JsonDocument.Parse(inventoryJson);
         JsonElement inventoryRows = inventoryDocument.RootElement;
@@ -621,7 +436,7 @@ public sealed class OperationalHealthStore
         }
         else
         {
-            long count = await ExecuteLongAsync(
+            long count = await ReadValueAsync<long>(context,
                 $"SELECT count(*)::bigint FROM {_schema}.inventory",
                 [],
                 cancellationToken);
@@ -665,17 +480,16 @@ public sealed class OperationalHealthStore
         var observed = new HashSet<(string Service, string Instance)>();
         if (inventoryFrom is not null)
         {
-            string sourcesJson = await ExecuteJsonAsync(
+            string sourcesJson = await ReadValueAsync<string>(context,
                 $$"""
                 SELECT coalesce(
                     jsonb_agg(DISTINCT jsonb_build_object('service', service, 'instance', instance_ref)),
                     '[]'::jsonb)::text
                   FROM {{_schema}}.coverage_status
                  WHERE slice_end <= {0} AND slice_end > {1}
-                   AND EXISTS (SELECT 1 FROM {{_schema}}.runtime_status r
-                                WHERE r.deployment_ref = {2} AND r.schema_version = 1)
+                   AND slice_end > {2}
                 """,
-                [at, inventoryFrom.Value, _deploymentReference!],
+                [at, inventoryFrom.Value, admission.Cutoff!.Value],
                 cancellationToken);
             using JsonDocument sourcesDocument = JsonDocument.Parse(sourcesJson);
             foreach (JsonElement source in sourcesDocument.RootElement.EnumerateArray())
@@ -714,33 +528,29 @@ public sealed class OperationalHealthStore
             return instance != 0 ? instance : string.CompareOrdinal(left.Status, right.Status);
         });
 
-        long incident = await ExecuteLongAsync(
-            $"SELECT count(*)::bigint FROM {_schema}.clock_state WHERE incident",
-            [],
-            cancellationToken);
-        if (incident > 0)
-        {
-            return new RosterReport("unavailable", "clock_incident", []);
-        }
-
         return new RosterReport(membership, reason, entries);
     }
 
-    public async Task<CoverageReadOutcome> ReadCoverageAsync(string service,
-                                                             string instance,
-                                                             string guardId,
-                                                             DateTimeOffset hostUtc,
-                                                             long monotonicMs,
-                                                             DateTimeOffset from,
-                                                             DateTimeOffset to,
-                                                             CancellationToken cancellationToken = default)
-    {
-        ClockOutcome admission = await AdmitReadAsync(null, guardId, hostUtc, monotonicMs, cancellationToken);
-        if (!admission.Allowed)
-        {
-            return new CoverageReadOutcome("unavailable", admission.Reason, null);
-        }
+    public Task<CoverageReadOutcome> ReadCoverageAsync(string service,
+                                                       string instance,
+                                                       string guardId,
+                                                       DateTimeOffset hostUtc,
+                                                       long monotonicMs,
+                                                       DateTimeOffset from,
+                                                       DateTimeOffset to,
+                                                       CancellationToken cancellationToken = default) =>
+        ReadSnapshotAsync(guardId, hostUtc, monotonicMs,
+            (context, admission, token) => ProjectCoverageAsync(context, admission, service, instance, from, to, token),
+            reason => new CoverageReadOutcome("unavailable", reason, null), cancellationToken);
 
+    private async Task<CoverageReadOutcome> ProjectCoverageAsync(ArgusDbContext context,
+                                                                 ClockOutcome admission,
+                                                                 string service,
+                                                                 string instance,
+                                                                 DateTimeOffset from,
+                                                                 DateTimeOffset to,
+                                                                 CancellationToken cancellationToken)
+    {
         if (admission.Cutoff is { } cutoff && cutoff > from)
         {
             from = cutoff;
@@ -754,7 +564,7 @@ public sealed class OperationalHealthStore
             return new CoverageReadOutcome("rejected", "invalid_window", null);
         }
 
-        string slicesJson = await ExecuteJsonAsync(
+        string slicesJson = await ReadValueAsync<string>(context,
             $$"""
             SELECT coalesce(
                 jsonb_agg(jsonb_build_object('epoch', epoch, 'sequence', sequence,
@@ -765,10 +575,8 @@ public sealed class OperationalHealthStore
               FROM {{_schema}}.coverage_status
              WHERE service = {0} AND instance_ref = {1}
                AND slice_start < {3} AND slice_end > {2}
-               AND EXISTS (SELECT 1 FROM {{_schema}}.runtime_status r
-                            WHERE r.deployment_ref = {4} AND r.schema_version = 1)
             """,
-            [service, instance, from, to, _deploymentReference!],
+            [service, instance, from, to],
             cancellationToken);
         using JsonDocument slicesDocument = JsonDocument.Parse(slicesJson);
         var slices = new List<(Guid Epoch, long Sequence, DateTimeOffset Start, DateTimeOffset End, int Count, string Disposition)>();
@@ -783,21 +591,17 @@ public sealed class OperationalHealthStore
                 slice.GetProperty("disposition").GetString()!));
         }
 
-        string lastObservedText = await ExecuteStringAsync(
-            $"SELECT coalesce(last_observed_at::text, '') FROM {_schema}.source_status " +
-            "WHERE service = {0} AND instance_ref = {1}",
-            [service, instance],
-            cancellationToken) ?? string.Empty;
-        DateTimeOffset? lastObserved = string.IsNullOrEmpty(lastObservedText)
-            ? null
-            : DateTimeOffset.Parse(
-                lastObservedText,
-                CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
+        DateTimeOffset? lastObserved = await ReadValueAsync<DateTimeOffset?>(context,
+            $$"""
+            SELECT max(c.slice_end) FROM {{_schema}}.coverage_status c JOIN {{_schema}}.source_status s USING (service, instance_ref)
+             WHERE c.service = {0} AND c.instance_ref = {1} AND c.slice_end > {2}
+               AND c.slice_end <= {3} AND c.slice_end <= s.last_observed_at
+            """,
+            [service, instance, admission.Cutoff!.Value, to], cancellationToken);
 
-        long interrupted = await ExecuteLongAsync(
-            $"SELECT count(*)::bigint FROM {_schema}.producer_status " +
-            "WHERE service = {0} AND instance_ref = {1} AND interrupted",
+        long interrupted = await ReadValueAsync<long>(context,
+            $"SELECT count(*)::bigint FROM {_schema}.producer_status p JOIN {_schema}.source_status s USING (service, instance_ref) " +
+            "WHERE service = {0} AND instance_ref = {1} AND interrupted AND p.epoch = s.active_epoch",
             [service, instance],
             cancellationToken);
 
@@ -813,7 +617,10 @@ public sealed class OperationalHealthStore
         {
             if (slices[0].Start > from)
             {
-                string kind = lastObserved is null ? "unknown" : "gap";
+                bool earlier = await ReadValueAsync<bool>(context,
+                    $"SELECT EXISTS (SELECT FROM {_schema}.coverage_status WHERE service = {{0}} AND instance_ref = {{1}} AND slice_end <= {{2}} AND slice_end > {{3}})",
+                    [service, instance, from, admission.Cutoff.Value], cancellationToken);
+                string kind = earlier ? "gap" : "unknown";
                 intervals.Add(new CoverageInterval(kind, from, slices[0].Start, null));
             }
 
@@ -864,7 +671,7 @@ public sealed class OperationalHealthStore
             }
         }
 
-        string transitionsJson = await ExecuteJsonAsync(
+        string transitionsJson = await ReadValueAsync<string>(context,
             $$"""
             SELECT coalesce(jsonb_agg(boundary ORDER BY boundary), '[]'::jsonb)::text
               FROM (
@@ -901,7 +708,7 @@ public sealed class OperationalHealthStore
             intervals.Add(new CoverageInterval("roster_change", changedAt, changedAt, null));
         }
 
-        RosterReport roster = await ReadRosterAsync(guardId, hostUtc, monotonicMs, to, cancellationToken);
+        RosterReport roster = await ProjectRosterAsync(context, admission, to, cancellationToken);
         if (roster.Membership == "unavailable")
         {
             return new CoverageReadOutcome("unavailable", roster.Reason, null);
@@ -911,7 +718,7 @@ public sealed class OperationalHealthStore
             .FirstOrDefault(entry => entry.Service == service && entry.Instance == instance)
             ?.Status ?? "unknown";
 
-        string activeEpochText = await ExecuteStringAsync(
+        string activeEpochText = await ReadValueAsync<string?>(context,
             $"SELECT coalesce(active_epoch::text, '') FROM {_schema}.source_status " +
             "WHERE service = {0} AND instance_ref = {1}",
             [service, instance],
@@ -919,26 +726,29 @@ public sealed class OperationalHealthStore
         bool pending = !string.IsNullOrEmpty(activeEpochText)
                        && slices.All(slice => !string.Equals(slice.Epoch.ToString("D"), activeEpochText, StringComparison.Ordinal));
 
-        long pendingHandoff = await ExecuteLongAsync(
+        long pendingHandoff = await ReadValueAsync<long>(context,
             $"SELECT count(*)::bigint FROM {_schema}.pending_status " +
-            "WHERE service = {0} AND instance_ref = {1}",
-            [service, instance],
+            "WHERE service = {0} AND instance_ref = {1} AND issued_at <= {2} AND expires_at > {2}",
+            [service, instance, admission.DatabaseUtc!.Value],
             cancellationToken);
+
+        // A live predecessor can still flush. Its observations remain useful,
+        // but only the portion outside a handoff can prove quiet/full coverage.
+        // Keep these bounds independently of the short-lived launch verifier.
+        string handoffsJson = await ReadValueAsync<string>(context,
+            $$"""
+            SELECT coalesce(jsonb_agg(jsonb_build_array(starts_at, ends_at) ORDER BY starts_at), '[]'::jsonb)::text
+              FROM {{_schema}}.handoff WHERE service = {0} AND instance_ref = {1}
+               AND starts_at < {3} AND ends_at > {2} AND starts_at < ends_at
+            """, [service, instance, from, to], cancellationToken);
+        using JsonDocument handoffDocument = JsonDocument.Parse(handoffsJson);
+        intervals = MarkHandoffs(intervals, handoffDocument.RootElement);
 
         string epochStatus = interrupted > 0
             ? "interrupted"
             : pendingHandoff > 0 ? "pending_handoff"
             : pending ? "pending" : slices.Count > 0 ? "reported" : "unknown";
-        long incident = await ExecuteLongAsync(
-            $"SELECT count(*)::bigint FROM {_schema}.clock_state WHERE incident",
-            [],
-            cancellationToken);
-        if (incident > 0)
-        {
-            return new CoverageReadOutcome("unavailable", "clock_incident", null);
-        }
-
-        string rosterIntervalsJson = await ExecuteJsonAsync(
+        string rosterIntervalsJson = await ReadValueAsync<string>(context,
             $$"""
             SELECT coalesce(
                 jsonb_agg(jsonb_build_object('from', effective_from, 'to', effective_to, 'expected', expected)),
@@ -1020,21 +830,77 @@ public sealed class OperationalHealthStore
         return new CoverageReadOutcome("ok", null, coverage);
     }
 
-    public async Task<SummaryReadOutcome> ReadSummaryAsync(string service,
-                                                           string? operation,
-                                                           string guardId,
-                                                           DateTimeOffset hostUtc,
-                                                           long monotonicMs,
-                                                           DateTimeOffset from,
-                                                           DateTimeOffset to,
-                                                           CancellationToken cancellationToken = default)
+    private static List<CoverageInterval> MarkHandoffs(List<CoverageInterval> intervals, JsonElement handoffs)
     {
-        ClockOutcome admission = await AdmitReadAsync(null, guardId, hostUtc, monotonicMs, cancellationToken);
-        if (!admission.Allowed)
+        List<CoverageInterval> result = new();
+        int index = 0;
+        foreach (CoverageInterval interval in intervals.OrderBy(i => i.Start))
         {
-            return new SummaryReadOutcome("unavailable", admission.Reason, null);
+            if (interval.Kind is not ("covered" or "zero_traffic"))
+            {
+                result.Add(interval);
+                continue;
+            }
+
+            while (index < handoffs.GetArrayLength() && handoffs[index][1].GetDateTimeOffset() <= interval.Start)
+            {
+                index++;
+            }
+
+            DateTimeOffset cursor = interval.Start;
+            for (int i = index; i < handoffs.GetArrayLength() && cursor < interval.End; i++)
+            {
+                DateTimeOffset start = handoffs[i][0].GetDateTimeOffset();
+                DateTimeOffset end = handoffs[i][1].GetDateTimeOffset();
+                if (start >= interval.End)
+                {
+                    break;
+                }
+                if (end <= cursor)
+                {
+                    continue;
+                }
+
+                if (start > cursor)
+                {
+                    result.Add(interval with { Start = cursor, End = start });
+                    cursor = start;
+                }
+
+                DateTimeOffset until = end < interval.End ? end : interval.End;
+                result.Add(interval with { Start = cursor, End = until, Kind = "partial" });
+                cursor = until;
+            }
+
+            if (cursor < interval.End)
+            {
+                result.Add(interval with { Start = cursor });
+            }
         }
 
+        return result;
+    }
+
+    public Task<SummaryReadOutcome> ReadSummaryAsync(string service,
+                                                     string? operation,
+                                                     string guardId,
+                                                     DateTimeOffset hostUtc,
+                                                     long monotonicMs,
+                                                     DateTimeOffset from,
+                                                     DateTimeOffset to,
+                                                     CancellationToken cancellationToken = default) =>
+        ReadSnapshotAsync(guardId, hostUtc, monotonicMs,
+            (context, admission, token) => ProjectSummaryAsync(context, admission, service, operation, from, to, token),
+            reason => new SummaryReadOutcome("unavailable", reason, null), cancellationToken);
+
+    private async Task<SummaryReadOutcome> ProjectSummaryAsync(ArgusDbContext context,
+                                                               ClockOutcome admission,
+                                                               string service,
+                                                               string? operation,
+                                                               DateTimeOffset from,
+                                                               DateTimeOffset to,
+                                                               CancellationToken cancellationToken)
+    {
         DateTimeOffset effectiveFrom = admission.Cutoff is { } cutoff && cutoff > from ? cutoff : from;
         if (admission.DatabaseUtc is { } databaseUtc && to > databaseUtc)
         {
@@ -1047,7 +913,7 @@ public sealed class OperationalHealthStore
         }
 
         object[] parameters = [effectiveFrom, to, service, operation is null ? DBNull.Value : operation];
-        string json = await ExecuteJsonAsync(
+        string json = await ReadValueAsync<string>(context,
             $$"""
             SELECT jsonb_build_object(
                 'completed', count(*) FILTER (WHERE outcome NOT IN ('cancelled', 'unknown_completion')),
@@ -1058,28 +924,14 @@ public sealed class OperationalHealthStore
                 'unknown', count(*) FILTER (WHERE outcome = 'unknown_completion'),
                 'first', min(observed_at),
                 'last', max(observed_at),
-                'p95', (
-                    SELECT duration_ms
-                      FROM (
-                          SELECT duration_ms,
-                                 row_number() OVER (ORDER BY duration_ms) AS rn,
-                                 count(*) OVER () AS n
-                            FROM {{_schema}}.observation
-                           WHERE observed_at >= {0} AND observed_at < {1} AND service = {2}
-                             AND ({3} IS NULL OR operation = {3})
-                             AND outcome NOT IN ('cancelled', 'unknown_completion')
-                             AND duration_ms IS NOT NULL
-                      ) AS ranked
-                     WHERE ranked.rn = ceil(0.95 * ranked.n)
-                     LIMIT 1)
+                'p95', percentile_disc(0.95) WITHIN GROUP (ORDER BY duration_ms)
+                    FILTER (WHERE outcome NOT IN ('cancelled', 'unknown_completion') AND duration_ms IS NOT NULL)
             )::text
               FROM {{_schema}}.observation
              WHERE observed_at >= {0} AND observed_at < {1} AND service = {2}
-               AND ({3} IS NULL OR operation = {3})
-               AND EXISTS (SELECT 1 FROM {{_schema}}.runtime_status r
-                            WHERE r.deployment_ref = {4} AND r.schema_version = 1)
+               AND ({3}::text IS NULL OR operation = {3})
             """,
-            [.. parameters, _deploymentReference!],
+            parameters,
             cancellationToken);
         using JsonDocument document = JsonDocument.Parse(json);
         JsonElement root = document.RootElement;
@@ -1151,18 +1003,86 @@ public sealed class OperationalHealthStore
         return Convert.ToHexStringLower(hash);
     }
 
-    private ArgusDbContext CreateContext()
+    private ArgusDbContext CreateContext(bool read = false)
     {
         var builder = new NpgsqlConnectionStringBuilder(PersistenceOptions.BuildConnectionString(_databaseUrl))
         {
             MaxPoolSize = 2,
             Timeout = 5,
             CommandTimeout = 5,
+            ApplicationName = read ? "operational_health_read" : "operational_health_write",
         };
         var options = new DbContextOptionsBuilder<ArgusDbContext>();
         PersistenceOptions.Configure(options, builder.ConnectionString);
 
         return new ArgusDbContext(options.Options);
+    }
+
+    private async Task<string> ExecuteGuardedAsync(string sql,
+                                                   object[] parameters,
+                                                   string guardId,
+                                                   DateTimeOffset hostUtc,
+                                                   long monotonicMs,
+                                                   CancellationToken cancellationToken,
+                                                   string? service = null,
+                                                   string? instance = null,
+                                                   bool recovery = false)
+    {
+        // Existing callers without a process clock supply the origin of the
+        // monotonic reference. Measure actual elapsed time across any wait.
+        long started = Stopwatch.GetTimestamp();
+        IOperationalHealthClock? clock = Clock.GuardId == guardId ? Clock : null;
+        long Monotonic() => clock?.MonotonicMs ?? monotonicMs + (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        DateTimeOffset Utc() => clock?.UtcNow ?? DateTimeOffset.UtcNow;
+
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        CancellationToken token = deadline.Token;
+        await EnsureRuntimeBindingAsync(token);
+        if (!await _gate.WaitAsync(TimeSpan.FromSeconds(2), token))
+        {
+            throw new OperationalHealthUnavailableException("busy");
+        }
+
+        try
+        {
+            await using ArgusDbContext context = CreateContext();
+            await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(token);
+            string sample = $"SELECT {_schema}.oh_sample_clock({{0}}, {{1}}::text, {{2}}::text, {{3}}::timestamptz, {{4}}::bigint)";
+            object[] slot = [_deploymentReference!, (object?)service ?? DBNull.Value, (object?)instance ?? DBNull.Value];
+            if (!await ReadValueAsync<bool>(context, sample, [.. slot, DBNull.Value, DBNull.Value], token))
+            {
+                throw new OperationalHealthUnavailableException("binding_changed");
+            }
+
+            long before = Monotonic();
+            DateTimeOffset lower = Utc();
+            bool sampled = await ReadValueAsync<bool>(context, sample, [.. slot, lower, before], token);
+            DateTimeOffset upper = Utc();
+            long after = Monotonic();
+            if (!sampled || after < before || after - before > 2000 || upper < lower || Math.Abs((upper - lower).TotalMilliseconds - (after - before)) > 100 ||
+                (clock is null && Math.Abs((lower - hostUtc).TotalMilliseconds - (before - monotonicMs)) > 2000))
+            {
+                return """{"allowed":false,"status":"unavailable","reason":"invalid_bracket"}""";
+            }
+
+            string json = await ReadValueAsync<string>(context, sql, [.. parameters, guardId, upper, after], token);
+            using JsonDocument result = JsonDocument.Parse(json);
+            string? status = OptionalString(result.RootElement, "status");
+            string? reason = OptionalString(result.RootElement, "reason");
+            // Rejected proofs, expired starts and exact replays leave no sample
+            // or other writes. A genuine discontinuity must commit its latch.
+            if (recovery || status is "active" or "accepted" or "ok" or "reserved" || reason is "ok" or "qualifying" or "backward" or "forward" or "disagreement")
+            {
+                await transaction.CommitAsync(token);
+            }
+
+            return json;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     private async Task<string> ExecuteJsonAsync(string sql, object[] parameters, CancellationToken cancellationToken)
@@ -1208,24 +1128,75 @@ public sealed class OperationalHealthStore
         }
     }
 
-    private async Task<long> ExecuteLongAsync(string sql, object[] parameters, CancellationToken cancellationToken)
+    private static Task<T> ReadValueAsync<T>(ArgusDbContext context,
+                                              string sql,
+                                              object[] parameters,
+                                              CancellationToken cancellationToken) =>
+        context.Database.SqlQueryRaw<T>($"SELECT ({sql}) AS \"Value\"", parameters).SingleAsync(cancellationToken);
+
+    private Task<bool> SnapshotAllowedAsync(ArgusDbContext context, ClockOutcome admission, CancellationToken token) =>
+        ReadValueAsync<bool>(context, $$"""
+            SELECT EXISTS (
+                SELECT FROM {{_schema}}.runtime_status r CROSS JOIN {{_schema}}.clock_state c
+                 WHERE r.deployment_ref = {0} AND r.schema_version = 1 AND c.singleton AND NOT c.incident
+                   AND c.fence >= {1} AND (c.coverage_floor IS NULL OR c.coverage_floor <= {1}))
+            """, [_deploymentReference!, admission.DatabaseUtc!.Value], token);
+
+    private async Task<T> ReadSnapshotAsync<T>(string guardId,
+                                               DateTimeOffset hostUtc,
+                                               long monotonicMs,
+                                               Func<ArgusDbContext, ClockOutcome, CancellationToken, Task<T>> project,
+                                               Func<string, T> unavailable,
+                                               CancellationToken cancellationToken)
     {
-        if (!await _gate.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken))
+        if (!_readGate.Wait(0))
         {
-            throw new OperationalHealthUnavailableException("busy");
+            return unavailable("busy");
         }
 
         try
         {
-            await using var context = CreateContext();
+            using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            CancellationToken token = deadline.Token;
+            ClockOutcome admission = await AdmitReadAsync(null, guardId, hostUtc, monotonicMs, token);
+            if (!admission.Allowed)
+            {
+                return unavailable(admission.Reason);
+            }
 
-            return await context.Database
-                .SqlQueryRaw<long>($"SELECT ({sql}) AS \"Value\"", parameters)
-                .SingleAsync(cancellationToken);
+            // Do not keep the clock row locked during aggregation. Every projection
+            // (including nested roster reads) shares this one checked snapshot.
+            await using ArgusDbContext context = CreateContext(read: true);
+            T result;
+            await using (IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token))
+            {
+                await context.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", token);
+                if (!await SnapshotAllowedAsync(context, admission, token))
+                {
+                    return unavailable("admission_changed");
+                }
+
+                result = await project(context, admission, token);
+                await transaction.CommitAsync(token);
+            }
+
+            if (BeforeFinalReadCheck is not null)
+            {
+                await BeforeFinalReadCheck();
+            }
+
+            // A fresh statement, outside repeatable read, sees incidents or a
+            // deployment change committed while the result was being built.
+            return await SnapshotAllowedAsync(context, admission, token) ? result : unavailable("admission_changed");
+        }
+        catch (Exception exception) when (exception is NpgsqlException or TimeoutException || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            return unavailable("read_failed");
         }
         finally
         {
-            _gate.Release();
+            _readGate.Release();
         }
     }
 

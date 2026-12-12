@@ -1,12 +1,185 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using argus.Server.Data;
 using argus.Server.OperationalHealth;
 
 namespace argus.Server.Tests;
 
 public sealed class OperationalHealthReadTests : OperationalHealthTestBase
 {
+    [Fact]
+    public async Task FullQueueAndSkippedFlushCannotBecomeQuietOnRecovery()
+    {
+        BoundedTelemetryQueue<int> queue = new(1);
+        Assert.True(queue.TryEnqueue(1));
+        Assert.False(queue.TryEnqueue(2));
+        Assert.Equal(1, queue.Dropped);
+        Assert.Equal(1, queue.Count);
+        (IReadOnlyList<int> items, string overflow) = queue.DrainSlice(1);
+        Assert.Equal([1], items);
+        Assert.Equal("partial", overflow);
+        queue.MarkInterrupted();
+        (IReadOnlyList<int> empty, string skipped) = queue.DrainSlice(1);
+        Assert.Empty(empty);
+        Assert.Equal("partial", skipped);
+        Assert.Equal("complete", queue.DrainSlice(1).Disposition);
+
+        await MaintenanceStore.ApplyInventoryAsync(1, Clock.UtcNow.AddMinutes(-1), Clock.UtcNow.AddHours(1), """{"frontend":["frontend-1"]}""");
+        (LaunchGrant grant, _) = await ReserveAndActivateAsync("frontend", "frontend-1");
+        (DateTimeOffset start, DateTimeOffset end) = await AppendWindowAsync(grant, 1, overflow, items.Count);
+        (_, DateTimeOffset recovered) = await AppendWindowAsync(grant, 2, skipped, empty.Count, after: end.AddMilliseconds(1));
+        CoverageReadOutcome report = await RuntimeStore.ReadCoverageAsync("frontend", "frontend-1", Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, start, recovered);
+        Assert.NotNull(report.Coverage);
+        Assert.Equal(2, report.Coverage.Intervals.Count(i => i.Kind == "partial"));
+        Assert.DoesNotContain(report.Coverage.Intervals, i => i.Kind is "zero_traffic" or "covered");
+    }
+
+    [Theory]
+    [InlineData("incident")]
+    [InlineData("deployment")]
+    [InlineData("version")]
+    public async Task EveryProjectionRechecksAuthorityAfterTheLastQuery(string change)
+    {
+        await QualifyClockAsync();
+        DateTimeOffset end = Clock.UtcNow;
+        DateTimeOffset start = end.AddHours(-1);
+        int checks = 0;
+        OperationalHealthStore store = new(RuntimeDatabaseUrl, Schema, Deployment)
+        {
+            BeforeFinalReadCheck = () =>
+            {
+                checks++;
+
+                return ExecuteOwnerSqlAsync(change switch
+                {
+                    "incident" => $"UPDATE {Schema}.clock_state SET incident = true",
+                    "deployment" => $"UPDATE {Schema}.deployment SET deployment_ref = 'other'",
+                    _ => $"UPDATE {Schema}.schema_version SET version = 2",
+                });
+            },
+        };
+        Task RestoreAsync() => ExecuteOwnerSqlAsync($"""
+            UPDATE {Schema}.clock_state SET incident = false;
+            UPDATE {Schema}.deployment SET deployment_ref = '{Deployment}';
+            UPDATE {Schema}.schema_version SET version = 1;
+            """);
+
+        SummaryReadOutcome summary = await store.ReadSummaryAsync("frontend", null, Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, start, end);
+        Assert.Equal("unavailable", summary.Status);
+        Assert.Null(summary.Summary);
+        await RestoreAsync();
+        CoverageReadOutcome coverage = await store.ReadCoverageAsync("frontend", "frontend-1", Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, start, end);
+        Assert.Equal("unavailable", coverage.Status);
+        Assert.Null(coverage.Coverage);
+        await RestoreAsync();
+        RosterReport roster = await store.ReadRosterAsync(Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, end);
+        Assert.Equal("unavailable", roster.Membership);
+        Assert.Empty(roster.Entries);
+        Assert.Equal(3, checks);
+    }
+
+    [Theory]
+    [InlineData("UPDATE {0}.deployment SET deployment_ref = 'other'")]
+    [InlineData("UPDATE {0}.schema_version SET version = 2")]
+    [InlineData("UPDATE {0}.clock_state SET incident = true")]
+    public async Task SummaryCannotUseRowsAfterItsClockAdmissionLosesAuthority(string change)
+    {
+        (LaunchGrant grant, _) = await ReserveAndActivateAsync("frontend", "frontend-1");
+        (DateTimeOffset start, DateTimeOffset end) = await AppendWindowAsync(grant, 1, "complete", 1);
+        await ExecuteOwnerSqlAsync($"""
+            CREATE FUNCTION {Schema}.change_after_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                {string.Format(System.Globalization.CultureInfo.InvariantCulture, change, Schema)};
+                RETURN NEW;
+            END;
+            $$;
+            CREATE TRIGGER after_guard AFTER UPDATE OF fence ON {Schema}.clock_state
+              FOR EACH ROW EXECUTE FUNCTION {Schema}.change_after_guard();
+            """);
+        SummaryReadOutcome result = await RuntimeStore.ReadSummaryAsync("frontend", "test.operation", Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, start, end);
+        Assert.Null(result.Summary);
+        Assert.Equal("unavailable", result.Status);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task ReplacementMakesOnlyAffectedSlicesIncompleteEvenAfterActivation(int count)
+    {
+        await MaintenanceStore.ApplyInventoryAsync(1, Clock.UtcNow.AddMinutes(-1), Clock.UtcNow.AddHours(1), """{"frontend":["frontend-1"]}""");
+        (LaunchGrant grant, _) = await ReserveAndActivateAsync("frontend", "frontend-1");
+        (DateTimeOffset start, DateTimeOffset firstEnd) = await AppendWindowAsync(grant, 1, "complete", count);
+        LaunchGrant replacement = await MaintenanceStore.ReserveLaunchAsync("frontend", "frontend-1", OperationalHealthNames.LaunchGrantLifetime);
+        (DateTimeOffset affected, DateTimeOffset end) = await AppendWindowAsync(grant, 2, "complete", count, after: Clock.UtcNow);
+
+        async Task CheckAsync()
+        {
+            CoverageReadOutcome result = await RuntimeStore.ReadCoverageAsync("frontend", "frontend-1", Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, start, end);
+            Assert.NotNull(result.Coverage);
+            Assert.Contains(result.Coverage.Intervals, i => i.End <= firstEnd && i.Kind == (count == 0 ? "zero_traffic" : "covered"));
+            Assert.DoesNotContain(result.Coverage.Intervals, i => i.End > affected && i.Kind is "covered" or "zero_traffic");
+            Assert.Contains(result.Coverage.Intervals, i => i.End > affected && i.Kind == "partial");
+        }
+
+        await CheckAsync();
+        ActivationOutcome active = await RuntimeStore.ActivateAsync("frontend", "frontend-1", replacement.Generation, replacement.Epoch, replacement.Proof, Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs);
+        Assert.Equal("active", active.Status);
+        await CheckAsync();
+    }
+
+    [Fact]
+    public async Task InstallPreservesThePendingIntervalWhenUpgradingLaunchReceipts()
+    {
+        // Frozen InstallScript SQL from f963804, before guarded reservation
+        // and handoff history. Never derive this fixture from the new schema.
+        string checkpoint = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "operational-health-f963804.sql"));
+        await PersistenceTestSupport.DropSchemaAsync(DatabaseUrl, Schema);
+        await ExecuteAdminSqlAsync($"CREATE SCHEMA {Schema} AUTHORIZATION {DatabaseIsolationContract.OwnerRole}");
+        await ExecuteOwnerSqlAsync(checkpoint.Replace("__SCHEMA__", Schema).Replace("__RUNTIME__", DatabaseIsolationContract.RuntimeRole));
+        Guid epoch = Guid.NewGuid();
+        const string proof = "synthetic-checkpoint-proof";
+        await ExecuteOwnerSqlAsync($"""
+            INSERT INTO {Schema}.schema_version (version) VALUES (1);
+            INSERT INTO {Schema}.deployment (deployment_ref) VALUES ('{Deployment}');
+            SELECT {Schema}.oh_reserve_launch('{Deployment}', 'frontend', 'frontend-1', '{epoch}', '{OperationalHealthStore.HashProof(proof)}', 120);
+            SELECT {Schema}.oh_clock_check('{Deployment}', 'old-guard', clock_timestamp(), 0);
+            SELECT {Schema}.oh_activate('{Deployment}', 'frontend', 'frontend-1', 1, '{epoch}', '{OperationalHealthStore.HashProof(proof)}', 'old-guard', clock_timestamp(), 1100);
+            SELECT {Schema}.oh_reserve_launch('{Deployment}', 'frontend', 'frontend-1', gen_random_uuid(), 'pending', 120);
+            """);
+        Assert.Equal(0, await ScalarOwnerAsync($"SELECT count(*) FROM pg_class WHERE relnamespace = '{Schema}'::regnamespace AND relname = 'handoff'"));
+        Assert.Equal(1, await ScalarOwnerAsync($"SELECT count(*) FROM {Schema}.launch_reservation WHERE generation = 2 AND predecessor_generation = 1"));
+        long issuedMicros = await ScalarOwnerAsync($"SELECT (extract(epoch FROM issued_at) * 1000000)::bigint FROM {Schema}.launch_reservation WHERE generation = 2");
+        DateTimeOffset issued = DateTimeOffset.UnixEpoch.AddTicks(issuedMicros * 10);
+        await OperationalHealthStore.InstallAsync(MaintenanceDatabaseUrl, Schema, Deployment);
+        Assert.Equal(0, await ScalarOwnerAsync($"SELECT count(*) FROM pg_proc WHERE pronamespace = '{Schema}'::regnamespace AND proname = 'oh_reserve_launch' AND pronargs = 6"));
+        Assert.True((await QualifyClockAsync()).Allowed);
+        await MaintenanceStore.ApplyInventoryAsync(1, Clock.UtcNow.AddMinutes(-1), Clock.UtcNow.AddHours(1), """{"frontend":["frontend-1"]}""");
+        LaunchGrant grant = new(proof, 1, epoch, null, null, issued.AddMinutes(2));
+        DateTimeOffset start = await RuntimeStore.ReadActiveSinceAsync("frontend", "frontend-1");
+        (_, DateTimeOffset end) = await AppendWindowAsync(grant, 1, "complete", 0);
+        CoverageReadOutcome report = await RuntimeStore.ReadCoverageAsync("frontend", "frontend-1", Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, start, end);
+        Assert.NotNull(report.Coverage);
+        Assert.Contains(report.Coverage.Intervals, i => i.Kind == "zero_traffic" && i.Start == start && i.End == issued);
+        Assert.Contains(report.Coverage.Intervals, i => i.Kind == "partial" && i.Start == issued && i.End <= end);
+    }
+
+    [Fact]
+    public async Task RollingInventorySplitsOneReceiptAtMembershipAndExpiryBoundaries()
+    {
+        (LaunchGrant grant, _) = await ReserveAndActivateAsync("frontend", "frontend-1");
+        (DateTimeOffset start, DateTimeOffset end) = await AppendWindowAsync(grant, 1, "complete", 0);
+        DateTimeOffset changed = start.AddMilliseconds(5);
+        DateTimeOffset expired = start.AddMilliseconds(10);
+        Assert.Equal("applied", (await MaintenanceStore.ApplyInventoryAsync(1, start, changed, """{"frontend":["frontend-1"]}""")).Status);
+        Assert.Equal("applied", (await MaintenanceStore.ApplyInventoryAsync(2, changed, expired, """{"frontend":["frontend-2"]}""")).Status);
+        CoverageReadOutcome report = await RuntimeStore.ReadCoverageAsync("frontend", "frontend-1", Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, start, end);
+        Assert.NotNull(report.Coverage);
+        Assert.Contains(report.Coverage.Intervals, i => i.Start == start && i.End == changed && i.Roster == "expected" && i.Kind == "zero_traffic");
+        Assert.Contains(report.Coverage.Intervals, i => i.Start == changed && i.End == expired && i.Roster == "extra" && i.Kind == "extra_zero_traffic");
+        Assert.Contains(report.Coverage.Intervals, i => i.Start == expired && i.Roster == "expired" && i.Kind == "unknown");
+    }
+
     [Fact]
     public async Task RosterDistinguishesExpectedMissingAndExtraSources()
     {
@@ -243,6 +416,8 @@ public sealed class OperationalHealthReadTests : OperationalHealthTestBase
             $"SELECT count(*) FROM {Schema}.coverage_status WHERE sequence = 2 AND disposition = 'partial'"));
         Assert.Equal(1L, await ScalarAsync(
             $"SELECT count(*) FROM {Schema}.producer_status WHERE interrupted"));
+        Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation"));
+        Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM {Schema}.coverage_status WHERE sequence = 2 AND event_count = 0"));
 
         await MaintenanceStore.ApplyInventoryAsync(
             1,

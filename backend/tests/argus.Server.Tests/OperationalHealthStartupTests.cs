@@ -1,8 +1,10 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using argus.Server.Configuration;
 using argus.Server.Data;
 using argus.Server.OperationalHealth;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
 namespace argus.Server.Tests;
@@ -51,10 +53,14 @@ public sealed class OperationalHealthStartupTests : IAsyncLifetime
     [Fact]
     public async Task BusinessHostStartsAndRoutesWithTheTelemetrySchemaMissing()
     {
-        using var factory = new KitFactory();
-        using HttpClient client = factory.CreateClient();
+        await AssertRestrictedStartupAsync();
+    }
 
-        await AssertBusinessRoutesAsync(factory, client);
+    [Fact]
+    public async Task DisabledTelemetryMapsNoCollectorAndDoesNotInstallAnything()
+    {
+        Environment.SetEnvironmentVariable("ARGUS_OPERATIONAL_HEALTH_ENABLED", "false");
+        await AssertRestrictedStartupAsync(disabled: true);
     }
 
     [Fact]
@@ -69,10 +75,7 @@ public sealed class OperationalHealthStartupTests : IAsyncLifetime
             await command.ExecuteNonQueryAsync();
         }
 
-        using var factory = new KitFactory();
-        using HttpClient client = factory.CreateClient();
-
-        await AssertBusinessRoutesAsync(factory, client);
+        await AssertRestrictedStartupAsync();
     }
 
     [Fact]
@@ -95,10 +98,7 @@ public sealed class OperationalHealthStartupTests : IAsyncLifetime
             databaseUrl,
             $"UPDATE {Schema}.schema_version SET version = 2");
 
-        using var factory = new KitFactory();
-        using HttpClient client = factory.CreateClient();
-
-        await AssertBusinessRoutesAsync(factory, client);
+        await AssertRestrictedStartupAsync(installed: true);
     }
 
     [Fact]
@@ -119,10 +119,81 @@ public sealed class OperationalHealthStartupTests : IAsyncLifetime
         await OperationalHealthStore.InstallAsync(maintenanceUrl, Schema, "startup-other");
         await ExecuteOwnerSqlAsync(databaseUrl, $"UPDATE {Schema}.schema_version SET version = 1");
 
-        using var factory = new KitFactory();
-        using HttpClient client = factory.CreateClient();
+        await AssertRestrictedStartupAsync(installed: true);
+    }
 
-        await AssertBusinessRoutesAsync(factory, client);
+    private static async Task AssertRestrictedStartupAsync(bool installed = false, bool disabled = false)
+    {
+        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
+        await using NpgsqlConnection admin = await DisposableTestCluster.OpenVerifiedAdminAsync(databaseUrl);
+        await using NpgsqlCommand command = admin.CreateCommand();
+        command.CommandText = $"""
+            SELECT jsonb_build_array(n.oid, n.nspowner, n.nspacl,
+                (SELECT jsonb_agg(ARRAY[c.oid::text, c.xmin::text] ORDER BY c.oid) FROM pg_class c WHERE c.relnamespace = n.oid),
+                (SELECT jsonb_agg(ARRAY[p.oid::text, p.xmin::text] ORDER BY p.oid) FROM pg_proc p WHERE p.pronamespace = n.oid)
+                {(installed ? $", (SELECT to_jsonb(s) FROM {Schema}.runtime_status s), (SELECT count(*) FROM {Schema}.clock_state)" : "")})::text
+              FROM pg_namespace n WHERE n.nspname = '{Schema}'
+            """;
+        object? before = await command.ExecuteScalarAsync();
+        using (KitFactory factory = new())
+        using (HttpClient client = factory.CreateClient())
+        {
+            AppSettings settings = factory.Services.GetRequiredService<AppSettings>();
+            NpgsqlConnectionStringBuilder runtime = new(PersistenceOptions.BuildConnectionString(settings.DatabaseUrl));
+            Assert.Equal(DatabaseIsolationContract.RuntimeRole, runtime.Username);
+            Assert.True(string.IsNullOrEmpty(runtime.Options));
+            Assert.Equal(disabled, factory.Services.GetService<OperationalHealthStore>() is null);
+            await AssertBusinessRoutesAsync(factory, client, disabled ? HttpStatusCode.NotFound : HttpStatusCode.ServiceUnavailable);
+        }
+
+        Assert.Equal(before, await command.ExecuteScalarAsync());
+    }
+
+    [Fact]
+    public async Task SaturatedTelemetryConnectionsDoNotBlockAuthorizedBusinessRequests()
+    {
+        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
+        await using NpgsqlConnection admin = await DisposableTestCluster.OpenVerifiedAdminAsync(databaseUrl);
+        await using NpgsqlCommand command = admin.CreateCommand();
+        command.CommandText = $"CREATE SCHEMA {Schema} AUTHORIZATION {DatabaseIsolationContract.OwnerRole}";
+        await command.ExecuteNonQueryAsync();
+        string maintenance = DatabaseRoleFixture.AppendRole(DatabaseRoleFixture.MigratorUrl(databaseUrl), DatabaseIsolationContract.OwnerRole);
+        await OperationalHealthStore.InstallAsync(maintenance, Schema, "startup-test");
+        Environment.SetEnvironmentVariable("ARGUS_OPERATIONAL_HEALTH_LAUNCH_PROOF", null);
+        using KitFactory factory = new();
+        using HttpClient client = factory.CreateClient();
+        await AssertBusinessRoutesAsync(factory, client, HttpStatusCode.Conflict);
+        OperationalHealthStore store = factory.Services.GetRequiredService<OperationalHealthStore>();
+        IOperationalHealthClock clock = factory.Services.GetRequiredService<IOperationalHealthClock>();
+        await using NpgsqlTransaction held = await admin.BeginTransactionAsync();
+        command.CommandText = $"SELECT pg_advisory_xact_lock(hashtextextended('{Schema}.clock', 0))";
+        await command.ExecuteNonQueryAsync();
+        Task<ClockOutcome> ReadClockAsync() => store.CheckClockAsync(clock.GuardId, clock.UtcNow, clock.MonotonicMs);
+        Task<ClockOutcome[]> blocked = Task.WhenAll(ReadClockAsync(), ReadClockAsync());
+        try
+        {
+            command.CommandText = """
+                SELECT count(*) FROM pg_stat_activity
+                 WHERE application_name = 'operational_health_write' AND wait_event_type = 'Lock'
+                """;
+            using CancellationTokenSource limit = new(TimeSpan.FromSeconds(3));
+            while ((long)(await command.ExecuteScalarAsync(limit.Token))! < 2)
+            {
+                command.CommandText = "SELECT pg_stat_clear_snapshot()";
+                await command.ExecuteNonQueryAsync(limit.Token);
+                command.CommandText = "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'operational_health_write' AND wait_event_type = 'Lock'";
+                await Task.Delay(20, limit.Token);
+            }
+
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health", limit.Token)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/v1/me", limit.Token)).StatusCode);
+            Assert.False(blocked.IsCompleted);
+        }
+        finally
+        {
+            await held.RollbackAsync();
+            await blocked;
+        }
     }
 
     [Fact]
@@ -165,7 +236,7 @@ public sealed class OperationalHealthStartupTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, me.StatusCode);
     }
 
-    private static async Task AssertBusinessRoutesAsync(KitFactory factory, HttpClient client)
+    private static async Task AssertBusinessRoutesAsync(KitFactory factory, HttpClient client, HttpStatusCode collectorStatus)
     {
         HttpResponseMessage health = await client.GetAsync("/health");
         Assert.Equal(HttpStatusCode.OK, health.StatusCode);
@@ -207,7 +278,7 @@ public sealed class OperationalHealthStartupTests : IAsyncLifetime
             Encoding.UTF8,
             "application/json");
         HttpResponseMessage unavailable = await client.SendAsync(telemetry);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+        Assert.Equal(collectorStatus, unavailable.StatusCode);
     }
 
     private static async Task ExecuteOwnerSqlAsync(string databaseUrl, string sql)

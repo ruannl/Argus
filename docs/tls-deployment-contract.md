@@ -55,7 +55,12 @@ the general contract above.
 1. **The namespace is an explicit administrator prerequisite.** After ordinary
    database and role provisioning, an administrator authorized to create a
    schema runs `node scripts/provision-operational-health-schema.mjs` against
-   the verified target database. It creates only
+   the verified target database. Set `ARGUS_ADMIN_DATABASE_URL` and
+   `ARGUS_OPERATIONAL_HEALTH_DATABASE` explicitly; the database name must
+   match the URL and the connected database. When using the container's
+   client, also set `ARGUS_DOCKER_CONTAINER`, `ARGUS_OPERATIONAL_HEALTH_CLUSTER_NAME`
+   and `ARGUS_OPERATIONAL_HEALTH_CLUSTER_ID` from the intended cluster's
+   verified identity. The command creates only
    `argus_operational_health`, owned by `argus_owner`, and makes no grants. Do
    not give `argus_owner`, `argus_migrator` or `argus_runtime` database-level
    `CREATE`, and do not create the namespace from the web host or normal
@@ -65,14 +70,19 @@ the general contract above.
    `dotnet run -- operational-health install` with the deployment reference
    configured. The runtime login receives only schema usage, telemetry reads
    and proof-checked function execution; it never receives DDL, inventory
-   writes or launch-verifier access.
+   writes or launch-verifier access. Installation verifies the PostgreSQL 16
+   object definitions and effective permissions before making changes.
+   If it refuses a changed schema, leave telemetry disabled and investigate
+   the mismatch rather than granting broader rights or dropping history.
 3. **Each serving process has one private launch grant.** Before every spawn,
    the launch supervisor runs
    `dotnet run -- operational-health reserve-launch <service> <instance>`. The
    proof, generation and epoch travel only to that process, never through
    command arguments, logs, images or the repository. A delayed or superseded
    start is refused without ownership writes; do not retry by asking the old
-   process to rediscover its predecessor.
+   process to rediscover its predecessor. While a replacement is pending,
+   its predecessor can still report, but that interval remains partial even
+   after the replacement starts or the grant expires.
 4. **Collector ingress is private.** The `/internal/operational-health/*`
    endpoints accept only per-instance telemetry credentials over the private
    frontend-to-backend path. Use TLS off loopback, keep the application secret,
@@ -82,13 +92,26 @@ the general contract above.
    `ARGUS_OPERATIONAL_HEALTH_DEPLOYMENT` and
    `ARGUS_OPERATIONAL_HEALTH_INSTANCE` per environment; do not reuse an
    instance reference for concurrent replicas or share a telemetry database
-   between environments. Keep the frontend credential registry server-only and
-   out of example values.
+   between environments. Keep `ARGUS_OPERATIONAL_HEALTH_FRONTEND_CREDENTIALS`
+   server-only and out of example values. It maps each assigned frontend
+   instance to a distinct secret; it does not establish the expected roster.
+   Supply the roster independently with `operational-health apply-inventory`
+   and renew its validity before it expires.
 6. **Clock references are trusted and corroborated.** PostgreSQL UTC and the
    backend or maintenance host UTC must be synchronized. A detected
-   discontinuity pauses reads and cleanup. Correct and corroborate the clocks,
-   then run `dotnet run -- operational-health resume-clock`; never lower the
-   fence, reset the database to recover sooner, or rewrite observation times.
+   discontinuity pauses telemetry reads, launch reservations, activation,
+   new batches and cleanup. A failed reservation leaves the prior grant and
+   handoff history intact. Start the business server without telemetry rather
+   than reusing a grant.
+   Correct both clocks and corroborate UTC independently. If the last verified
+   time (the fence) is still in the future, wait until real time reaches it.
+   The restricted maintainer then runs `dotnet run -- operational-health resume-clock`,
+   which requires two stable samples at least one monotonic second apart.
+   Running backends must also establish two fresh clock samples before
+   resuming telemetry. Recovery rejects buffered slices that start before
+   the verified restart time. Never lower the fence, reset the database to recover sooner, or
+   rewrite observation times. A cold start cannot detect two clocks that
+   agree on the same incorrect time without an independent reference.
 
 ## Statement import deployment requirements
 

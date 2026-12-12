@@ -296,10 +296,13 @@ never use the application or session secret:
 | POST   | `/internal/operational-health/starts`     | Activate one frontend launch proof           |
 | POST   | `/internal/operational-health/batches`    | Append one bounded frontend coverage slice   |
 
-The clock guard compares PostgreSQL UTC with the host UTC and monotonic
-reference. A detected discontinuity latches an incident before moving the
-fence, pauses reads and destructive cleanup, and requires corroborated UTC plus
-`operational-health resume-clock` to recover. It never lowers the fence or
+Each report reads one consistent snapshot and checks the deployment, schema
+version and clock incident state again before returning data. The clock guard
+waits for its locks before sampling PostgreSQL UTC between two host UTC and
+monotonic readings. A detected discontinuity records an incident without
+advancing the last verified time (the fence). Reads and destructive cleanup
+pause until an operator corroborates UTC and runs
+`operational-health resume-clock`. Recovery never lowers the fence or
 rewrites observation times. See `docs/tls-deployment-contract.md` for the
 deployment inputs and private-ingress requirements.
 

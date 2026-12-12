@@ -9,6 +9,7 @@ namespace argus.Server.OperationalHealth;
 /// </summary>
 public sealed class OperationalHealthSettings
 {
+    private static readonly JsonSerializerOptions _registryOptions = new() { AllowDuplicateProperties = false };
     public required bool BackendEnabled { get; init; }
     public required bool CollectorEnabled { get; init; }
     public required string Deployment { get; init; }
@@ -66,7 +67,7 @@ public sealed class OperationalHealthSettings
             try
             {
                 Dictionary<string, string>? parsed =
-                    JsonSerializer.Deserialize<Dictionary<string, string>>(settings.OperationalHealthFrontendCredentials);
+                    JsonSerializer.Deserialize<Dictionary<string, string>>(settings.OperationalHealthFrontendCredentials, _registryOptions);
                 if (parsed is null || parsed.Count == 0)
                 {
                     collectorReason = "frontend credential registry is empty";
@@ -78,7 +79,8 @@ public sealed class OperationalHealthSettings
                     {
                         string? credentialInstance = NormalizeReference(item.Key);
                         if (credentialInstance is null
-                            || string.IsNullOrEmpty(item.Value)
+                            || credentials.ContainsKey(credentialInstance)
+                            || string.IsNullOrWhiteSpace(item.Value)
                             || item.Value.Length < 32
                             || string.Equals(item.Value, settings.ApiSecret, StringComparison.Ordinal)
                             || !seenCredentials.Add(item.Value))

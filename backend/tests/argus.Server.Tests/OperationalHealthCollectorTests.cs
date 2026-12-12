@@ -12,6 +12,70 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
     private const string Credential = "collector-credential-0123456789abcdef";
 
     [Fact]
+    public async Task HeldFirstRequestAndChangedPredecessorCannotDisplaceTheNewWriter()
+    {
+        await QualifyClockAsync();
+        OperationalHealthCollector collector = Collector();
+        LaunchGrant old = await MaintenanceStore.ReserveLaunchAsync("frontend", "frontend-1", OperationalHealthNames.LaunchGrantLifetime);
+        string request = StartBody(old);
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<int> DeliverAfterReleaseAsync()
+        {
+            await release.Task;
+
+            return (await ExecuteAsync(collector, request, Credential, start: true)).Status;
+        }
+
+        Task<int> held = DeliverAfterReleaseAsync();
+        LaunchGrant replacement = await MaintenanceStore.ReserveLaunchAsync("frontend", "frontend-1", OperationalHealthNames.LaunchGrantLifetime);
+        Assert.Equal(200, (await ExecuteAsync(collector, StartBody(replacement), Credential, start: true)).Status);
+        Assert.Equal(200, (await ExecuteAsync(collector, StartBody(replacement), Credential, start: true)).Status);
+        (DateTimeOffset start, DateTimeOffset end) = await LiveWindowAsync(instance: "frontend-1");
+        string batch = BatchBody(replacement, "success", start, end);
+        Assert.Equal(200, (await ExecuteAsync(collector, batch, Credential, start: false)).Status);
+        Assert.Equal(200, (await ExecuteAsync(collector, batch, Credential, start: false)).Status);
+        string snapshot = $"""
+            SELECT hashtextextended(concat(
+              (SELECT row_to_json(c) FROM {Schema}.clock_state c),
+              (SELECT row_to_json(s) FROM {Schema}.source_status s),
+              (SELECT count(*) FROM {Schema}.launch_reservation),
+              (SELECT count(*) FROM {Schema}.coverage_status),
+              (SELECT count(*) FROM {Schema}.observation)), 0)
+            """;
+        long before = await ScalarOwnerAsync(snapshot);
+        Assert.True(old.ExpiresAt > Clock.UtcNow);
+        release.SetResult();
+        Assert.Equal(409, await held);
+        string changed = request.Insert(1, "\"predecessor_generation\":1,");
+        Assert.Equal(400, (await ExecuteAsync(collector, changed, Credential, start: true)).Status);
+        Assert.Equal(409, (await ExecuteAsync(collector, BatchBody(replacement with { Proof = old.Proof }, "success", start, end), Credential, start: false)).Status);
+        Assert.Equal(before, await ScalarOwnerAsync(snapshot));
+        Assert.Equal(replacement.Generation, await ScalarAsync($"SELECT active_generation FROM {Schema}.source_status"));
+        Assert.Equal(1, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation"));
+        Assert.Equal(1, await ScalarAsync($"SELECT count(*) FROM {Schema}.coverage_status"));
+    }
+
+    [Fact]
+    public async Task SessionAndOtherDeploymentProofsCannotStartOrSupplyObservations()
+    {
+        LaunchGrant grant = await MaintenanceStore.ReserveLaunchAsync("frontend", "frontend-1", OperationalHealthNames.LaunchGrantLifetime);
+        string state = $"SELECT hashtextextended(row_to_json(c)::text, 0) FROM {Schema}.clock_state c";
+        long before = await ScalarAsync(state);
+        foreach (string credential in new[] { "synthetic-session-token-0123456789abcdef", "other-deployment-credential-0123456789abcdef" })
+        {
+            (int status, string body) = await ExecuteAsync(Collector(), StartBody(grant), credential, start: true);
+            Assert.Equal(401, status);
+            Assert.DoesNotContain(grant.Proof, body, StringComparison.Ordinal);
+            Assert.DoesNotContain(credential, body, StringComparison.Ordinal);
+        }
+        OperationalHealthStore other = new(RuntimeDatabaseUrl, Schema, "different-deployment");
+        Assert.Equal(503, (await ExecuteAsync(Collector(other), StartBody(grant), Credential, start: true)).Status);
+        Assert.Equal(before, await ScalarAsync(state));
+        Assert.Equal(0, await ScalarAsync($"SELECT count(*) FROM {Schema}.source_status WHERE active_generation IS NOT NULL"));
+        Assert.Equal(0, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation"));
+    }
+
+    [Fact]
     public async Task UnknownCredentialsAreRejectedAndTheInstanceIsAttachedByTheRegistry()
     {
         await QualifyClockAsync();
@@ -161,6 +225,9 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
         (DateTimeOffset batchStart, DateTimeOffset batchEnd) = await LiveWindowAsync(instance: "frontend-1");
 
         string valid = BatchBody(grant, "success", batchStart, batchEnd);
+        (int duplicateKeys, _) = await ExecuteAsync(collector, valid.Insert(1, "\"wire_version\":2,"), Credential, start: false);
+        Assert.Equal(400, duplicateKeys);
+
         (int missingVersion, _) = await ExecuteAsync(
             collector,
             valid.Replace("\"wire_version\":1,", string.Empty, StringComparison.Ordinal),
@@ -174,6 +241,16 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
             Credential,
             start: false);
         Assert.Equal(400, backendBoundary);
+
+        foreach (string kind in new[] { "database_probe", "import_commit" })
+        {
+            (int status, string body) = await ExecuteAsync(collector, valid.Replace("frontend_operation", kind, StringComparison.Ordinal), Credential, start: false);
+            Assert.Equal(400, status);
+            Assert.DoesNotContain(kind, body, StringComparison.Ordinal);
+        }
+
+        string malformedRef = valid.Replace("\"correlation_ref\":null", "\"correlation_ref\":\"aaaaaaaaaaaaaaaaaaaaaa\\n\"", StringComparison.Ordinal);
+        Assert.Equal(400, (await ExecuteAsync(collector, malformedRef, Credential, start: false)).Status);
 
         (int freeOperation, _) = await ExecuteAsync(
             collector,
@@ -192,7 +269,7 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
         Assert.Equal(0L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation"));
     }
 
-    private OperationalHealthCollector Collector() =>
+    private OperationalHealthCollector Collector(OperationalHealthStore? store = null) =>
         new(new OperationalHealthSettings
         {
             BackendEnabled = false,
@@ -204,7 +281,7 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
                 ["frontend-1"] = Credential,
             },
         },
-            RuntimeStore,
+            store ?? RuntimeStore,
             Clock,
             NullLogger.Instance);
 

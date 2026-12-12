@@ -99,7 +99,10 @@ builder.Services.AddSingleton<IOperationalHealthClock, OperationalHealthProcessC
 if (operationalHealth.AnyEnabled)
 {
     builder.Services.AddSingleton(provider =>
-        new OperationalHealthStore(settings.DatabaseUrl, OperationalHealthNames.Schema, operationalHealth.Deployment));
+        new OperationalHealthStore(settings.DatabaseUrl, OperationalHealthNames.Schema, operationalHealth.Deployment)
+        {
+            Clock = provider.GetRequiredService<IOperationalHealthClock>(),
+        });
 }
 if (operationalHealth.CollectorEnabled)
 {

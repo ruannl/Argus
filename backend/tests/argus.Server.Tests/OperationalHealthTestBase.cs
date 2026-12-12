@@ -42,9 +42,9 @@ public abstract class OperationalHealthTestBase : IAsyncLifetime
         MaintenanceDatabaseUrl = maintenanceUrl;
         await OperationalHealthStore.InstallAsync(maintenanceUrl, Schema, Deployment);
 
-        MaintenanceStore = new OperationalHealthStore(maintenanceUrl, Schema, Deployment);
+        MaintenanceStore = new OperationalHealthStore(maintenanceUrl, Schema, Deployment) { Clock = Clock };
         RuntimeDatabaseUrl = DatabaseRoleFixture.RuntimeUrl(DatabaseUrl);
-        RuntimeStore = new OperationalHealthStore(RuntimeDatabaseUrl, Schema, Deployment);
+        RuntimeStore = new OperationalHealthStore(RuntimeDatabaseUrl, Schema, Deployment) { Clock = Clock };
     }
 
     public async Task DisposeAsync()
@@ -59,9 +59,13 @@ public abstract class OperationalHealthTestBase : IAsyncLifetime
 
     protected async Task<ClockOutcome> QualifyClockAsync()
     {
-        Clock.OffsetMs = 0;
-        await RuntimeStore.CheckClockAsync(Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs);
-        Clock.OffsetMs = 1100;
+        ClockOutcome first = await RuntimeStore.CheckClockAsync(Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs);
+        if (first.Allowed)
+        {
+            return first;
+        }
+
+        Clock.OffsetMs += 1100;
 
         return await RuntimeStore.CheckClockAsync(Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs);
     }
@@ -196,7 +200,8 @@ public sealed class TestOperationalHealthClock : IOperationalHealthClock
     private readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
 
     public string GuardId { get; } = Guid.NewGuid().ToString("N");
-    public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
+    public DateTimeOffset? FixedUtc { get; set; }
+    public DateTimeOffset UtcNow => FixedUtc ?? DateTimeOffset.UtcNow;
     public long OffsetMs { get; set; }
     public long MonotonicMs => (long)(DateTimeOffset.UtcNow - _startedAt).TotalMilliseconds + OffsetMs;
 }

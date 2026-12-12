@@ -15,8 +15,9 @@
  *   node scripts/provision-operational-health-schema.mjs
  *
  * Set ARGUS_DOCKER_CONTAINER=argus_pg16_t10 to use the container's psql when
- * no local psql client is installed. The container selection is explicit; the
- * expected database name is still required and verified inside that client.
+ * no local psql client is installed. This also requires the verified
+ * ARGUS_OPERATIONAL_HEALTH_CLUSTER_NAME and ARGUS_OPERATIONAL_HEALTH_CLUSTER_ID;
+ * the database name and cluster identity are verified inside that client.
  */
 import { spawnSync as defaultSpawnSync } from "node:child_process";
 import path from "node:path";
@@ -72,8 +73,11 @@ export function provisionOperationalHealthSchema(options = {}) {
     throw new Error("ARGUS_OPERATIONAL_HEALTH_CLUSTER_ID must be numeric");
   }
 
-  const slug = options.slug ?? productSlug(root);
-  const owner = options.owner ?? `${slug}_owner`;
+  const slug = requireIdentifier(options.slug ?? productSlug(root), "product slug");
+  const owner = `${slug}_owner`;
+  if (options.owner !== undefined && options.owner !== owner) {
+    throw new Error("the existing application owner is required");
+  }
   const migrator = `${slug}_migrator`;
   const runtime = `${slug}_runtime`;
   const canonicalSchema = `${slug}_operational_health`;
@@ -93,6 +97,14 @@ export function provisionOperationalHealthSchema(options = {}) {
       "Docker provisioning requires ARGUS_OPERATIONAL_HEALTH_CLUSTER_NAME and ARGUS_OPERATIONAL_HEALTH_CLUSTER_ID",
     );
   }
+  const target = new URL(adminUrl);
+  if (!["postgres:", "postgresql:"].includes(target.protocol) ||
+      !target.hostname || !target.username || target.pathname !== `/${expectedDatabase}`) {
+    throw new Error("target database mismatch or incomplete administrator URL");
+  }
+  if (dockerContainer && !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(dockerContainer)) {
+    throw new Error("invalid database container name");
+  }
   const sqlOptions = { adminUrl, dockerContainer };
 
   const sql = `
@@ -104,6 +116,7 @@ DECLARE
     v_runtime_ok boolean;
     v_schema_owner text;
 BEGIN
+    SET LOCAL search_path = pg_catalog, pg_temp;
     IF v_database <> ${literal(expectedDatabase)} THEN
         RAISE EXCEPTION 'target database mismatch: %', v_database;
     END IF;
@@ -142,6 +155,11 @@ BEGIN
     IF v_runtime_ok IS NOT TRUE THEN
         RAISE EXCEPTION 'runtime role % is missing or has unexpected attributes', ${literal(runtime)};
     END IF;
+    IF has_database_privilege(${literal(owner)}, v_database, 'CREATE')
+       OR has_database_privilege(${literal(migrator)}, v_database, 'CREATE')
+       OR has_database_privilege(${literal(runtime)}, v_database, 'CREATE') THEN
+        RAISE EXCEPTION 'unexpected application database privileges';
+    END IF;
 
     SELECT pg_get_userbyid(n.nspowner) INTO v_schema_owner
       FROM pg_namespace n WHERE n.nspname = ${literal(schema)};
@@ -150,6 +168,11 @@ BEGIN
     ELSIF v_schema_owner <> ${literal(owner)} THEN
         RAISE EXCEPTION 'operational-health schema % is owned by %, expected %',
             ${literal(schema)}, v_schema_owner, ${literal(owner)};
+    END IF;
+    IF EXISTS (SELECT FROM pg_namespace n, aclexplode(n.nspacl)
+                WHERE n.nspname = ${literal(schema)} AND grantee <> n.nspowner AND
+                      (grantee <> ${literal(runtime)}::regrole OR privilege_type <> 'USAGE' OR is_grantable)) THEN
+        RAISE EXCEPTION 'unsafe operational-health namespace privileges';
     END IF;
 END
 $provision$;
