@@ -1,4 +1,15 @@
 import { defineConfig, devices } from "@playwright/test";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+
+// The pinned runner writes error-context.md even with traces disabled.
+// Suppress that write before it can serialize a filled form on a failure.
+// This config runs only in the dedicated operational-health test processes.
+const writeFile = fs.writeFile;
+fs.writeFile = async (file, data, options) => {
+  if (typeof file === "string" && path.basename(file) === "error-context.md") return;
+  return writeFile(file, data, options);
+};
 
 /**
  * Real-composition operational-health browser checks. The runner owns the

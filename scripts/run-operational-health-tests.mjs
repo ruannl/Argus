@@ -16,12 +16,12 @@
  * passwords, cookies and request bodies are never retained.
  */
 import { spawn, spawnSync as defaultSpawnSync } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   copyFileSync,
   cpSync,
   existsSync,
-  lstatSync,
+  readlinkSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -34,7 +34,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { provisionRoles } from "./provision-db-roles.mjs";
 import { provisionOperationalHealthSchema } from "./provision-operational-health-schema.mjs";
 
@@ -89,20 +89,36 @@ export function redactUrl(value) {
   }
 }
 
-export function sanitizeOutput(value, secrets = []) {
-  let text = String(value ?? "");
-  for (const secret of secrets) {
-    if (typeof secret === "string" && secret.length >= 8) {
-      text = text.split(secret).join("[redacted]");
-    }
-  }
-  text = text.replace(/postgres(?:ql)?:\/\/[^\s"']+/gi, (match) => redactUrl(match));
-  text = text.replace(/PGPASSWORD=\S+/gi, "PGPASSWORD=[redacted]");
-  text = text.replace(/(proof|credential|verifier)[=:]\s*[A-Za-z0-9_-]{32,}/gi, "$1=[redacted]");
-  return text;
+export function sanitizeOutput(value) {
+  // Never attempt to enumerate all possible cookie, token or error formats.
+  // Only seed completion markers are needed from raw child diagnostics.
+  const text = String(value ?? "");
+  const markers = ["seed: created dev@example.test", "seed: created user@example.test"]
+    .filter((marker) => text.includes(marker));
+  if (text.includes("PGPASSWORD=")) markers.push("PGPASSWORD=[redacted]");
+  return markers.join("\n") || "[redacted]";
 }
 
-export function parseTargetUrl(rawUrl, expected = {}) {
+export function diagnosticLeak(output, secrets, sensitive, accountId, reviewId) {
+  // The existing audit stream deliberately identifies the entity created.
+  // Permit only that ID on the matching audit event, not other sentinels
+  // on the same line or the ID in operational-health diagnostics.
+  return output.split(/\r?\n/).some((line) => {
+    if ([...secrets].some((secret) => line.includes(secret))) return true;
+    return [...sensitive].some((value) => {
+      if (!line.includes(value)) return false;
+      if (value === accountId && /audit\[0\] audit\.finance_account_created /.test(line)) {
+        return !line.endsWith(` account_id=${value}`) || line.split(value).length !== 2;
+      }
+      if (value === reviewId && /audit\[0\] audit\.import_review_created /.test(line)) {
+        return !line.includes(` review_id=${value} rows=`) || line.split(value).length !== 2;
+      }
+      return true;
+    });
+  });
+}
+
+export function parseTargetUrl(rawUrl) {
   let url;
   try {
     url = new URL(rawUrl);
@@ -123,15 +139,17 @@ export function parseTargetUrl(rawUrl, expected = {}) {
   if (!target.database || !target.loginRole) {
     throw new Error("database URL must name a database and a login role");
   }
-  return { ...target, ...expected };
+  if ([...url.searchParams.keys()].some((key) =>
+    !["role", "sslmode"].includes(key) || url.searchParams.getAll(key).length !== 1)) {
+    throw new Error("unexpected database URL options");
+  }
+  return target;
 }
 
 export function assertTarget(target, expected) {
-  for (const key of ["host", "port", "database", "loginRole", "assumedRole"]) {
-    if (expected[key] !== undefined && target[key] !== expected[key]) {
-      throw new Error(
-        `${key} mismatch for ${target.database}: expected ${JSON.stringify(expected[key])}, got ${JSON.stringify(target[key])}`,
-      );
+  for (const key of ["host", "port", "database", "loginRole", "assumedRole", "sslmode"]) {
+    if (Object.hasOwn(expected, key) && target[key] !== expected[key]) {
+      throw new Error(`${key} mismatch`);
     }
   }
 }
@@ -287,32 +305,19 @@ function docker(args, options = {}) {
   });
 }
 
-function sqlOptions(container, database, user, password) {
+function sqlOptions(container, database, user) {
   return {
     args: [
-      "exec", "-i", "-e", `PGPASSWORD=${password}`, container, "psql",
+      "exec", "-i", "-e", "PGPASSWORD", container, "psql",
       "-U", user, "-d", database, "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-f", "-",
     ],
   };
 }
 
-function sqlSync(container, database, user, password, sql) {
-  const { args } = sqlOptions(container, database, user, password);
-  const result = defaultSpawnSync("docker", args, {
-    encoding: "utf8",
-    input: sql,
-    env: dockerEnvironment(),
-  });
-  if (result.error || result.status !== 0) {
-    throw new Error(sanitizeOutput(result.stderr || "database command failed", [password]));
-  }
-  return (result.stdout ?? "").trim();
-}
-
 async function sql(container, database, user, password, statement) {
   return new Promise((resolve) => {
-    const child = spawn("docker", sqlOptions(container, database, user, password).args, {
-      env: dockerEnvironment(),
+    const child = spawn("docker", sqlOptions(container, database, user).args, {
+      env: { ...dockerEnvironment(), PGPASSWORD: password },
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -327,7 +332,7 @@ async function sql(container, database, user, password, statement) {
     child.once("close", (status) => resolve({
       ok: status === 0,
       stdout: stdout.trim(),
-      stderr: sanitizeOutput(stderr, [password]),
+      stderr: sanitizeOutput(stderr),
     }));
     child.stdin.end(statement);
   });
@@ -339,11 +344,11 @@ function sleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function waitUntil(description, check, timeoutMs = 30_000, intervalMs = 250) {
+async function waitUntil(description, check, timeoutMs = 30_000, intervalMs = 250, cleanup = false) {
   const deadline = Date.now() + timeoutMs;
   let lastError;
   while (Date.now() < deadline) {
-    if (runSignal?.aborted) throw new Error("interrupted");
+    if (!cleanup && runSignal?.aborted) throw new Error("interrupted");
     try {
       const value = await check();
       if (value) return value;
@@ -366,6 +371,42 @@ function freePort() {
       server.close(() => resolve(port));
     });
   });
+}
+
+// Match the listening socket inode to a member of this launcher's private
+// Linux process group. A successful HTTP response is not identity evidence.
+function listenerSockets(port) {
+  return readFileSync("/proc/net/tcp", "utf8").trim().split("\n").slice(1)
+    .map((line) => line.trim().split(/\s+/))
+    .filter((fields) => fields[3] === "0A" && Number.parseInt(fields[1].split(":")[1], 16) === port)
+    .map((fields) => `socket:[${fields[9]}]`);
+}
+
+export function ownsListener(child, port) {
+  const sockets = listenerSockets(port);
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null || sockets.length !== 1) return false;
+  for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      if (Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]) !== child.pid) continue;
+      for (const fd of readdirSync(`/proc/${pid}/fd`)) {
+        if (readlinkSync(`/proc/${pid}/fd/${fd}`) === sockets[0]) return true;
+      }
+    } catch {
+      // A process or descriptor may have disappeared during enumeration.
+    }
+  }
+  return false;
+}
+
+export function refusalProxy() {
+  let refused = 0;
+  const server = http.createServer((_, response) => response.writeHead(403).end());
+  server.on("connect", (request, socket) => {
+    if (request.url === "api.resend.com:443") refused++;
+    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+  });
+  return { server, refused: () => refused };
 }
 
 function listen(server, port) {
@@ -407,15 +448,20 @@ async function httpJson(url, options = {}) {
   }
 }
 
-function startHttpRouter(canonicalPort, targets) {
+export function startHttpRouter(canonicalPort, targets, isServing) {
   let next = 0;
   const server = http.createServer((request, response) => {
-    const target = targets[next++ % targets.length];
+    const available = targets.filter(isServing);
+    if (!available.length) {
+      response.writeHead(503).end();
+      return;
+    }
+    const target = available[next++ % available.length];
     const headers = { ...request.headers };
     for (const name of ["x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip"]) {
       delete headers[name];
     }
-    headers.host = `127.0.0.1:${canonicalPort}`;
+    headers.host = `127.0.0.1:${server.address().port}`;
     const upstream = http.request(
       { host: "127.0.0.1", port: target, method: request.method, path: request.url, headers, agent: false },
       (reply) => {
@@ -432,7 +478,7 @@ function startHttpRouter(canonicalPort, targets) {
   return listen(server, canonicalPort).then(() => server);
 }
 
-function startHoldingProxy(targetUrl, holdPath, options = {}) {
+export function startHoldingProxy(targetUrl, holdPath, options = {}) {
   const target = new URL(targetUrl);
   const holdAfter = options.holdAfter ?? 0;
   let matches = 0;
@@ -441,6 +487,11 @@ function startHoldingProxy(targetUrl, holdPath, options = {}) {
   const releaseSignal = Promise.withResolvers();
   let releasedStatus = null;
   const server = http.createServer((request, response) => {
+    if (options.observe && request.url === "/internal/operational-health/batches") {
+      const chunks = [];
+      request.on("data", (chunk) => chunks.push(chunk));
+      request.once("end", () => options.observe(Buffer.concat(chunks).toString("utf8")));
+    }
     const forward = (body) => {
       const headers = { ...request.headers, host: target.host };
       if (body) headers["content-length"] = String(body.length);
@@ -472,13 +523,33 @@ function startHoldingProxy(targetUrl, holdPath, options = {}) {
       upstream.end(body ?? undefined);
     };
 
-    if (!held && request.url?.startsWith(holdPath) && matches++ === holdAfter) {
+    if (held) {
+      request.resume();
+      response.writeHead(503).end();
+      return;
+    }
+    if (request.url?.startsWith(holdPath) && matches++ === holdAfter) {
       held = true;
       const chunks = [];
       request.on("data", (chunk) => chunks.push(chunk));
       request.once("end", () => {
-        heldSignal.resolve();
-        void releaseSignal.promise.then(() => forward(Buffer.concat(chunks)));
+        const body = Buffer.concat(chunks);
+        try {
+          const value = JSON.parse(body);
+          if (!/^[0-9a-f-]{36}$/.test(value.epoch) || !/^[A-Za-z0-9_-]{43}$/.test(value.proof) ||
+              request.headers[options.header] !== options.credential ||
+              (options.assignment && request.headers[options.assignment.header] !== options.assignment.value)) throw new Error();
+          heldSignal.resolve({
+            epoch: value.epoch, generation: value.generation, sequence: value.sequence,
+            count: value.count, observations: value.observations?.length,
+            start: Date.parse(value.start), end: Date.parse(value.end),
+            verifier: createHash("sha256").update(value.proof).digest("hex"),
+          });
+          void releaseSignal.promise.then(() => forward(body));
+        } catch {
+          response.writeHead(400).end();
+          heldSignal.resolve(null);
+        }
       });
       return;
     }
@@ -512,19 +583,36 @@ function startHoldingProxy(targetUrl, holdPath, options = {}) {
   };
 }
 
+export function disruptedInterval(snapshot, service, instance, start, end, restart = false) {
+  const source = snapshot?.sources?.find((s) => s.service === service && s.instance === instance);
+  if (!source || !(Date.parse(source.last_observed) > end)) return null;
+  return source.intervals.find((span) => {
+    const from = Date.parse(span.start);
+    const to = Date.parse(span.end);
+    if (!(to > from && to > start && from < end)) return false;
+    return restart
+      ? span.kind.endsWith("epoch_change_gap") && from <= start && to >= end
+      : /^(gap|epoch_change_gap|partial)$/.test(span.kind);
+  });
+}
+
 function spawnLogged(command, args, options, logStore, name) {
   const child = spawn(command, args, {
+    detached: true,
     cwd: options.cwd,
     env: options.env,
     stdio: ["ignore", "pipe", "pipe"],
   });
+  if (logStore.has(name)) name += `#${logStore.size}`;
   logStore.set(name, { child, stdout: "", stderr: "" });
   const entry = logStore.get(name);
   child.stdout.setEncoding("utf8").on("data", (chunk) => {
     if (entry.stdout.length < 4 * 1024 * 1024) entry.stdout += chunk;
+    else entry.truncated = true;
   });
   child.stderr.setEncoding("utf8").on("data", (chunk) => {
     if (entry.stderr.length < 4 * 1024 * 1024) entry.stderr += chunk;
+    else entry.truncated = true;
   });
   child.once("error", (error) => {
     entry.stderr += `${error.message}\n`;
@@ -536,9 +624,32 @@ async function stopChild(child, timeoutMs = 15_000) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const exited = new Promise((resolve) => child.once("close", resolve));
   child.kill("SIGTERM");
-  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+  const timer = setTimeout(() => killGroup(child), timeoutMs);
   await exited;
   clearTimeout(timer);
+}
+
+function killGroup(child, signal = "SIGKILL") {
+  if (!child.pid) return false;
+  try {
+    process.kill(-child.pid, signal);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+export async function finalize(operations) {
+  const failed = [];
+  for (const [name, action] of operations) {
+    try {
+      await action();
+    } catch {
+      failed.push(name);
+    }
+  }
+  return failed;
 }
 
 export async function runOperationalHealthComposition(options = {}) {
@@ -563,16 +674,12 @@ export async function runOperationalHealthComposition(options = {}) {
     stages: [],
     scenarios: {},
     timings: {},
-    limits: [],
+    verified_connections: { postgres: 0, argus_migrator: 0, argus_runtime: 0 },
   };
 
   const record = (stage, detail = {}) => {
     report.stages.push({ stage, at: new Date().toISOString(), ...detail });
     log(`==> ${stage}`);
-  };
-  const note = (message) => {
-    report.limits.push(message);
-    log(`    note: ${message}`);
   };
   const failStage = (message) => {
     throw new Error(message);
@@ -581,17 +688,13 @@ export async function runOperationalHealthComposition(options = {}) {
     if (typeof value === "string" && value.length >= 8) secrets.add(value);
     return value;
   };
-  const step = async (name, action) => {
-    const began = Date.now();
-    try {
-      const result = await action();
-      report.timings[name] = Date.now() - began;
-      return result;
-    } catch (error) {
-      report.scenarios[name] = { ok: false, error: sanitizeOutput(error.message, secrets) };
-      throw error;
-    }
-  };
+  const mail = refusalProxy();
+  const ports = new Set();
+  const sensitive = new Set();
+  const leaks = (text) => [...secrets, ...sensitive].some((value) => text.includes(value));
+  let htmlInspected = false;
+  let batchLeak = false;
+  const sampledPages = new Set();
 
   const password = rememberSecret(hex(32));
   const migratorPassword = rememberSecret(hex(32));
@@ -601,6 +704,7 @@ export async function runOperationalHealthComposition(options = {}) {
   const seedAdminPassword = rememberSecret(`Dev-${hex(12)}!aA1`);
   const seedUserPassword = rememberSecret(`Usr-${hex(12)}!aA1`);
   const billingSecret = rememberSecret(hex(32));
+  const mailKey = rememberSecret(`disposable-${hex(24)}`);
   const primaryDeployment = `oh-primary-${hex(4)}`;
   const isolatedDeployment = `oh-isolated-${hex(4)}`;
   const clockDeployment = `oh-clock-${hex(4)}`;
@@ -656,41 +760,53 @@ export async function runOperationalHealthComposition(options = {}) {
     return `postgres://${loginRole}:${loginPassword}@127.0.0.1:${publishedPort}/${database}?${query.toString()}`;
   }
 
-  async function verifyAdminTarget(database) {
-    const url = adminUrl(database);
-    const target = parseTargetUrl(url, { host: "127.0.0.1", port: String(publishedPort), database, loginRole: "postgres" });
-    assertTarget(target, { host: "127.0.0.1", port: String(publishedPort), database, loginRole: "postgres" });
-    const row = await sql(containerId, database, "postgres", password,
-      "SELECT current_database(), current_setting('cluster_name'), (SELECT system_identifier::text FROM pg_control_system())");
-    if (!row.ok) failStage(`could not verify target database ${database}`);
-    const [actualDatabase, actualClusterName, actualClusterId] = row.stdout.split("|");
-    if (actualDatabase !== database) failStage(`target database mismatch: ${actualDatabase}`);
-    assertClusterIdentity(
-      { name: actualClusterName, identifier: actualClusterId },
-      { name: clusterName, identifier: clusterId },
-    );
+  // The independent reference comes from docker exec. Probe the published
+  // loopback TCP port with a client in the host network, not that socket.
+  function hostProbe(url, database, loginRole, assumedRole, identifier = clusterId, create) {
+    const target = parseTargetUrl(url);
+    assertTarget(target, { host: "127.0.0.1", port: String(publishedPort), database, loginRole, assumedRole, sslmode: "disable" });
+    if (!/^\d+$/.test(identifier)) failStage("invalid reference identifier");
+    const effective = assumedRole ?? loginRole;
+    const input = `${assumedRole ? `SET ROLE ${assumedRole};` : ""}
+      SELECT current_database() = '${database}' AND session_user = '${loginRole}'
+        AND current_user = '${effective}' AND current_setting('cluster_name') = '${clusterName}'
+        AND system_identifier::text = '${identifier}' AS verified FROM pg_control_system() \\gset
+      \\if :verified
+        ${create ? `CREATE DATABASE "${create}";` : ""}
+        \\echo verified
+      \\else
+        \\echo mismatch
+      \\endif`;
+    const result = dockerSync([
+      "run", "--rm", "-i", "--network", "host", "--label", `argus.oh=${runId}`,
+      "-e", "PGPASSWORD", "-e", "PGSSLMODE=disable", "postgres:16", "psql",
+      "-XqtA", "-v", "ON_ERROR_STOP=1", "-h", target.host, "-p", target.port,
+      "-U", target.loginRole, "-d", target.database, "-f", "-",
+    ], { env: { PGPASSWORD: decodeURIComponent(new URL(url).password) }, spawn: { input, timeout: 20_000 } });
+    if (result.status !== 0) failStage("host TCP identity probe failed");
+    if (result.stdout.trim() !== "verified") failStage("cluster identity mismatch");
+    report.verified_connections[loginRole]++;
+    return url;
+  }
+
+  function verifyAdminTarget(database) {
+    return hostProbe(adminUrl(database), database, "postgres");
   }
 
   async function verifyRoleTarget(database, loginRole, loginPassword, assumedRole) {
-    const url = roleUrl(database, loginRole, loginPassword, assumedRole);
-    const target = parseTargetUrl(url, {
-      host: "127.0.0.1",
-      port: String(publishedPort),
-      database,
-      loginRole,
-      assumedRole,
-    });
-    assertTarget(target, { host: "127.0.0.1", port: String(publishedPort), database, loginRole, assumedRole });
-    const prefix = assumedRole ? `SET ROLE ${assumedRole}; ` : "";
-    const row = await sql(containerId, database, loginRole, loginPassword,
-      `${prefix}SELECT current_database(), session_user, current_user, current_setting('cluster_name')`);
-    if (!row.ok) failStage(`could not verify ${loginRole} target on ${database}`);
-    const [actualDatabase, sessionUser, currentUser, actualClusterName] = row.stdout.split("|");
-    if (actualDatabase !== database) failStage(`role target database mismatch: ${actualDatabase}`);
-    if (sessionUser !== loginRole) failStage(`role target login mismatch: ${sessionUser}`);
-    if (assumedRole && currentUser !== assumedRole) failStage(`role target assumption mismatch: ${currentUser}`);
-    if (!assumedRole && currentUser !== loginRole) failStage(`role target current user mismatch: ${currentUser}`);
-    if (actualClusterName !== clusterName) failStage("role target cluster name mismatch");
+    const role = assumedRole ?? loginRole;
+    // Only the disposable database grants this inspection privilege. Remove
+    // it before starting the child, including on a refused probe.
+    const privilege = async (statement) => {
+      const result = await sql(containerId, database, "postgres", password, statement);
+      if (!result.ok) failStage("could not scope identity inspection privilege");
+    };
+    await privilege(`GRANT EXECUTE ON FUNCTION pg_control_system() TO ${role}`);
+    try {
+      return hostProbe(roleUrl(database, loginRole, loginPassword, assumedRole), database, loginRole, assumedRole);
+    } finally {
+      await privilege(`REVOKE EXECUTE ON FUNCTION pg_control_system() FROM ${role}`);
+    }
   }
 
   async function maintenance(description, args, {
@@ -699,9 +815,9 @@ export async function runOperationalHealthComposition(options = {}) {
     const command = dotnetCommand();
     const childEnv = {
       ...baseChildEnvironment(),
-      ARGUS_DATABASE_URL: roleUrl(database, "argus_migrator", migratorPassword, "argus_owner"),
       ...(deployment ? { ARGUS_OPERATIONAL_HEALTH_DEPLOYMENT: deployment } : {}),
       ...extraEnv,
+      ARGUS_DATABASE_URL: await verifyRoleTarget(database, "argus_migrator", migratorPassword, "argus_owner"),
     };
     const started = Date.now();
     const child = spawn(command, [assembly, ...args], {
@@ -725,18 +841,24 @@ export async function runOperationalHealthComposition(options = {}) {
       child.once("close", (code) => resolve(code));
     });
     clearTimeout(timeout);
-    const safe = sanitizeOutput(stdout + stderr, secrets);
+    const safe = sanitizeOutput(stdout + stderr);
     if (status !== 0) {
-      failStage(`${description} failed: ${safe.trim().split(/\r?\n/).slice(-3).join(" | ")}`);
+      failStage(`${description} failed`);
     }
     report.timings[description] = Date.now() - started;
     return returnRaw ? stdout : safe;
   }
 
   async function startServing(deployment, service, instance, port, deploymentConfig, options = {}) {
+    ports.add(port);
+    const maintenanceUrl = options.omitMaintenance ? null :
+      await verifyRoleTarget(deploymentConfig.database, "argus_migrator", migratorPassword, "argus_owner");
+    const runtimeUrl = service === "backend" ?
+      await verifyRoleTarget(deploymentConfig.database, "argus_runtime", runtimePassword) : null;
     const launcher = spawnLogged(
       process.execPath,
       [
+        fileURLToPath(import.meta.url), "--isolated-launch", String(mail.server.address().port),
         path.join(isolatedRoot, "scripts", "run-with-operational-health-launch.mjs"),
         service,
         instance,
@@ -752,19 +874,14 @@ export async function runOperationalHealthComposition(options = {}) {
           ...(options.omitMaintenance
             ? {}
             : {
-              ARGUS_OPERATIONAL_HEALTH_MAINTENANCE_DATABASE_URL: roleUrl(
-                deploymentConfig.database,
-                "argus_migrator",
-                migratorPassword,
-                "argus_owner",
-              ),
+              ARGUS_OPERATIONAL_HEALTH_MAINTENANCE_DATABASE_URL: maintenanceUrl,
             }),
           ...(service === "backend"
             ? {
-              ARGUS_DATABASE_URL: roleUrl(deploymentConfig.database, "argus_runtime", runtimePassword),
+              ARGUS_DATABASE_URL: runtimeUrl,
               ARGUS_API_SECRET: deploymentConfig.apiSecret,
               ARGUS_FRONTEND_URL: deploymentConfig.origin,
-              ARGUS_RESEND_API_KEY: "disposable-test-resend-key-not-real",
+              ARGUS_RESEND_API_KEY: mailKey,
               ARGUS_RESEND_FROM: "local@example.com",
               ARGUS_BILLING_WEBHOOK_SECRET: billingSecret,
               ARGUS_OPERATIONAL_HEALTH_FRONTEND_CREDENTIALS: deploymentConfig.registry,
@@ -782,13 +899,15 @@ export async function runOperationalHealthComposition(options = {}) {
       logs,
       `${deployment}/${service}/${instance}`,
     );
-    const record = { child: launcher, deployment, service, instance, port, stopping: false };
+    const record = { child: launcher, deployment, service, instance, port, stopping: false, ready: false };
     processes.set(options.recordKey ?? `${deployment}:${service}:${instance}`, record);
     const healthPath = service === "backend" ? "/health" : "/login";
     await waitUntil(`${service} ${instance} listening`, async () => {
+      if (!ownsListener(launcher, port)) return false;
       const response = await httpJson(`http://127.0.0.1:${port}${healthPath}`);
       return response.status === 200;
     }, 90_000, 400);
+    record.ready = true;
     return record;
   }
 
@@ -797,15 +916,7 @@ export async function runOperationalHealthComposition(options = {}) {
     if (!record || record.stopping) return;
     record.stopping = true;
     await stopChild(record.child);
-    const path = record.service === "frontend" ? "/login" : "/health";
-    await waitUntil(`${key} closed`, async () => {
-      try {
-        await httpJson(`http://127.0.0.1:${record.port}${path}`, { timeoutMs: 1000 });
-        return false;
-      } catch {
-        return true;
-      }
-    }, 15_000, 250);
+    await waitUntil(`${key} closed`, () => !listenerSockets(record.port).length && !killGroup(record.child, 0), 15_000, 250, true);
   }
 
   function backendHeaders(deploymentConfig, sessionToken) {
@@ -826,7 +937,7 @@ export async function runOperationalHealthComposition(options = {}) {
     if (response.status !== 200 || typeof response.json?.token !== "string") {
       throw new Error(`login failed for ${email} with status ${response.status}`);
     }
-    return response.json.token;
+    return rememberSecret(response.json.token);
   }
 
   async function adminSnapshot(deploymentConfig, sessionToken, query = "") {
@@ -1029,6 +1140,18 @@ export async function runOperationalHealthComposition(options = {}) {
           return;
         }
         try {
+          if (request.method === "POST" && request.url === "/inspect-html") {
+            htmlInspected = typeof body.html === "string" && body.html.includes(deploymentConfigs.primary.deployment)
+              && body.html.includes("Observed operations") && !leaks(body.html);
+            send(htmlInspected ? 200 : 503, { ok: htmlInspected });
+            return;
+          }
+          if (request.method === "POST" && request.url === "/admin-role" && typeof body.enabled === "boolean") {
+            await ownerExecute(deploymentConfigs.primary.database,
+              `UPDATE customers SET is_admin = ${body.enabled} WHERE canonical_email = 'dev@example.test'`);
+            send(200, { ok: true });
+            return;
+          }
           if (request.method === "GET" && request.url === "/sources") {
             const config = deploymentConfigs.primary;
             const rows = await sql(containerId, config.database, "argus_migrator", migratorPassword,
@@ -1064,10 +1187,7 @@ export async function runOperationalHealthComposition(options = {}) {
               : "GRANT USAGE ON SCHEMA argus_operational_health TO argus_runtime";
             const result = await sql(containerId, deploymentConfigs.primary.database,
               "argus_migrator", migratorPassword, `SET ROLE argus_owner; ${statement}`);
-            send(result.ok ? 200 : 503, {
-              ok: result.ok,
-              ...(result.ok ? {} : { reason: sanitizeOutput(result.stderr, secrets).slice(0, 200) }),
-            });
+            send(result.ok ? 200 : 503, { ok: result.ok });
             return;
           }
           if (request.method === "POST" && request.url === "/start-source") {
@@ -1092,12 +1212,15 @@ export async function runOperationalHealthComposition(options = {}) {
     return controlPort;
   }
 
-  async function runPlaywright(config) {
+  async function runPlaywright(config, inspectHtml = false) {
     const executable = path.join(root, "frontend", "node_modules", ".bin", "playwright");
-    const output = path.join(artifacts, "playwright");
+    const output = path.join(isolatedRoot, "playwright");
     const playwrightArguments = ["test", "--config", "playwright.operational-health.config.ts"];
-    if (env.ARGUS_OH_E2E_GREP) playwrightArguments.push("--grep", env.ARGUS_OH_E2E_GREP);
+    if (inspectHtml) playwrightArguments.push("--grep", "inspect rendered admin");
+    else if (env.ARGUS_OH_E2E_GREP) playwrightArguments.push("--grep", env.ARGUS_OH_E2E_GREP);
+    else playwrightArguments.push("--grep-invert", "inspect rendered admin");
     const child = spawn(executable, playwrightArguments, {
+      detached: true,
       cwd: path.join(root, "frontend"),
       env: {
         ...baseChildEnvironment(),
@@ -1110,6 +1233,7 @@ export async function runOperationalHealthComposition(options = {}) {
         ARGUS_OH_E2E_CONTROL_TOKEN: controlToken,
         ARGUS_OH_E2E_OUTPUT: output,
         ARGUS_OH_E2E_DEPLOYMENT: config.deployment,
+        ARGUS_OH_FORCE_FAILURE: env.ARGUS_OH_FORCE_FAILURE === "1" ? "1" : "",
         ...(env.ARGUS_OH_E2E_GREP ? { ARGUS_OH_E2E_GREP: env.ARGUS_OH_E2E_GREP } : {}),
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -1122,21 +1246,33 @@ export async function runOperationalHealthComposition(options = {}) {
     child.stderr.setEncoding("utf8").on("data", (chunk) => {
       if (stderr.length < 8 * 1024 * 1024) stderr += chunk;
     });
-    const timeout = setTimeout(() => child.kill("SIGKILL"), 900_000);
+    const interrupt = () => killGroup(child, "SIGTERM");
+    runSignal?.addEventListener("abort", interrupt, { once: true });
+    const timeout = setTimeout(() => killGroup(child), 900_000);
     const status = await new Promise((resolve) => {
       child.once("error", () => resolve(127));
       child.once("close", (code) => resolve(code));
     });
     clearTimeout(timeout);
-    const safe = sanitizeOutput(stdout + stderr, secrets);
-    writeFileSync(path.join(artifacts, "playwright.log"), safe, "utf8");
-    // Playwright's failure snapshots can include filled form values (including
-    // the synthetic admin password). Only the sanitized text log is retained.
-    rmSync(output, { recursive: true, force: true });
-    if (status !== 0) {
-      failStage("browser verification failed; inspect the sanitized playwright log");
+    runSignal?.removeEventListener("abort", interrupt);
+    if (killGroup(child, 0)) {
+      killGroup(child);
+      failStage("browser worker survived its supervisor");
     }
-    return safe;
+    if (existsSync(output) && readdirSync(output, { recursive: true }).some((file) =>
+      file.endsWith("error-context.md") || /\.(zip|png|webm)$/.test(file))) failStage("unsafe browser artifact");
+    if (status !== 0) {
+      const lines = [...`${stdout}${stderr}`.matchAll(/operational-health\.spec\.ts:(\d+):\d+/g)];
+      report.browser_failure_lines = [...new Set(lines.map((match) => Number(match[1])))];
+      failStage("browser verification failed");
+    }
+    if (inspectHtml) {
+      if (!htmlInspected) failStage("admin HTML missing");
+      return;
+    }
+    const timing = stdout.match(/operational_health_timeline \{"visibility_ms":(\d+),"staleness_checked_before_ms":(\d+),"staleness_checked_after_ms":(\d+)\}/);
+    if (!timing || env.ARGUS_OH_E2E_GREP) failStage("incomplete browser timeline");
+    return { visibility_ms: Number(timing[1]), before_ms: Number(timing[2]), after_ms: Number(timing[3]) };
   }
 
   const deploymentConfigs = {};
@@ -1144,12 +1280,14 @@ export async function runOperationalHealthComposition(options = {}) {
     requireBuildArtifacts(root);
     isolatedRoot = await mkdtemp(path.join(os.tmpdir(), "argus-oh-app-"));
     prepareAppRoots(root, isolatedRoot);
-    record("isolated app roots", { root: isolatedRoot });
+    record("isolated app roots");
+    await listen(mail.server, 0);
+    extraServers.add(mail.server);
 
     record("disposable PostgreSQL 16 container");
     containerName = `${RUN_PREFIX}${hex(16)}`;
     const started = dockerSync([
-      "run", "--detach", "--rm", "--name", containerName, "--publish", "127.0.0.1::5432",
+      "run", "--detach", "--rm", "--name", containerName, "--label", `argus.oh=${runId}`, "--publish", "127.0.0.1::5432",
       "--tmpfs", "/var/lib/postgresql/data",
       "-e", "POSTGRES_USER=postgres", "-e", `POSTGRES_DB=${databaseNames.setup}`, "-e", "POSTGRES_PASSWORD",
       "postgres:16", "-c", `cluster_name=${clusterName}`,
@@ -1166,7 +1304,7 @@ export async function runOperationalHealthComposition(options = {}) {
     }
     publishedPort = Number(binding[1]);
     setupUrl = adminUrl(databaseNames.setup);
-    const ready = await waitUntil("disposable PostgreSQL readiness", async () => {
+    await waitUntil("disposable PostgreSQL readiness", async () => {
       const probe = await sql(containerId, databaseNames.setup, "postgres", password,
         "SELECT current_database(), current_setting('cluster_name'), (SELECT system_identifier::text FROM pg_control_system())");
       if (!probe.ok) return false;
@@ -1176,13 +1314,27 @@ export async function runOperationalHealthComposition(options = {}) {
       return true;
     }, 90_000, 500);
     report.cluster = { name: clusterName, identifier: clusterId, port: publishedPort };
-    await verifyAdminTarget(databaseNames.setup);
+    const createDatabase = (url, identifier, database) =>
+      hostProbe(url, databaseNames.setup, "postgres", undefined, identifier, database);
+    for (const [url, identifier, reason] of [
+      [adminUrl("postgres"), clusterId, "database mismatch"],
+      [setupUrl, "0", "cluster identity mismatch"],
+    ]) {
+      let refused = false;
+      try {
+        createDatabase(url, identifier, "must_not_exist");
+      } catch (error) {
+        refused = error.message === reason;
+      }
+      const check = await sql(containerId, databaseNames.setup, "postgres", password,
+        "SELECT count(*) FROM pg_database WHERE datname = 'must_not_exist'");
+      if (!refused || !check.ok || check.stdout !== "0") failStage("wrong target reached provisioning");
+    }
+    record("wrong database and system identifier refused before creation", { writes: 0 });
 
     record("verified databases and ordinary roles");
     for (const database of [databaseNames.primary, databaseNames.isolated, databaseNames.clock]) {
-      const created = await sql(containerId, "postgres", "postgres", password,
-        `CREATE DATABASE "${database}"`);
-      if (!created.ok) failStage(`could not create ${database}`);
+      createDatabase(setupUrl, clusterId, database);
       await verifyAdminTarget(database);
     }
     for (const database of [databaseNames.primary, databaseNames.isolated, databaseNames.clock]) {
@@ -1193,14 +1345,15 @@ export async function runOperationalHealthComposition(options = {}) {
         dockerContainer: containerId,
         migratorPassword,
         runtimePassword,
-        log: (message) => log(`    ${message}`),
+        log: () => {},
       });
       await verifyRoleTarget(database, "argus_migrator", migratorPassword, "argus_owner");
       await verifyRoleTarget(database, "argus_runtime", runtimePassword, undefined);
-      await sql(containerId, database, "postgres", password,
+      const schema = await sql(containerId, database, "postgres", password,
         "GRANT USAGE, CREATE ON SCHEMA public TO argus_owner; " +
         "GRANT USAGE ON SCHEMA public TO argus_runtime; " +
         "REVOKE CREATE ON SCHEMA public FROM PUBLIC;");
+      if (!schema.ok) failStage("public schema permissions failed");
     }
 
     record("business migrations");
@@ -1235,7 +1388,7 @@ export async function runOperationalHealthComposition(options = {}) {
         dockerContainer: containerId,
         expectedClusterName: clusterName,
         expectedClusterId: clusterId,
-        log: (message) => log(`    ${message}`),
+        log: () => {},
       });
       await maintenance(`install ${deployment}`, ["operational-health", "install"], { database, deployment });
       const now = Date.now();
@@ -1305,15 +1458,38 @@ export async function runOperationalHealthComposition(options = {}) {
       credentials: credentials.clock,
       instances: instanceNames.clock,
     };
-    routers.set("primary", await startHttpRouter(primaryCanonical, primaryFrontendPorts));
-    routers.set("isolated", await startHttpRouter(isolatedCanonical, [isolatedFrontendPort]));
+    // Deliberately stopped replicas must not receive browser reads. The
+    // surviving replica still reports the stopped source's own sealed time.
+    const isServing = (port) => [...processes.values()].some((record) =>
+      record.service === "frontend" && record.port === port && record.ready && !record.stopping);
+    routers.set("primary", await startHttpRouter(primaryCanonical, primaryFrontendPorts, isServing));
+    routers.set("isolated", await startHttpRouter(isolatedCanonical, [isolatedFrontendPort], isServing));
 
     for (const [index, backendPort] of primaryBackendPorts.entries()) {
       await startServing(primaryDeployment, "backend", `backend-${index + 1}`, backendPort, deploymentConfigs.primary);
     }
     await startServing(isolatedDeployment, "backend", "iso-backend-1", isolatedBackendPort, deploymentConfigs.isolated);
+    const tap = startHoldingProxy(deploymentConfigs.primary.collectorOrigin, "/never-hold", {
+      observe: (body) => {
+        try {
+          const batch = JSON.parse(body);
+          // The authorized transport proof is not an observation. Check all
+          // other fields, including any unexpected additions, before disposal.
+          const { proof, ...payload } = batch;
+          if (leaks(JSON.stringify(payload)) || JSON.stringify(payload).includes(proof)) batchLeak = true;
+          if (sensitive.size) {
+            for (const sample of batch.observations) sampledPages.add(sample.operation);
+          }
+        } catch {
+          batchLeak = true;
+        }
+      },
+    });
+    await listen(tap.server, 0);
+    extraServers.add(tap.server);
     for (const [index, frontendPort] of primaryFrontendPorts.entries()) {
-      await startServing(primaryDeployment, "frontend", `frontend-${index + 1}`, frontendPort, deploymentConfigs.primary);
+      await startServing(primaryDeployment, "frontend", `frontend-${index + 1}`, frontendPort, deploymentConfigs.primary,
+        index === 0 ? { collectorOrigin: `http://127.0.0.1:${tap.server.address().port}` } : {});
     }
     await startServing(isolatedDeployment, "frontend", "iso-frontend-1", isolatedFrontendPort, deploymentConfigs.isolated);
     await waitUntil("all backend workers acknowledged", async () => {
@@ -1478,26 +1654,6 @@ export async function runOperationalHealthComposition(options = {}) {
         (await writeCounts()) !== beforeUnauthenticated) {
       failStage("an unauthenticated identity submission changed telemetry state");
     }
-    let wrongTargetRefused = false;
-    try {
-      assertTarget(
-        parseTargetUrl(adminUrl(primary.database), {
-          host: "127.0.0.1", port: String(publishedPort), database: primary.database, loginRole: "postgres",
-        }),
-        { database: isolated.database },
-      );
-    } catch {
-      wrongTargetRefused = true;
-    }
-    if (!wrongTargetRefused) failStage("a mismatched target database was not refused");
-    let wrongClusterRefused = false;
-    try {
-      assertClusterIdentity({ name: clusterName, identifier: clusterId }, { name: `${clusterName}-wrong` });
-    } catch {
-      wrongClusterRefused = true;
-    }
-    if (!wrongClusterRefused) failStage("a mismatched cluster name was not refused");
-
     report.scenarios.directAuthorization = {
       ok: true,
       nonAdmin: nonAdminRead.status,
@@ -1513,8 +1669,6 @@ export async function runOperationalHealthComposition(options = {}) {
       unauthenticatedStart: noCredentialStart.status,
       unauthenticatedBatch: noCredentialBatch.status,
       unauthenticatedWrites: 0,
-      mismatchedTargetRefused: wrongTargetRefused,
-      mismatchedClusterRefused: wrongClusterRefused,
       frontendReplicas: primary.frontendPorts.length,
       hostileHost: 400,
     };
@@ -1604,7 +1758,10 @@ export async function runOperationalHealthComposition(options = {}) {
 
     record("delayed-start replacement");
     const delayProxyPort = await freePort();
-    const holding = startHoldingProxy(primary.collectorOrigin, "/internal/operational-health/starts");
+    const holding = startHoldingProxy(primary.collectorOrigin, "/internal/operational-health/starts", {
+      header: brand.credentialHeader.toLowerCase(), credential: primary.credentials["frontend-delayed"],
+      assignment: { header: brand.assignmentHeader.toLowerCase(), value: `${primaryDeployment}:frontend-delayed` },
+    });
     await listen(holding.server, delayProxyPort);
     extraServers.add(holding.server);
     const delayedAKey = `${primaryDeployment}:frontend:frontend-delayed:a`;
@@ -1612,11 +1769,17 @@ export async function runOperationalHealthComposition(options = {}) {
       collectorOrigin: `http://127.0.0.1:${delayProxyPort}`,
       recordKey: delayedAKey,
     });
-    await Promise.race([
+    const oldStart = await Promise.race([
       holding.held,
       new Promise((_, reject) => setTimeout(() => reject(new Error("held start did not arrive")), 15_000)),
     ]);
     const heldAt = Date.now();
+    if (!Number.isSafeInteger(oldStart?.generation)) failStage("invalid held start");
+    await stopServing(delayedAKey);
+    const expires = Number(await ownerScalar(primary.database, `
+      SELECT extract(epoch FROM expires_at) * 1000 FROM argus_operational_health.launch_reservation
+      WHERE service='frontend' AND instance_ref='frontend-delayed' AND consumed_at IS NULL
+        AND generation=${oldStart.generation} AND epoch='${oldStart.epoch}' AND proof_hash='${oldStart.verifier}'`));
     const beforeHeldGeneration = await ownerScalar(primary.database,
       "SELECT coalesce(active_generation, 0) FROM argus_operational_health.source_state " +
       "WHERE service = 'frontend' AND instance_ref = 'frontend-delayed'");
@@ -1627,6 +1790,12 @@ export async function runOperationalHealthComposition(options = {}) {
         "WHERE service = 'frontend' AND instance_ref = 'frontend-delayed'");
       return Number(value) > 0 ? value : false;
     }, 30_000, 500);
+    if (Number(beforeHeldGeneration) || Number(replacementGeneration) <= oldStart.generation ||
+        !(expires > Date.now())) failStage("unseen start was not superseded while valid");
+    const delayedOwnership = () => ownerScalar(primary.database, `
+      SELECT active_generation, active_epoch, active_since, last_issued_generation
+        FROM argus_operational_health.source_state WHERE service='frontend' AND instance_ref='frontend-delayed'`);
+    const activeOwner = await delayedOwnership();
     holding.release();
     const releasedStatus = await waitUntil("held start response", async () => {
       const status = holding.releasedStatus();
@@ -1636,14 +1805,13 @@ export async function runOperationalHealthComposition(options = {}) {
     const afterHeldGeneration = await ownerScalar(primary.database,
       "SELECT coalesce(active_generation, 0) FROM argus_operational_health.source_state " +
       "WHERE service = 'frontend' AND instance_ref = 'frontend-delayed'");
-    if (releasedStatus !== 409) {
+    if (releasedStatus !== 409 || Date.now() >= expires) {
       failStage(`held prior start was not refused by the collector (${releasedStatus})`);
     }
-    if (afterHeldGeneration !== replacementGeneration) {
+    if (afterHeldGeneration !== replacementGeneration || await delayedOwnership() !== activeOwner) {
       failStage("held prior start changed active ownership");
     }
     await sleep(1200);
-    await stopServing(delayedAKey);
     const delayedCountBefore = await ownerScalar(primary.database,
       "SELECT count(*) FROM argus_operational_health.observation " +
       "WHERE service = 'frontend' AND instance_ref = 'frontend-delayed'");
@@ -1651,7 +1819,14 @@ export async function runOperationalHealthComposition(options = {}) {
     const delayedCountAfter = await ownerScalar(primary.database,
       "SELECT count(*) FROM argus_operational_health.observation " +
       "WHERE service = 'frontend' AND instance_ref = 'frontend-delayed'");
-    if (Number(delayedCountAfter) <= Number(delayedCountBefore)) {
+    const unexpectedSlices = await ownerScalar(primary.database, `
+      SELECT count(*) FROM argus_operational_health.coverage_slice c
+        JOIN argus_operational_health.source_state s USING(service,instance_ref)
+        WHERE c.service='frontend' AND c.instance_ref='frontend-delayed'
+        AND (c.epoch <> s.active_epoch OR c.event_count <> (
+          SELECT count(*) FROM argus_operational_health.observation o WHERE o.slice_id=c.slice_id))`);
+    if (Number(delayedCountAfter) <= Number(delayedCountBefore) || unexpectedSlices !== "0" ||
+        await delayedOwnership() !== activeOwner) {
       failStage("replacement did not continue accumulating observations");
     }
     await holding.close();
@@ -1659,6 +1834,8 @@ export async function runOperationalHealthComposition(options = {}) {
     report.scenarios.delayedStart = {
       ok: true,
       held_milliseconds: heldMilliseconds,
+      stopped_before_release: true,
+      unexpired_at_refusal: true,
       released_status: releasedStatus,
       before_generation: Number(beforeHeldGeneration),
       replacement_generation: Number(replacementGeneration),
@@ -1674,7 +1851,7 @@ export async function runOperationalHealthComposition(options = {}) {
     const restartHolding = startHoldingProxy(
       primary.collectorOrigin,
       "/internal/operational-health/batches",
-      { holdAfter: 1 },
+      { holdAfter: 1, header: brand.credentialHeader.toLowerCase(), credential: primary.credentials[restartInstance] },
     );
     await listen(restartHolding.server, restartProxyPort);
     extraServers.add(restartHolding.server);
@@ -1685,11 +1862,27 @@ export async function runOperationalHealthComposition(options = {}) {
     });
     await sleep(12_000);
     const restartCanonicalHost = new URL(primary.origin).host;
-    await rawHttp({ port: restartA.port, path: "/login", headers: { host: restartCanonicalHost } });
-    await Promise.race([
+    const restartRequest = await rawHttp({ port: restartA.port, path: "/login", headers: { host: restartCanonicalHost } });
+    if (restartRequest.status !== 200) failStage("held-slice login page failed");
+    const abandoned = await Promise.race([
       restartHolding.held,
       new Promise((_, reject) => setTimeout(() => reject(new Error("held batch did not arrive")), 30_000)),
     ]);
+    if (!(abandoned?.count > 0 && abandoned.count === abandoned.observations &&
+        abandoned.end > abandoned.start && abandoned.sequence === 2)) failStage("empty or invalid held batch");
+    const retainedSample = () => ownerScalar(primary.database, `
+      SELECT c.slice_id, c.slice_end, string_agg(o.observation_id::text, ',' ORDER BY o.observation_id)
+      FROM argus_operational_health.coverage_slice c JOIN argus_operational_health.observation o USING(slice_id)
+      WHERE c.service='frontend' AND c.instance_ref='frontend-restart' AND c.epoch='${abandoned.epoch}'
+        AND c.sequence=1 AND c.event_count>0 GROUP BY c.slice_id HAVING count(*)=c.event_count`);
+    const retained = await retainedSample();
+    if (!retained || Date.parse(retained.split("|")[1]) !== abandoned.start ||
+        await ownerScalar(primary.database, `
+          SELECT count(*) FROM argus_operational_health.source_state
+          WHERE service='frontend' AND instance_ref='frontend-restart'
+            AND active_epoch='${abandoned.epoch}' AND active_proof_hash='${abandoned.verifier}'`) !== "1") {
+      failStage("missing retained slice or mismatched held-batch ownership");
+    }
     const generationBeforeRestart = await ownerScalar(primary.database,
       "SELECT coalesce(active_generation, 0) FROM argus_operational_health.source_state " +
       "WHERE service = 'frontend' AND instance_ref = 'frontend-restart'");
@@ -1697,6 +1890,8 @@ export async function runOperationalHealthComposition(options = {}) {
       "SELECT count(*) FROM argus_operational_health.coverage_slice " +
       "WHERE service = 'frontend' AND instance_ref = 'frontend-restart'");
     await stopServing(restartAKey);
+    await stopServing(`${primaryDeployment}:backend:backend-1`);
+    await startServing(primaryDeployment, "backend", "backend-1", primary.backendPorts[0], primary);
     await startServing(primaryDeployment, "frontend", restartInstance, await freePort(), primary);
     const restartReplacementGeneration = await waitUntil("held-flush replacement activation", async () => {
       const value = await ownerScalar(primary.database,
@@ -1736,14 +1931,19 @@ export async function runOperationalHealthComposition(options = {}) {
       (source) => source.service === "frontend" && source.instance === restartInstance,
     );
     const restartKinds = restartSource?.intervals.map((interval) => interval.kind) ?? [];
-    if (!restartKinds.some((kind) => kind.includes("gap") || kind.includes("partial"))) {
-      note("the held-flush restart did not expose a gap marker in this read");
+    if (!disruptedInterval(restartSnapshot.json, "frontend", restartInstance, abandoned.start, abandoned.end, true) ||
+        await retainedSample() !== retained || await ownerScalar(primary.database, `
+          SELECT count(*) FROM argus_operational_health.coverage_slice WHERE epoch='${abandoned.epoch}'`) !== "1") {
+      failStage("restart failed to preserve the retained slice once and leave the held interval uncovered");
     }
     await restartHolding.close();
     extraServers.delete(restartHolding.server);
     report.scenarios.restart = {
       ok: true,
       held_status: restartReleasedStatus,
+      abandoned_events: abandoned.count,
+      abandoned_start_ms: abandoned.start,
+      abandoned_end_ms: abandoned.end,
       before_generation: Number(generationBeforeRestart),
       replacement_generation: Number(restartReplacementGeneration),
       after_release_generation: Number(generationAfterRelease),
@@ -1853,17 +2053,16 @@ export async function runOperationalHealthComposition(options = {}) {
         outageReplay.json?.statement?.id !== outageCommit.json.statement.id) {
       failStage(`import receipt replay failed during the telemetry outage (${outageReplay.status})`);
     }
-    await sleep(15_000);
+    await sleep(22_000);
+    const outageEnded = Date.now();
     const restore = await sql(containerId, primary.database, "argus_migrator", migratorPassword,
       "SET ROLE argus_owner; GRANT USAGE ON SCHEMA argus_operational_health TO argus_runtime");
     if (!restore.ok) failStage("could not restore telemetry runtime usage");
     const recovered = await waitUntil("telemetry recovery", async () => {
       const response = await adminSnapshot(primary, adminToken2);
-      return response.status === 200 ? response : false;
+      return response.status === 200 && disruptedInterval(response.json, "frontend", "frontend-1", outageStarted, outageEnded)
+        ? response : false;
     }, 90_000, 1000);
-    if ((recovered.json?.sources ?? []).some((source) => source.service === "frontend" && source.instance === "frontend-1" && !source.last_observed)) {
-      failStage("recovered snapshot lost the frontend-1 observation time");
-    }
     report.scenarios.outage = {
       ok: true,
       business_authorization: businessDuringOutage.status,
@@ -1877,13 +2076,41 @@ export async function runOperationalHealthComposition(options = {}) {
       import_statement_preserved: outageReplay.json.statement.id === outageCommit.json.statement.id,
       recovered: recovered.status,
       recovered_sources: recovered.json.sources.length,
+      affected_source: "frontend-1",
+      interval: disruptedInterval(recovered.json, "frontend", "frontend-1", outageStarted, outageEnded),
     };
     record("outage metadata", report.scenarios.outage);
 
+    record("saturated exact read");
+    // Hold the relation used by the real projection, not the authorization
+    // tables. Observe both read slots blocked before issuing the third call.
+    const lock = sql(containerId, primary.database, "postgres", password, `
+      BEGIN; SET LOCAL application_name='oh_test_lock';
+      LOCK TABLE argus_operational_health.observation IN ACCESS EXCLUSIVE MODE;
+      SELECT pg_sleep(3); ROLLBACK;`);
+    const waiting = async (predicate) => {
+      const result = await sql(containerId, primary.database, "postgres", password,
+        `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND ${predicate}`);
+      return result.ok ? Number(result.stdout) : 0;
+    };
+    await waitUntil("projection lock", async () =>
+      await waiting("application_name='oh_test_lock' AND wait_event='PgSleep'") === 1, 2000, 50);
+    const occupied = Promise.allSettled([adminSnapshot(primary, adminToken2), adminSnapshot(primary, adminToken2)]);
+    await waitUntil("two blocked projections", async () =>
+      await waiting("application_name='operational_health_read' AND wait_event_type='Lock'") === 2, 2000, 50);
+    const busy = await adminSnapshot(primary, adminToken2);
+    if (busy.status !== 503 || busy.text || await waiting("application_name='operational_health_read' AND wait_event_type='Lock'") !== 2) {
+      failStage("saturated read did not fail closed");
+    }
+    if (!(await lock).ok || (await occupied).some((read) => read.status !== "fulfilled" || read.value.status !== 200)) {
+      failStage("occupied reads did not recover");
+    }
+    record("two occupied projections; third refused", { status: busy.status });
+
     record("browser composition");
     const browserOutput = await runPlaywright(primary);
-    report.scenarios.browser = { ok: true, log_excerpt: browserOutput.split(/\r?\n/).filter(Boolean).slice(-8) };
-    record("browser metadata", { lines: report.scenarios.browser.log_excerpt.length });
+    report.scenarios.browser = { ok: true, ...browserOutput };
+    record("browser metadata", report.scenarios.browser);
 
     record("synthetic collector credential replacement");
     const rotateInstance = "frontend-rotate";
@@ -1993,40 +2220,105 @@ export async function runOperationalHealthComposition(options = {}) {
     const sentinelAccount = rememberSecret(`${sentinelPrefix}-account`);
     const sentinelInstitution = rememberSecret(`${sentinelPrefix}-bank`);
     const sentinelFilename = rememberSecret(`${sentinelPrefix}.pdf`);
-    const sentinelQuery = rememberSecret(`${sentinelPrefix}-query`);
+    const sentinelQuery = rememberSecret(hex(32));
+    const amount = "735921.43";
+    sensitive.add(sentinelPrefix);
+    sensitive.add(amount);
+    const correlation = hex(16);
+    const privacyHeaders = (session) => ({ ...backendHeaders(primary, session), [brand.correlationHeader]: correlation });
+    const prior = await ownerScalar(primary.database, "SELECT max(observation_id) FROM argus_operational_health.observation");
+    if (!/^\d+$/.test(prior)) failStage("missing privacy baseline");
+    async function tokenPages(port) {
+      for (const route of ["/reset", "/verify"]) {
+        const redirect = await rawHttp({ port, path: `${route}?token=${sentinelQuery}` });
+        const cookie = redirect.headers["set-cookie"]?.[0];
+        if (redirect.status !== 307 || !cookie?.includes(sentinelQuery) || !cookie.includes("HttpOnly")) {
+          failStage("token delivery route failed");
+        }
+        // Development returns a relative Location. Never follow a supplied
+        // authority: the second request stays on this verified listener.
+        const location = new URL(redirect.headers.location, `http://127.0.0.1:${port}`);
+        if (location.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(location.hostname) ||
+            ![port, primary.canonicalPort].includes(Number(location.port)) ||
+            location.pathname !== route || !location.searchParams.has("delivery") || leaks(location.href)) {
+          failStage("unsafe delivery redirect");
+        }
+        const landing = await rawHttp({ port, path: location.pathname + location.search, headers: { cookie: cookie.split(";")[0] } });
+        if (landing.status !== 200 || leaks(landing.text)) failStage("unsafe token landing");
+      }
+    }
+    await tokenPages(primary.frontendPorts[0]);
     const primaryBackend = `http://127.0.0.1:${primary.backendPorts[0]}`;
     const privacyRegister = await httpJson(`${primaryBackend}/v1/register`, {
       method: "POST",
-      headers: backendHeaders(primary),
+      headers: privacyHeaders(),
       body: JSON.stringify({ email: sentinelEmail }),
     });
     if (privacyRegister.status !== 202) failStage(`privacy registration returned ${privacyRegister.status}`);
+    if (!mail.refused() || [...logs.values()].some((entry) => /mailer\.resend_rejected/.test(entry.stdout + entry.stderr))) {
+      failStage("registration did not stop at the local refusal proxy");
+    }
+    record("mail CONNECT refused locally", { refused: mail.refused() });
     const privacyLogin = await httpJson(`${primaryBackend}/v1/login`, {
       method: "POST",
-      headers: backendHeaders(primary),
+      headers: privacyHeaders(),
       body: JSON.stringify({ email: sentinelEmail, password: sentinelPassword }),
     });
     if (privacyLogin.status !== 401) failStage(`privacy refused login returned ${privacyLogin.status}`);
     const privacyAccount = await httpJson(`${primaryBackend}/v1/finance/accounts`, {
       method: "POST",
-      headers: backendHeaders(primary, adminToken2),
+      headers: privacyHeaders(adminToken2),
       body: JSON.stringify({ display_name: sentinelAccount, institution: sentinelInstitution }),
     });
-    if (privacyAccount.status !== 201) failStage(`privacy finance account returned ${privacyAccount.status}`);
+    if (privacyAccount.status !== 201 || !privacyAccount.json?.id) failStage("privacy account failed");
+    sensitive.add(privacyAccount.json.id);
+    const statement = multipartBody([
+      ["options", JSON.stringify({ ...JSON.parse(outageImportOptions), financial_account_id: privacyAccount.json.id })],
+    ], {
+      name: "file", filename: `${sentinelPrefix}.csv`,
+      content: `Date,Description,Amount,ID\n2025-01-02,${sentinelPrefix}-shop,-${amount},${sentinelPrefix}-id\n`,
+    });
+    const review = await httpJson(`${primaryBackend}/v1/finance/imports/reviews`, {
+      method: "POST", headers: { ...privacyHeaders(adminToken2), "content-type": statement.contentType }, body: statement.body,
+    });
+    if (review.status !== 201 || !review.json?.summary?.id) failStage("privacy statement failed");
+    sensitive.add(review.json.summary.id);
+    await ownerExecute(primary.database, `
+      CREATE FUNCTION public.fail_sample() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION '${sentinelPrefix}-exception'; END $$;
+      CREATE TRIGGER fail_sample BEFORE INSERT ON public.financial_accounts
+        FOR EACH ROW EXECUTE FUNCTION public.fail_sample();`);
+    try {
+      const failure = await httpJson(`${primaryBackend}/v1/finance/accounts`, {
+        method: "POST", headers: privacyHeaders(adminToken2),
+        body: JSON.stringify({ display_name: `${sentinelPrefix}-failure`, institution: sentinelInstitution }),
+      });
+      if (failure.status !== 500 || leaks(failure.text)) failStage("privacy exception was not safely handled");
+    } finally {
+      await ownerExecute(primary.database, "DROP TRIGGER fail_sample ON public.financial_accounts; DROP FUNCTION public.fail_sample()");
+    }
     const privacyImport = await httpJson(`${primaryBackend}/v1/finance/imports/inspect`, {
       method: "POST",
-      headers: backendHeaders(primary, adminToken2),
+      headers: privacyHeaders(adminToken2),
       body: JSON.stringify({ filename: sentinelFilename, content: sentinelAccount }),
     });
-    if (privacyImport.status < 400) {
+    if (privacyImport.status < 400 || privacyImport.status >= 500) {
       failStage(`privacy refused import returned ${privacyImport.status}`);
     }
     const privacyQuery = await adminSnapshot(primary, adminToken2, `window=1h&${sentinelQuery}=1`);
-    if (privacyQuery.status !== 400 || privacyQuery.text.includes(sentinelPrefix)) {
+    if (privacyQuery.status !== 400 || leaks(privacyQuery.text)) {
       failStage("invalid query input was accepted or echoed");
     }
-    const telemetrySentinelRows = await ownerScalar(primary.database, `
-      SELECT count(*) FROM (
+    await waitUntil("new correlated privacy samples", async () => {
+      const rows = await ownerScalar(primary.database, `
+        SELECT operation, status FROM argus_operational_health.observation
+        WHERE observation_id > ${prior} AND correlation_ref='${correlation}' AND instance_ref='backend-1'`);
+      return ["account.register|202", "account.login|401", "accounts.create|201", "accounts.create|500",
+        "imports.prepare|201", `imports.inspect|${privacyImport.status}`].every((row) => rows.split("\n").includes(row)) &&
+        sampledPages.has("page.reset.data") && sampledPages.has("page.verify.data");
+    }, 45_000, 1000);
+    const telemetryRows = await ownerScalar(primary.database, `
+      SELECT row FROM (
         SELECT row_to_json(t)::text AS row FROM argus_operational_health.observation t
         UNION ALL SELECT row_to_json(t)::text FROM argus_operational_health.coverage_slice t
         UNION ALL SELECT row_to_json(t)::text FROM argus_operational_health.source_state t
@@ -2040,21 +2332,24 @@ export async function runOperationalHealthComposition(options = {}) {
         UNION ALL SELECT row_to_json(t)::text FROM argus_operational_health.deployment t
         UNION ALL SELECT row_to_json(t)::text FROM argus_operational_health.handoff t
         UNION ALL SELECT row_to_json(t)::text FROM argus_operational_health.schema_version t
-      ) rows WHERE row LIKE '%${sentinelPrefix}%'`);
-    if (Number(telemetrySentinelRows) !== 0) {
+      ) rows`);
+    if (leaks(telemetryRows) || batchLeak || telemetryRows.length >= 8 * 1024 * 1024) {
       failStage("a privacy sentinel reached persisted telemetry");
     }
     const privacySnapshot = await adminSnapshot(primary, adminToken2, "window=1h");
     const privacyPayload = JSON.stringify(privacySnapshot.json);
-    if (privacySnapshot.status !== 200 || privacyPayload.includes(sentinelPrefix)) {
+    if (privacySnapshot.status !== 200 || leaks(privacyPayload)) {
       failStage("a privacy sentinel reached the admin payload");
     }
+    await runPlaywright(primary, true);
     let privacyLogLeak = false;
     for (const entry of logs.values()) {
-      if (`${entry.stdout}${entry.stderr}`.includes(sentinelPrefix)) privacyLogLeak = true;
+      if (entry.truncated || diagnosticLeak(`${entry.stdout}\n${entry.stderr}`, secrets, sensitive,
+        privacyAccount.json.id, review.json.summary.id)) privacyLogLeak = true;
     }
     if (privacyLogLeak) failStage("a privacy sentinel reached process output");
-    const safeObservationsPresent = /"operation":"[a-z_.]+"/.test(privacyPayload) && /"boundary":"(?:frontend_|backend_)/.test(privacyPayload);
+    const safeObservationsPresent = privacySnapshot.json.failures.some((item) =>
+      item.correlation_ref === correlation && item.operation === "accounts.create" && item.status === 500);
     if (!safeObservationsPresent) failStage("admin payload lacked the expected safe operations");
     report.scenarios.privacy = {
       ok: true,
@@ -2063,7 +2358,9 @@ export async function runOperationalHealthComposition(options = {}) {
       finance_account: privacyAccount.status,
       refused_import: privacyImport.status,
       invalid_query: privacyQuery.status,
-      telemetry_sentinel_rows: Number(telemetrySentinelRows),
+      telemetry_sentinel_rows: 0,
+      admin_html_checked: htmlInspected,
+      frontend_batches_checked: true,
       admin_payload_sentinel: false,
       process_output_sentinel: false,
       safe_observations_present: safeObservationsPresent,
@@ -2071,9 +2368,11 @@ export async function runOperationalHealthComposition(options = {}) {
     record("privacy metadata", report.scenarios.privacy);
 
     record("dev-mode privacy output");
-    const devRootPath = await mkdtemp(path.join(os.tmpdir(), "argus-oh-dev-"));
+    devRoot = await mkdtemp(path.join(os.tmpdir(), "argus-oh-dev-"));
+    const devRootPath = devRoot;
     prepareDevRoot(root, devRootPath);
     const devPort = await freePort();
+    ports.add(devPort);
     const devKey = "dev/privacy";
     const devChild = spawnLogged(
       process.execPath,
@@ -2098,14 +2397,14 @@ export async function runOperationalHealthComposition(options = {}) {
     );
     try {
       await waitUntil("dev-mode privacy listener", async () => {
+        if (!ownsListener(devChild, devPort)) return false;
         const response = await httpJson(`http://127.0.0.1:${devPort}/login`, { timeoutMs: 10_000 });
         return response.status === 200;
       }, 120_000, 500);
-      await httpJson(`http://127.0.0.1:${devPort}/reset?token=${sentinelQuery}`).catch(() => undefined);
-      await httpJson(`http://127.0.0.1:${devPort}/verify?token=${sentinelQuery}`).catch(() => undefined);
+      await tokenPages(devPort);
       await sleep(500);
       const devOutput = `${logs.get(devKey)?.stdout ?? ""}${logs.get(devKey)?.stderr ?? ""}`;
-      if (devOutput.includes(sentinelPrefix)) {
+      if (logs.get(devKey).truncated || leaks(devOutput)) {
         failStage("dev-mode output leaked a privacy sentinel");
       }
       report.scenarios.devPrivacy = { ok: true, leaked: false };
@@ -2290,6 +2589,7 @@ export async function runOperationalHealthComposition(options = {}) {
     const preservedObservation = await ownerScalar(primary.database,
       "SELECT observation_id || '|' || to_char(observed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') " +
       "FROM argus_operational_health.observation ORDER BY observation_id DESC LIMIT 1");
+    const disconnectStarted = Date.now();
     const paused = dockerSync(["pause", containerId], { spawn: { timeout: 30_000 } });
     if (paused.status !== 0) failStage("could not pause the disposable database");
     let businessDuringDisconnect = "error";
@@ -2301,84 +2601,117 @@ export async function runOperationalHealthComposition(options = {}) {
       businessDuringDisconnect = "timeout";
     }
     let readDuringDisconnect = "error";
+    let exposedDuringDisconnect = false;
     try {
       const response = await httpJson(
         `http://127.0.0.1:${primary.backendPorts[0]}/v1/admin/operational-health`,
         { headers: backendHeaders(primary, adminToken2), timeoutMs: 10_000 },
       );
       readDuringDisconnect = response.status;
+      exposedDuringDisconnect = Boolean(response.json?.metrics || response.json?.sources || response.json?.failures);
     } catch {
       readDuringDisconnect = "timeout";
     }
+    await sleep(Math.max(0, disconnectStarted + 26_000 - Date.now()));
+    const disconnectEnded = Date.now();
     const unpaused = dockerSync(["unpause", containerId], { spawn: { timeout: 30_000 } });
     if (unpaused.status !== 0) failStage("could not resume the disposable database");
+    if (exposedDuringDisconnect || ![businessDuringDisconnect, readDuringDisconnect].every((status) => status === "timeout" || status >= 500)) {
+      failStage("usable response during database disconnect");
+    }
     const recoveredFromDisconnect = await waitUntil("database recovery", async () => {
       const response = await adminSnapshot(primary, adminToken2);
-      return response.status === 200 ? response : false;
+      return response.status === 200 && disruptedInterval(response.json, "backend", "backend-1", disconnectStarted, disconnectEnded)
+        ? response : false;
     }, 90_000, 1000);
     const preservedAfter = await ownerScalar(primary.database,
       "SELECT observation_id || '|' || to_char(observed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') " +
       `FROM argus_operational_health.observation WHERE observation_id = ${preservedObservation.split("|")[0]}`);
     if (preservedAfter !== preservedObservation) failStage("a database disconnect rewrote retained observation times");
-    const disconnectIntervals = (recoveredFromDisconnect.json?.sources ?? []).flatMap(
-      (source) => source.intervals.map((interval) => interval.kind),
-    );
-    if (!disconnectIntervals.some((kind) => kind.includes("gap") || kind.includes("partial") || kind.includes("unsealed"))) {
-      note("the database disconnect did not leave a visible interval marker in this read");
-    }
+    const disconnectInterval = disruptedInterval(recoveredFromDisconnect.json, "backend", "backend-1", disconnectStarted, disconnectEnded);
     report.scenarios.disconnect = {
       ok: true,
       business_during: businessDuringDisconnect,
       read_during: readDuringDisconnect,
       recovered: recoveredFromDisconnect.status,
       preserved_observation: preservedAfter === preservedObservation,
-      intervals: [...new Set(disconnectIntervals)].sort(),
+      source: "backend-1", interval: disconnectInterval,
     };
     record("disconnect metadata", report.scenarios.disconnect);
     report.ok = true;
+  } catch (error) {
+    const frames = (error instanceof Error ? error.stack ?? "" : "").split("\n");
+    report.failure_lines = frames.filter((frame) => !frame.includes("at failStage"))
+      .map((frame) => Number(frame.match(/run-operational-health-tests\.mjs:(\d+)/)?.[1]))
+      .filter(Number.isSafeInteger).slice(0, 3);
   } finally {
-    if (runSignal?.aborted) {
-      report.aborted = true;
+    const operations = [];
+    for (const { child } of [...logs.values()].reverse()) {
+      operations.push(["worker", async () => {
+        await stopChild(child);
+        if (killGroup(child, 0)) killGroup(child);
+        await waitUntil("worker group exit", () => !killGroup(child, 0), 5000, 100, true);
+      }]);
     }
-    for (const key of [...processes.keys()].reverse()) {
-      await stopServing(key).catch(() => undefined);
+    for (const server of [...routers.values(), controlServer, ...extraServers].filter(Boolean)) {
+      operations.push(["server", async () => {
+        await closeServer(server);
+        if (server.listening) failStage("router still listening");
+      }]);
     }
-    for (const server of routers.values()) {
-      await closeServer(server);
+    for (const port of ports) {
+      operations.push(["listener", () => {
+        if (listenerSockets(port).length) failStage("listener still open");
+      }]);
     }
-    if (controlServer) {
-      await closeServer(controlServer);
+    if (containerName) {
+      const remaining = () => {
+        const found = dockerSync(["ps", "-aq", "--no-trunc", "--filter", `label=argus.oh=${runId}`], { spawn: { timeout: 20_000 } });
+        if (found.status !== 0) failStage("cannot verify removal");
+        return found.stdout.trim().split(/\s+/).filter(Boolean);
+      };
+      operations.push(["container", () => {
+        const ids = remaining();
+        if (ids.length && dockerSync(["rm", "-f", ...ids], { spawn: { timeout: 20_000 } }).status !== 0) failStage("removal failed");
+      }], ["container verification", () => {
+        if (remaining().length) failStage("container still present");
+      }]);
     }
-    for (const server of extraServers) {
-      await closeServer(server);
+    for (const directory of [devRoot, isolatedRoot].filter(Boolean)) {
+      operations.push(["temporary root", () => rmSync(directory, { recursive: true, force: true })]);
     }
-    if (devRoot) {
-      rmSync(devRoot, { recursive: true, force: true });
-    }
-    const logsDir = path.join(artifacts, "logs");
-    mkdirSync(logsDir, { recursive: true });
-    for (const [name, entry] of logs.entries()) {
-      const safe = sanitizeOutput(entry.stdout + entry.stderr, secrets);
-      writeFileSync(path.join(logsDir, `${name.replaceAll(/[/:]/g, "_")}.log`), safe, "utf8");
-    }
-    if (isolatedRoot) {
-      rmSync(isolatedRoot, { recursive: true, force: true });
-    }
-    const containerRemoved = containerId
-      ? dockerSync(["rm", "-f", containerId], { spawn: { timeout: 20_000 } }).status === 0
-      : true;
-    if (!containerRemoved) report.limits.push(`disposable container ${containerId} could not be removed`);
+    report.cleanup_failures = await finalize(operations);
+    report.aborted = Boolean(runSignal?.aborted);
     report.finished_at = new Date().toISOString();
     report.cluster = report.cluster ?? null;
-    report.ok = report.ok === true;
-    writeFileSync(path.join(artifacts, "report.json"), `${JSON.stringify(report, null, 2)}\n`, "utf8");
+    report.ok = report.ok === true && !report.aborted && !report.cleanup_failures.length;
+    const evidence = `${JSON.stringify(report, null, 2)}\n`;
+    if (leaks(evidence) || readdirSync(artifacts).length) {
+      failStage("unsafe evidence");
+    }
+    writeFileSync(path.join(artifacts, "report.json"), evidence, { flag: "wx", mode: 0o600 });
     log(`==> sanitized evidence: ${artifacts}`);
   }
   return { ok: report.ok === true, artifacts, report };
 }
 
 const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (invoked) {
+if (invoked && process.argv[2] === "--isolated-launch") {
+  // Use the real launcher's injected spawn seam. Only this test process
+  // applies the local refusal proxy; the production launcher is unchanged.
+  const [, , , port, launcher, ...args] = process.argv;
+  const { supervise } = await import(pathToFileURL(launcher));
+  const stop = new AbortController();
+  process.once("SIGTERM", () => stop.abort());
+  const proxy = `http://127.0.0.1:${port}`;
+  process.exitCode = await supervise(args, process.env, stop.signal, {
+    start: (command, argv, options) => spawn(command, argv, {
+      ...options,
+      env: { ...options.env, HTTPS_PROXY: proxy, HTTP_PROXY: proxy, ALL_PROXY: proxy,
+        NO_PROXY: "127.0.0.1,localhost", NEXT_TELEMETRY_DISABLED: "1" },
+    }),
+  });
+} else if (invoked) {
   const stop = new AbortController();
   const interrupt = () => stop.abort();
   process.once("SIGINT", interrupt);
@@ -2387,7 +2720,7 @@ if (invoked) {
     const result = await runOperationalHealthComposition({ signal: stop.signal });
     if (!result.ok) process.exitCode = 1;
   } catch (error) {
-    process.stderr.write(`${sanitizeOutput(error instanceof Error ? error.message : String(error))}\n`);
+    process.stderr.write("Operational health verification failed.\n");
     process.exitCode = 1;
   } finally {
     process.removeListener("SIGINT", interrupt);

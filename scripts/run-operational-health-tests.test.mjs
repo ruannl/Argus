@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
 import { lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
+import http from "node:http";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   assertClusterIdentity,
   assertTarget,
+  finalize,
+  disruptedInterval,
+  diagnosticLeak,
+  ownsListener,
+  refusalProxy,
+  startHoldingProxy,
+  startHttpRouter,
   inventoryJson,
   parseTargetUrl,
   prepareAppRoots,
@@ -26,6 +36,9 @@ test("target preflight names the expected login, assumed role and database witho
   assert.equal(target.database, "argus_oh_primary");
   assert.equal(target.loginRole, "argus_migrator");
   assert.equal(target.assumedRole, "argus_owner");
+  assert.equal(parseTargetUrl("postgres://role@localhost/wrong", { database: "expected" }).database, "wrong");
+  assert.throws(() => assertTarget(target, { assumedRole: undefined }), /assumedRole mismatch/);
+  assert.throws(() => parseTargetUrl("postgres://role@localhost/db?host=remote"), /options/);
   assert.doesNotMatch(JSON.stringify(target), /secret-value/);
   assert.doesNotThrow(() => assertTarget(target, {
     host: "127.0.0.1", port: "55433", database: "argus_oh_primary",
@@ -51,6 +64,126 @@ test("target preflight names the expected login, assumed role and database witho
     () => assertClusterIdentity({ name: "argus_per_run", identifier: "123" }, { identifier: "124" }),
     /cluster identity mismatch/,
   );
+});
+
+test("local mail sink refuses CONNECT without a tunnel or a message body", async () => {
+  const proxy = refusalProxy();
+  await new Promise((resolve) => proxy.server.listen(0, "127.0.0.1", resolve));
+  try {
+    const status = await new Promise((resolve, reject) => {
+      const request = http.request({
+        host: "127.0.0.1", port: proxy.server.address().port, method: "CONNECT", path: "api.resend.com:443",
+      });
+      request.on("connect", (response, socket) => {
+        socket.destroy();
+        resolve(response.statusCode);
+      });
+      request.on("error", reject);
+      request.end();
+    });
+    assert.equal(status, 403);
+    assert.equal(proxy.refused(), 1);
+  } finally {
+    proxy.server.close();
+  }
+});
+
+test("cleanup aggregates failures without retaining raw exceptions or skipping removal", async () => {
+  let removed = false;
+  const failed = await finalize([
+    ["worker", () => { throw new Error("cookie-sentinel"); }],
+    ["container", async () => { removed = true; }],
+    ["verification", async () => { throw new Error("body-sentinel"); }],
+  ]);
+  assert.equal(removed, true);
+  assert.deepEqual(failed, ["worker", "verification"]);
+});
+
+test("a listener from another group cannot satisfy readiness", async () => {
+  const child = spawn(process.execPath, ["-e", `
+    const server = require('node:http').createServer();
+    server.listen(0, '127.0.0.1', () => console.log(server.address().port));
+  `], { detached: true });
+  try {
+    const [data] = await once(child.stdout, "data");
+    const port = Number(data);
+    assert.equal(ownsListener(child, port), true);
+    assert.equal(ownsListener({ pid: process.pid, exitCode: null, signalCode: null }, port), false);
+  } finally {
+    child.kill();
+    await once(child, "close");
+  }
+});
+
+test("the canonical origin removes a stopped target and restores it only after readiness", async () => {
+  const replicas = [1, 2].map((number) => http.createServer((request, response) =>
+    response.end(`${number} ${request.headers.host}`)));
+  for (const replica of replicas) {
+    await new Promise((resolve) => replica.listen(0, "127.0.0.1", resolve));
+  }
+  const ports = replicas.map((replica) => replica.address().port);
+  const ready = new Set(ports);
+  const router = await startHttpRouter(0, ports, (port) => ready.has(port));
+  const host = `127.0.0.1:${router.address().port}`;
+  const read = async () => (await fetch(`http://${host}/`)).text();
+  try {
+    assert.equal(await read(), `1 ${host}`);
+    ready.delete(ports[1]);
+    assert.equal(await read(), `1 ${host}`);
+    assert.equal(await read(), `1 ${host}`);
+    ready.add(ports[1]);
+    assert.equal(await read(), `2 ${host}`);
+    ready.clear();
+    assert.equal((await fetch(`http://${host}/`)).status, 503);
+  } finally {
+    router.close();
+    for (const replica of replicas) replica.close();
+  }
+});
+
+test("a held authenticated request and retries never reach the collector before release", async () => {
+  let calls = 0;
+  const target = http.createServer((request, response) => {
+    calls++;
+    request.resume();
+    response.writeHead(409).end();
+  });
+  await new Promise((resolve) => target.listen(0, "127.0.0.1", resolve));
+  const proxy = startHoldingProxy(`http://127.0.0.1:${target.address().port}`, "/starts", {
+    header: "x-credential", credential: "sample",
+  });
+  await new Promise((resolve) => proxy.server.listen(0, "127.0.0.1", resolve));
+  const post = () => fetch(`http://127.0.0.1:${proxy.server.address().port}/starts`, {
+    method: "POST", headers: { "x-credential": "sample" },
+    body: JSON.stringify({ epoch: "a".repeat(36), proof: "a".repeat(43), generation: 1 }),
+  });
+  try {
+    const held = post();
+    assert.equal((await proxy.held).generation, 1);
+    assert.equal((await post()).status, 503);
+    assert.equal(calls, 0);
+    proxy.release();
+    assert.equal((await held).status, 409);
+    assert.equal(calls, 1);
+  } finally {
+    await proxy.close();
+    target.close();
+  }
+});
+
+test("only a recovered source and a nonempty matching gap prove the disruption", () => {
+  const time = (n) => new Date(n).toISOString();
+  const span = { start: time(1), end: time(2), kind: "epoch_change_gap" };
+  const source = { service: "frontend", instance: "a", last_observed: time(30), intervals: [span] };
+  const matches = () => disruptedInterval({ sources: [source] }, "frontend", "a", 10, 20, true);
+  assert.equal(matches(), undefined);
+  span.start = time(10);
+  span.end = time(10);
+  assert.equal(matches(), undefined);
+  span.end = time(20);
+  assert.equal(matches(), span);
+  source.instance = "b";
+  assert.equal(matches(), null);
 });
 
 test("inherited application, database and auth configuration never reaches launcher children", () => {
@@ -86,13 +219,23 @@ test("sanitized artifacts redact seed passwords, collector credentials, proofs a
     "X-Operational-Health-Credential: credential-sentinel-value",
     "ARGUS_DATABASE_URL=postgres://argus_runtime:pw-sentinel@127.0.0.1:5432/argus",
     "PGPASSWORD=pg-sentinel",
+    "Set-Cookie: auth=unknown-cookie",
+    '{"token":"unlisted-token","body":"financial-input"}',
   ].join("\n");
-  const sanitized = sanitizeOutput(output, [
-    "Dev-abcdef", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "credential-sentinel-value", "pw-sentinel", "pg-sentinel",
-  ]);
-  assert.doesNotMatch(sanitized, /Dev-abcdef|A{20,}|credential-sentinel-value|pw-sentinel|pg-sentinel/);
+  const sanitized = sanitizeOutput(output);
+  assert.doesNotMatch(sanitized, /Dev-abcdef|A{20,}|credential-sentinel-value|pw-sentinel|pg-sentinel|unknown-cookie|unlisted-token|financial-input/);
   assert.match(sanitized, /\[redacted\]/);
   assert.match(sanitized, /PGPASSWORD=\[redacted\]/);
+});
+
+test("only the existing matching audit fields may contain synthetic entity identifiers", () => {
+  const inspect = (text) => diagnosticLeak(text, ["password-sentinel"], ["account-id", "review-id"], "account-id", "review-id");
+  const account = "info: audit[0] audit.finance_account_created customer_id=c account_id=account-id";
+  const review = "info: audit[0] audit.import_review_created customer_id=c review_id=review-id rows=1";
+  assert.equal(inspect(`${account}\n${review}`), false);
+  assert.equal(inspect(`${account}\noperational_health account_id=account-id`), true);
+  assert.equal(inspect(`${review} password-sentinel`), true);
+  assert.equal(inspect(`${review} account-id`), true);
 });
 
 test("the expected roster is sorted, explicit and never inferred from senders", () => {

@@ -272,10 +272,10 @@ path; normal customer startup, routes and finance behaviour are unchanged.
 The account panel at `/admin` links to `/admin/operational-health`. Its shell
 checks `/v1/me` but contains no telemetry. The page reads same-origin
 `GET /admin/operational-health/data` on entry, on filter changes and every
-15 seconds while visible. A successful automatic poll replaces the report in
-place, so an expanded source interval and focus on a result control survive
-it; a user-initiated change, a denial, a failed refresh or a session change
-hides the previous report first. The server-only client supplies application proof
+15 seconds while visible. Every replacement read, including an automatic poll,
+hides the previous report and shows a data-free loading state. Filter controls
+keep focus and expanded intervals reopen on success. Denial, failure and session
+changes clear the report. The server-only client supplies application proof
 and the current session to `GET /v1/admin/operational-health`. Both responses
 are private and uncached. The backend checks live session validity and current
 administrator permission before querying telemetry and again before returning
@@ -387,19 +387,21 @@ primary deployment plus one of each in an isolated deployment, and uses a
 separate clock/retention deployment with a grantless read-only backend so
 retention and incident checks are not mixed with live history. Every process
 is launched by `run-with-operational-health-launch.mjs` from an isolated app
-root with no `.env` file, receives its own one-boot grant, and reaches its
-canonical origin through a loopback router. The runner also checks direct
+root with no `.env` file. Each producer receives its own one-boot grant;
+the clock reader receives neither a maintenance URL nor a grant. A loopback
+router serves both primary frontends at one canonical origin. The runner checks direct
 authorization and origin refusals, authenticated out-of-roster coverage, and
 runs `frontend/playwright.operational-health.config.ts` for the browser
 timeline, keyboard, focus, refresh and cross-window checks.
 
 The runner builds nothing. Prepare the backend Release assembly and the
 frontend production build first (`dotnet build -c Release` in `backend/` and
-`npm run build` in `frontend/`), and make Docker, Node.js 26 and Chromium
-available. Sanitized evidence is written under a temporary artifact directory
-and printed at the end; seed passwords, cookies, collector credentials and
-launch proofs are never written there. The runner removes its container,
-processes and temporary app roots on success, failure and interrupt.
+`npm run build` in `frontend/`), and make local Linux Docker with host
+networking, readable `/proc`, Node.js 26 and Chromium available. The runner
+checks each child’s published database target and listener ownership, refuses
+outbound mail at a loopback proxy and retains only a structured report.
+It removes its containers, processes and temporary app roots on success,
+failure and interrupt. Unverified cleanup makes the run fail.
 
 ## CI
 

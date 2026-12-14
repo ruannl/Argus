@@ -142,7 +142,8 @@ describe("operational health", () => {
     const intervalSummary = screen.getAllByText(/Intervals ·/)[0];
     const details = intervalSummary.closest("details");
     expect(details).not.toBeNull();
-    details!.open = true;
+    fireEvent.click(intervalSummary);
+    fireEvent(details!, new Event("toggle"));
     const service = screen.getByLabelText("Failure service");
     service.focus();
 
@@ -150,14 +151,24 @@ describe("operational health", () => {
     fetch.mockReturnValueOnce(pending.promise);
     await act(() => vi.advanceTimersByTimeAsync(15000));
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(screen.getByText(/deployment-one/)).toBeVisible();
-    expect(details!.open).toBe(true);
+    expect(screen.getByText(/Loading operational health/)).toBeVisible();
+    expect(screen.queryByText(/deployment-one/)).toBeNull();
+    expect(screen.queryByText(/Intervals ·/)).toBeNull();
     expect(document.activeElement).toBe(service);
 
     await act(async () => pending.resolve(Response.json(sample)));
     expect(screen.getByText(/deployment-one/)).toBeVisible();
-    expect(details!.open).toBe(true);
+    expect(screen.getAllByText(/Intervals ·/)[0].closest("details")!.open).toBe(true);
     expect(document.activeElement).toBe(service);
+
+    const denied = Promise.withResolvers<Response>();
+    fetch.mockReturnValueOnce(denied.promise);
+    await act(() => vi.advanceTimersByTimeAsync(15000));
+    expect(screen.getByText(/Loading operational health/)).toBeVisible();
+    expect(screen.queryByText(/deployment-one/)).toBeNull();
+    await act(async () => denied.resolve(new Response(null, { status: 403 })));
+    expect(screen.getByText("Administrator access denied.")).toBeVisible();
+    expect(screen.queryByText(/deployment-one/)).toBeNull();
   });
 
   it("hides the current report during a manual refresh and after it fails", async () => {

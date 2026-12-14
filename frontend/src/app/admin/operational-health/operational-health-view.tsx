@@ -38,7 +38,13 @@ function intervalLabel(kind: string) {
   return kind === name ? label : `Outside roster · ${label}`;
 }
 
-function Sources({ data }: { data: Snapshot }) {
+type ReportProps = {
+  data: Snapshot;
+  expanded: ReadonlySet<string>;
+  toggle: (key: string, open: boolean) => void;
+};
+
+function Sources({ data, expanded, toggle }: ReportProps) {
   const partial = data.sources.some(
     (source) =>
       source.roster !== "expected" ||
@@ -83,7 +89,13 @@ function Sources({ data }: { data: Snapshot }) {
           {source.service === "backend" && (
             <p>Database: {describeProbe(source.database, data.as_of)}</p>
           )}
-          <details className="mt-2">
+          <details
+            className="mt-2"
+            open={expanded.has(`${source.service}:${source.instance}`)}
+            onToggle={(event) =>
+              toggle(`${source.service}:${source.instance}`, event.currentTarget.open)
+            }
+          >
             <summary className="cursor-pointer font-bold focus-visible:outline-2">
               Intervals ·{" "}
               {[...new Set(source.intervals.map((span) => intervalLabel(span.kind)))].join(", ")}
@@ -102,7 +114,7 @@ function Sources({ data }: { data: Snapshot }) {
   );
 }
 
-function Report({ data }: { data: Snapshot }) {
+function Report({ data, expanded, toggle }: ReportProps) {
   const imports = data.imports;
   const history =
     data.sources.some((source) => source.last_observed) ||
@@ -122,7 +134,7 @@ function Report({ data }: { data: Snapshot }) {
         Window (UTC): {data.from} – {data.to} (end excluded)
       </p>
       {!history && <p className={card}>No history. Earlier activity is unknown.</p>}
-      <Sources data={data} />
+      <Sources data={data} expanded={expanded} toggle={toggle} />
       <section>
         <h2 className={heading}>Observed operations</h2>
         <p>
@@ -210,6 +222,16 @@ function Report({ data }: { data: Snapshot }) {
 export default function OperationalHealthView() {
   const [filters, setFilters] = useState<Filters>(initial);
   const [result, setResult] = useState<Result>("loading");
+  const [expanded, setExpanded] = useState(new Set<string>());
+  function toggle(key: string, open: boolean) {
+    setExpanded((current) => {
+      if (current.has(key) === open) return current;
+      const next = new Set(current);
+      if (open) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }
   const waitingForSession = useRef(false);
   function change(update: Partial<Filters>) {
     setResult(waitingForSession.current ? "session_changed" : "loading");
@@ -223,14 +245,11 @@ export default function OperationalHealthView() {
       active = undefined;
       setResult(next);
     }
-    async function read(preserve = false) {
+    async function read() {
       if (suspended || waitingForSession.current || active) return;
       const request = new AbortController();
       active = request;
-      // An automatic poll keeps the current authorized report (and the DOM
-      // state around it) until the replacement arrives. A change the user
-      // initiated clears it first, as do denial, failure and session change.
-      if (!preserve) setResult("loading");
+      setResult("loading");
       const params = new URLSearchParams();
       for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
       const timeout = window.setTimeout(() => request.abort(), 5000);
@@ -305,7 +324,7 @@ export default function OperationalHealthView() {
     window.addEventListener("pageshow", restore);
     window.addEventListener("focus", restore);
     document.addEventListener("visibilitychange", restore);
-    const timer = window.setInterval(() => void read(true), 15000);
+    const timer = window.setInterval(() => void read(), 15000);
     void read();
     return () => {
       active?.abort();
@@ -366,7 +385,7 @@ export default function OperationalHealthView() {
                 ? "Session changed. Sign in again to refresh this view."
                 : "Updated"}
       </p>
-      {data && <Report data={data} />}
+      {data && <Report data={data} expanded={expanded} toggle={toggle} />}
       {data?.next_cursor && (
         <button
           className="admin-secondary-action"

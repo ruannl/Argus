@@ -116,10 +116,11 @@ the general contract above.
 7. **Restart order and inventory are explicit deployment steps.** Reserve one
    new grant and start one new process per instance; never carry a grant
    across a restart or let an old process rediscover its predecessor. Keep one
-   instance reference per concurrent replica. Re-apply the authoritative
-   inventory generation before its effective window expires, and treat an
-   authenticated instance outside that roster as extra coverage rather than
-   evidence that an expected instance is healthy.
+   instance reference per concurrent replica. Issue a strictly higher inventory
+   generation with a renewed window before the current one expires, even if
+   membership is unchanged. Treat an authenticated instance outside that
+   roster as extra coverage rather than evidence that an expected instance
+   is healthy.
 8. **Disable and purge in stages.** To stop telemetry, remove the optional
    producer settings or grants and restart the affected servers; the customer
    application keeps serving. Use the restricted maintenance `reap` command

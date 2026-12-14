@@ -41,6 +41,7 @@ async function signIn(page: Page, email: string, password: string): Promise<void
   await page.waitForLoadState("networkidle");
   await page.getByLabel("Email", { exact: true }).fill(email);
   await page.getByLabel("Password", { exact: true }).fill(password);
+  if (process.env.ARGUS_OH_FORCE_FAILURE === "1") throw new Error("Forced filled-form failure");
   for (let attempt = 0; attempt < 3; attempt += 1) {
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     try {
@@ -72,6 +73,12 @@ function sleep(milliseconds: number): Promise<void> {
 }
 
 test.describe.configure({ mode: "default" });
+
+test("inspect rendered admin HTML after privacy samples", async ({ page }) => {
+  await signIn(page, adminEmail, adminPassword);
+  await openHealth(page);
+  await control("/inspect-html", { html: await page.content() });
+});
 
 test("real admin view, failure details, paging and direct denials", async ({ page, browser }) => {
   await signIn(page, adminEmail, adminPassword);
@@ -242,10 +249,13 @@ test("refresh states hide prior metrics and automatic polling preserves expansio
     await route.continue().catch(() => undefined);
   });
   await pollArrived.promise;
-  await expect(page.getByText(`Deployment: ${deployment}`)).toBeVisible();
-  expect(await details.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(true);
+  await expect(page.getByRole("status")).toHaveText("Loading operational health…");
+  await expect(page.getByText(`Deployment: ${deployment}`)).toHaveCount(0);
+  await expect(details).toHaveCount(0);
   expect(await service.evaluate((element) => element === document.activeElement)).toBe(true);
+  const replacement = page.waitForResponse("**/admin/operational-health/data*");
   releasePoll.resolve();
+  expect((await replacement).status()).toBe(200);
   await expect(page.getByRole("status")).toHaveText("Updated", { timeout: 60_000 });
   expect(await details.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(true);
   expect(await service.evaluate((element) => element === document.activeElement)).toBe(true);
@@ -267,6 +277,21 @@ test("refresh states hide prior metrics and automatic polling preserves expansio
   await page.getByRole("button", { name: "Refresh" }).click();
   await expect(page.getByRole("status")).toHaveText("Updated", { timeout: 60_000 });
   await expect(page.getByText(`Deployment: ${deployment}`)).toBeVisible();
+
+  await control("/admin-role", { enabled: false });
+  const denied = Promise.withResolvers<void>();
+  await page.route("**/admin/operational-health/data*", async (route) => {
+    await denied.promise;
+    await route.continue();
+  });
+  await expect(page.getByRole("status")).toHaveText("Loading operational health…");
+  await expect(page.getByText(`Deployment: ${deployment}`)).toHaveCount(0);
+  const denial = page.waitForResponse("**/admin/operational-health/data*");
+  denied.resolve();
+  expect((await denial).status()).toBe(403);
+  await expect(page.getByRole("status")).toHaveText("Administrator access denied.");
+  await expect(details).toHaveCount(0);
+  await control("/admin-role", { enabled: true });
 });
 
 test("cross-window session change clears prior data and a new session can render again", async ({
@@ -335,21 +360,34 @@ test("real cadence makes a completion visible within a minute and staleness only
     );
     expect(frontend2).toBeDefined();
   }
-  const lastObserved = Date.parse(frontend2!.last_observed);
-  expect(Number.isFinite(lastObserved)).toBe(true);
   await control("/stop-source", { service: "frontend", instance: "frontend-2" });
+  const stopped = await control<{ sources: Source[] }>("/sources");
+  const final = stopped.sources.find(
+    (source) => source.service === "frontend" && source.instance === "frontend-2",
+  );
+  const lastObserved = Date.parse(final!.last_observed);
+  expect(Number.isFinite(lastObserved)).toBe(true);
 
-  await sleep(Math.max(0, lastObserved + 100_000 - Date.now()));
-  await page.getByRole("button", { name: "Refresh" }).click();
-  await expect(page.getByRole("status")).toHaveText("Updated", { timeout: 60_000 });
+  async function refreshAt(age: number) {
+    await sleep(Math.max(0, lastObserved + age - Date.now()));
+    const response = page.waitForResponse("**/admin/operational-health/data*");
+    await page.getByRole("button", { name: "Refresh" }).click();
+    expect((await response).status()).toBe(200);
+    await expect(page.getByRole("status")).toHaveText("Updated");
+  }
+  await refreshAt(110_000);
   const card = sourceCard(page, "frontend", "frontend-2");
   const lastSealed = card.getByText(/Last sealed:/);
-  await expect(lastSealed).not.toContainText("Stale ·", { timeout: 5_000 });
+  await expect(lastSealed).toBeVisible();
+  await expect(lastSealed).not.toContainText(/Stale ·|Missing/);
+  const beforeAge = Date.now() - lastObserved;
+  expect(beforeAge).toBeLessThanOrEqual(120_000);
 
-  await sleep(Math.max(0, lastObserved + 123_000 - Date.now()));
-  await page.getByRole("button", { name: "Refresh" }).click();
-  await expect(page.getByRole("status")).toHaveText("Updated", { timeout: 60_000 });
+  await refreshAt(123_000);
   await expect(lastSealed).toContainText("Stale ·");
+  const afterAge = Date.now() - lastObserved;
+  expect(afterAge).toBeGreaterThan(120_000);
+  expect(afterAge).toBeLessThan(135_000);
   await expect(page.getByText(/Partial coverage/)).toBeVisible();
 
   await control("/start-source", { service: "frontend", instance: "frontend-2" });
@@ -361,8 +399,8 @@ test("real cadence makes a completion visible within a minute and staleness only
 
   const timing = {
     visibility_ms: visibility,
-    staleness_checked_before_ms: 110_000,
-    staleness_checked_after_ms: 123_000,
+    staleness_checked_before_ms: beforeAge,
+    staleness_checked_after_ms: afterAge,
   };
   console.log(`operational_health_timeline ${JSON.stringify(timing)}`);
 });

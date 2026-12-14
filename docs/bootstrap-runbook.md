@@ -161,10 +161,17 @@ node scripts/run-operational-health-tests.mjs
 ```
 
 It requires the backend Release assembly, the frontend production build,
-Docker, Node.js 26 and Chromium. It never reads `backend/.env`,
+local Linux Docker with host networking, readable `/proc` process and socket
+information, Node.js 26 and Chromium. It never reads `backend/.env`,
 `frontend/.env`, an ambient database URL or an existing listener. It creates
 separate primary, isolated and clock/retention deployments, and it removes
-its cluster and processes on success, failure or interrupt.
+its cluster and processes on success, failure or interrupt. It checks the
+published database endpoint against the container's system identifier and
+checks listener ownership before serving requests. The test launcher routes
+outbound HTTP(S) from the backend to a loopback refusal proxy. Registration
+must reach that proxy without establishing a tunnel to the mail service.
+The run fails if cleanup cannot be verified. The evidence folder contains
+only a structured report, not child output, browser snapshots or traces.
 
 ## Troubleshooting
 
