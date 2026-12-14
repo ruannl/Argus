@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import OperationalHealthView from "@/app/admin/operational-health/operational-health-view";
+import { announceSessionChange, SESSION_CHANGE_SIGNAL } from "@/lib/session-change-signal";
 import { sample } from "./sample";
+import { installSessionChangeChannel } from "../../../support/session-change-channel";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -95,16 +97,7 @@ describe("operational health", () => {
   });
 
   it("drops previous data on restore, session notification and failed refresh", async () => {
-    let notify: () => void = () => {};
-    vi.stubGlobal(
-      "BroadcastChannel",
-      class {
-        addEventListener(_event: string, callback: () => void) {
-          notify = callback;
-        }
-        close() {}
-      },
-    );
+    installSessionChangeChannel();
     const fetch = serve(sample);
     await screen.findByText(/deployment-one/);
     fireEvent(window, new Event("pagehide"));
@@ -113,10 +106,33 @@ describe("operational health", () => {
     fireEvent(window, new Event("pageshow"));
     await screen.findByText(/deployment-one/);
     fetch.mockRejectedValueOnce(new Error("sensitive"));
-    act(() => notify());
+    act(() => announceSessionChange(SESSION_CHANGE_SIGNAL.established));
     await waitFor(() => expect(screen.getByText(/Telemetry unavailable/)).toBeVisible());
     expect(screen.queryByText(/deployment-one/)).toBeNull();
     expect(screen.queryByText(/sensitive/)).toBeNull();
+  });
+
+  it("clears a delayed prior-session result when the replacement session is not an administrator", async () => {
+    const channel = installSessionChangeChannel();
+    const pending = Promise.withResolvers<Response>();
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    vi.stubGlobal("fetch", fetch);
+    render(<OperationalHealthView />);
+
+    expect(await screen.findByText(/Loading operational/)).toBeVisible();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    announceSessionChange(SESSION_CHANGE_SIGNAL.established);
+
+    expect(await screen.findByText("Administrator access denied.")).toBeVisible();
+    expect(channel.posted("argus-session-change")).toEqual([
+      { name: "argus-session-change", data: "session-established" },
+    ]);
+    await act(async () => pending.resolve(Response.json(sample)));
+    expect(screen.queryByText(/deployment-one/)).toBeNull();
+    expect(screen.getByText("Administrator access denied.")).toBeVisible();
   });
 
   it("polls in place every fifteen seconds with no stale fallback", async () => {

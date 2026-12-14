@@ -1156,7 +1156,8 @@ public sealed partial class OperationalHealthStore
                                                long monotonicMs,
                                                Func<ArgusDbContext, ClockOutcome, CancellationToken, Task<T>> project,
                                                Func<string, T> unavailable,
-                                               CancellationToken cancellationToken)
+                                               CancellationToken cancellationToken,
+                                               Func<ArgusDbContext, ClockOutcome, T, CancellationToken, Task<T>>? finalAdmission = null)
     {
         if (!_readGate.Wait(0))
         {
@@ -1203,6 +1204,11 @@ public sealed partial class OperationalHealthStore
 
             // A fresh statement, outside repeatable read, sees incidents or a
             // deployment change committed while the result was being built.
+            if (finalAdmission is not null)
+            {
+                return await finalAdmission(context, admission, result, token);
+            }
+
             return await SnapshotAllowedAsync(context, admission, token) ? result : unavailable("admission_changed");
         }
         catch (Exception exception) when (exception is NpgsqlException or TimeoutException || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)

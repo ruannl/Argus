@@ -97,18 +97,31 @@ public sealed class OperationalHealthReadTests : OperationalHealthTestBase
     }
 
     [Theory]
-    [InlineData("role", HttpStatusCode.Forbidden)]
-    [InlineData("revocation", HttpStatusCode.Unauthorized)]
-    [InlineData("expiry", HttpStatusCode.Unauthorized)]
-    [InlineData("binding", HttpStatusCode.ServiceUnavailable)]
-    [InlineData("version", HttpStatusCode.ServiceUnavailable)]
-    [InlineData("incident", HttpStatusCode.ServiceUnavailable)]
-    public async Task FreshAdmissionDiscardsAssembledPage(string change, HttpStatusCode status)
+    [InlineData("role", false, HttpStatusCode.Forbidden)]
+    [InlineData("role", true, HttpStatusCode.Forbidden)]
+    [InlineData("revocation", false, HttpStatusCode.Unauthorized)]
+    [InlineData("revocation", true, HttpStatusCode.Unauthorized)]
+    [InlineData("expiry", false, HttpStatusCode.Unauthorized)]
+    [InlineData("expiry", true, HttpStatusCode.Unauthorized)]
+    [InlineData("binding", false, HttpStatusCode.ServiceUnavailable)]
+    [InlineData("binding", true, HttpStatusCode.ServiceUnavailable)]
+    [InlineData("version", false, HttpStatusCode.ServiceUnavailable)]
+    [InlineData("version", true, HttpStatusCode.ServiceUnavailable)]
+    [InlineData("incident", false, HttpStatusCode.ServiceUnavailable)]
+    [InlineData("incident", true, HttpStatusCode.ServiceUnavailable)]
+    public async Task FinalAdmissionDiscardsAssembledFreshOrSavedPage(string change, bool savedCursor, HttpStatusCode status)
     {
         using KitFactory factory = new();
         bool changed = false;
+        bool armed = !savedCursor;
         using HttpClient client = await AdminClientAsync(factory, async () =>
         {
+            if (!armed)
+            {
+                return;
+            }
+
+            armed = false;
             await ExecuteAdminSqlAsync(change switch
             {
                 "role" => $"UPDATE customers SET is_admin=false WHERE id='{_customer}'",
@@ -121,7 +134,15 @@ public sealed class OperationalHealthReadTests : OperationalHealthTestBase
             changed = true;
         });
         await SeedHistoryAsync();
-        await RefusedAsync(client, status);
+        string suffix = "";
+        if (savedCursor)
+        {
+            JsonElement firstPage = await SnapshotAsync(client);
+            suffix = "?cursor=" + Uri.EscapeDataString(firstPage.GetProperty("next_cursor").GetString()!);
+            armed = true;
+        }
+
+        await RefusedAsync(client, status, suffix);
         Assert.True(changed);
         if (status == HttpStatusCode.ServiceUnavailable)
         {

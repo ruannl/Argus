@@ -49,6 +49,8 @@ internal sealed record HealthSnapshot(int Version,
                                       IReadOnlyList<HealthFailure> Failures,
                                       string? NextCursor);
 
+internal sealed record AdminSnapshotResult(string Status, HealthSnapshot? Snapshot);
+
 internal sealed record HealthSource(string Service,
                                     string Instance,
                                     string Roster,

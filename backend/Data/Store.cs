@@ -152,7 +152,7 @@ public sealed class Store(IDbContextFactory<ArgusDbContext> contextFactory)
         return (token, now.Add(SessionAbsoluteTtl));
     }
 
-    private const string LiveSession = """
+    internal const string LiveSession = """
         token_hash = {0} AND revoked_at IS NULL
         AND expires_at > NOW() AND last_seen_at > NOW() - INTERVAL '30 minutes'
         """;

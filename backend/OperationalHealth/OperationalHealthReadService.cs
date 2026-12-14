@@ -87,32 +87,75 @@ public sealed partial class OperationalHealthStore
     private const int PageSize = 25;
     private static readonly JsonSerializerOptions _projection = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, RespectRequiredConstructorParameters = true };
 
-    internal Task<HealthSnapshot?> ReadAdminSnapshotAsync(IQueryCollection values, string key, CancellationToken cancellationToken)
+    internal Task<AdminSnapshotResult> ReadAdminSnapshotAsync(IQueryCollection values,
+                                                               string key,
+                                                               string tokenHash,
+                                                               CancellationToken cancellationToken)
     {
         HealthQuery query = HealthQuery.Parse(values);
         string deployment = _deploymentReference ?? throw new InvalidOperationException();
         (DateTimeOffset Anchor, DateTimeOffset Observed, long Id)? cursor = query.Decode(deployment, key, values["cursor"].ToString());
 
-        return ReadSnapshotAsync<HealthSnapshot?>(Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, async (context, admission, token) =>
-        {
-            DateTimeOffset now = admission.DatabaseUtc!.Value;
-            DateTimeOffset cutoff = admission.Cutoff!.Value;
-            DateTimeOffset to = cursor?.Anchor ?? now;
-            if (to <= cutoff || to > now)
-            {
-                throw new InvalidHealthQueryException();
-            }
+        return ReadSnapshotAsync<AdminSnapshotResult>(Clock.GuardId,
+                                Clock.UtcNow,
+                                Clock.MonotonicMs,
+                                async (context, admission, token) =>
+                                {
+                                    DateTimeOffset now = admission.DatabaseUtc!.Value;
+                                    DateTimeOffset cutoff = admission.Cutoff!.Value;
+                                    DateTimeOffset to = cursor?.Anchor ?? now;
+                                    if (to <= cutoff || to > now)
+                                    {
+                                        throw new InvalidHealthQueryException();
+                                    }
 
-            DateTimeOffset from = to - query.Width < cutoff ? cutoff : to - query.Width;
-            RosterReport roster = await ProjectRosterAsync(context, admission, to, token);
-            List<HealthSource> sources = await SourcesAsync(context, admission, from, to, token);
-            HealthMetric[] metrics = await MetricsAsync(context, from, to, token);
-            ImportTotals imports = await ImportsAsync(context, from, to, token);
-            FailurePosition[] rows = await FailuresAsync(context, from, to, query, cursor?.Observed ?? to, cursor?.Id ?? long.MaxValue, token);
-            string? next = rows.Length > PageSize ? query.Encode(deployment, key, to, rows[PageSize - 1].Detail.ObservedAt, rows[PageSize - 1].Id) : null;
+                                    DateTimeOffset from = to - query.Width < cutoff ? cutoff : to - query.Width;
+                                    RosterReport roster = await ProjectRosterAsync(context, admission, to, token);
+                                    List<HealthSource> sources = await SourcesAsync(context, admission, from, to, token);
+                                    HealthMetric[] metrics = await MetricsAsync(context, from, to, token);
+                                    ImportTotals imports = await ImportsAsync(context, from, to, token);
+                                    FailurePosition[] rows = await FailuresAsync(context, from, to, query, cursor?.Observed ?? to, cursor?.Id ?? long.MaxValue, token);
+                                    string? next = rows.Length > PageSize ? query.Encode(deployment, key, to, rows[PageSize - 1].Detail.ObservedAt, rows[PageSize - 1].Id) : null;
 
-            return new(1, deployment, now, query.Window, from, to, roster.Membership, sources, metrics, imports, rows.Take(PageSize).Select(row => row.Detail).ToArray(), next);
-        }, _ => null, cancellationToken);
+                                    return new("ok", new(1, deployment, now, query.Window, from, to, roster.Membership, sources, metrics, imports, rows.Take(PageSize).Select(row => row.Detail).ToArray(), next));
+                                },
+                                _ => new("unavailable", null),
+                                cancellationToken,
+                                async (context, admission, snapshot, token) =>
+                                {
+                                    string status = await FinalAdminAdmissionAsync(context, admission, tokenHash, token);
+
+                                    return status == "allowed"
+                                        ? snapshot
+                                        : new(status, null);
+                                });
+    }
+
+    private Task<string> FinalAdminAdmissionAsync(ArgusDbContext context,
+                                                   ClockOutcome admission,
+                                                   string tokenHash,
+                                                   CancellationToken cancellationToken)
+    {
+        string liveSession = Store.LiveSession;
+
+        return ReadValueAsync<string>(context, $$"""
+            WITH live_session AS (
+                SELECT customer_id FROM sessions WHERE {{liveSession}}
+            )
+            SELECT CASE
+                WHEN NOT EXISTS (
+                    SELECT FROM {{_schema}}.runtime_status r CROSS JOIN {{_schema}}.clock_state c
+                     WHERE r.deployment_ref = {1} AND r.schema_version = 1 AND c.singleton AND NOT c.incident
+                       AND c.fence >= {2} AND (c.coverage_floor IS NULL OR c.coverage_floor <= {2}))
+                    THEN 'unavailable'
+                WHEN NOT EXISTS (SELECT FROM live_session) THEN 'unauthorized'
+                WHEN NOT EXISTS (
+                    SELECT FROM customers c JOIN live_session s ON s.customer_id = c.id
+                     WHERE c.is_admin)
+                    THEN 'forbidden'
+                ELSE 'allowed'
+            END
+            """, [tokenHash, _deploymentReference!, admission.DatabaseUtc!.Value], cancellationToken);
     }
 
     private static T Projection<T>(string json) => JsonSerializer.Deserialize<T>(json, _projection) ?? throw new InvalidOperationException();

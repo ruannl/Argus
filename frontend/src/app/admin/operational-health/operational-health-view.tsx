@@ -1,7 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { categories, isSnapshot, operations, type Snapshot, windows } from "./contract";
+import {
+  isSessionChangeSignal,
+  SESSION_CHANGE_CHANNEL,
+  SESSION_CHANGE_EVENT,
+  SESSION_CHANGE_SIGNAL,
+} from "@/lib/session-change-signal";
 
 type Source = Snapshot["sources"][number];
 type Filters = {
@@ -11,7 +17,7 @@ type Filters = {
   category: string;
   cursor: string;
 };
-type Result = Snapshot | "loading" | "denied" | "unavailable";
+type Result = Snapshot | "loading" | "denied" | "unavailable" | "session_changed";
 const initial = { window: "1h", service: "", operation: "", category: "", cursor: "" };
 const card = "mt-3 rounded-lg border border-[var(--line)] p-3";
 const heading = "mt-6 text-xl font-bold";
@@ -204,20 +210,21 @@ function Report({ data }: { data: Snapshot }) {
 export default function OperationalHealthView() {
   const [filters, setFilters] = useState<Filters>(initial);
   const [result, setResult] = useState<Result>("loading");
+  const waitingForSession = useRef(false);
   function change(update: Partial<Filters>) {
-    setResult("loading");
+    setResult(waitingForSession.current ? "session_changed" : "loading");
     setFilters({ ...filters, cursor: "", ...update });
   }
   useEffect(() => {
     let active: AbortController | undefined;
-    let suspended = document.hidden;
-    function clear() {
+    let suspended = document.hidden || waitingForSession.current;
+    function clear(next: "loading" | "session_changed" = "loading") {
       active?.abort();
       active = undefined;
-      setResult("loading");
+      setResult(next);
     }
     async function read() {
-      if (suspended || active) return;
+      if (suspended || waitingForSession.current || active) return;
       const request = new AbortController();
       active = request;
       setResult("loading");
@@ -255,13 +262,42 @@ export default function OperationalHealthView() {
       clear();
     }
     function restore() {
+      if (waitingForSession.current) {
+        suspended = document.hidden;
+        clear("session_changed");
+        return;
+      }
+
       clear();
       suspended = document.hidden;
       void read();
     }
-    const channel =
+    function receiveSessionChange(value: unknown) {
+      if (!isSessionChangeSignal(value)) return;
+
+      if (value === SESSION_CHANGE_SIGNAL.invalidated) {
+        waitingForSession.current = true;
+        suspended = true;
+        clear("session_changed");
+        return;
+      }
+
+      waitingForSession.current = false;
+      restore();
+    }
+    function receiveSessionMessage(event: MessageEvent<unknown>) {
+      receiveSessionChange(event.data);
+    }
+    function receiveLocalSessionMessage(event: Event) {
+      if (event instanceof CustomEvent) receiveSessionChange(event.detail);
+    }
+    const authChannel =
       typeof BroadcastChannel === "function" ? new BroadcastChannel("next-auth") : null;
-    channel?.addEventListener("message", restore);
+    const sessionChannel =
+      typeof BroadcastChannel === "function" ? new BroadcastChannel(SESSION_CHANGE_CHANNEL) : null;
+    authChannel?.addEventListener("message", restore);
+    sessionChannel?.addEventListener("message", receiveSessionMessage);
+    window.addEventListener(SESSION_CHANGE_EVENT, receiveLocalSessionMessage);
     window.addEventListener("pagehide", suspend);
     window.addEventListener("pageshow", restore);
     window.addEventListener("focus", restore);
@@ -272,11 +308,15 @@ export default function OperationalHealthView() {
       active?.abort();
       active = undefined;
       window.clearInterval(timer);
+      authChannel?.removeEventListener("message", restore);
+      sessionChannel?.removeEventListener("message", receiveSessionMessage);
+      window.removeEventListener(SESSION_CHANGE_EVENT, receiveLocalSessionMessage);
       window.removeEventListener("pagehide", suspend);
       window.removeEventListener("pageshow", restore);
       window.removeEventListener("focus", restore);
       document.removeEventListener("visibilitychange", restore);
-      channel?.close();
+      authChannel?.close();
+      sessionChannel?.close();
     };
   }, [filters]);
 
@@ -319,7 +359,9 @@ export default function OperationalHealthView() {
             ? "Administrator access denied."
             : result === "unavailable"
               ? "Telemetry unavailable."
-              : "Updated"}
+              : result === "session_changed"
+                ? "Session changed. Sign in again to refresh this view."
+                : "Updated"}
       </p>
       {data && <Report data={data} />}
       {data?.next_cursor && (

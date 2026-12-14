@@ -8,8 +8,8 @@ import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
 import AppShell from "@/components/app-shell";
+import SessionLogoutForm from "@/components/session-logout-form";
 import WorkspaceExpired from "@/components/workspace-expired";
-import { endSessionAction } from "@/lib/server/account-actions";
 import {
   getCurrentAccount,
   listCategories,
@@ -159,14 +159,7 @@ function ProfileSection({ account }: { account: CurrentAccount }) {
             Admin
           </Link>
         ) : null}
-        <form action={endSessionAction}>
-          <button
-            className="inline-flex items-center justify-center rounded-full border border-line px-5 py-2.5 text-sm font-bold text-ink transition hover:border-ink hover:text-ink"
-            type="submit"
-          >
-            Log out
-          </button>
-        </form>
+        <SessionLogoutForm buttonClassName="inline-flex items-center justify-center rounded-full border border-line px-5 py-2.5 text-sm font-bold text-ink transition hover:border-ink hover:text-ink" />
       </div>
 
       <p className="mt-6 text-sm leading-6 text-muted">

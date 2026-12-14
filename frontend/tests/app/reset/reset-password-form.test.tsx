@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/server/account-actions", () => ({
   resetPasswordAction: vi.fn(),
@@ -8,6 +8,7 @@ vi.mock("@/lib/server/account-actions", () => ({
 
 import ResetPasswordForm from "@/app/reset/reset-password-form";
 import { resetPasswordAction } from "@/lib/server/account-actions";
+import { installSessionChangeChannel } from "../../support/session-change-channel";
 
 const deliveryId = "c".repeat(32);
 const password = "a compliant password";
@@ -23,11 +24,14 @@ function renderForm(hasValidToken = true) {
 }
 
 describe("reset password form", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   beforeEach(() => {
     vi.mocked(resetPasswordAction).mockReset();
   });
 
   it("submits the delivery identifier and keeps the token in the page cookie", async () => {
+    const channel = installSessionChangeChannel();
     vi.mocked(resetPasswordAction).mockResolvedValue({
       ok: true,
       message: successMessage,
@@ -44,6 +48,9 @@ describe("reset password form", () => {
     expect(resetPasswordAction).toHaveBeenCalledWith(password, deliveryId);
     expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
     expect(screen.queryByRole("button", { name: "Reset password" })).not.toBeInTheDocument();
+    expect(channel.posted("argus-session-change")).toEqual([
+      { name: "argus-session-change", data: "session-invalidated" },
+    ]);
   });
 
   it("shows the invalid-link copy instead of a form when the cookie is absent", () => {

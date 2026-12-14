@@ -46,13 +46,20 @@ internal static class OperationalHealthReadEndpoints
                 return Results.StatusCode(503);
             }
 
-            HealthSnapshot? snapshot = await store.ReadAdminSnapshotAsync(context.Request.Query, settings.ApiSecret, deadline.Token);
-            if (snapshot is null)
+            AdminSnapshotResult result = await store.ReadAdminSnapshotAsync(context.Request.Query, settings.ApiSecret, hash, deadline.Token);
+            if (result.Status == "unauthorized")
             {
-                return Results.StatusCode(503);
+                return Errors.Unauthorized();
             }
 
-            return await DenialAsync() ?? Results.Json(snapshot);
+            if (result.Status == "forbidden")
+            {
+                return Results.StatusCode(403);
+            }
+
+            return result.Status == "ok" && result.Snapshot is { } snapshot
+                ? Results.Json(snapshot)
+                : Results.StatusCode(503);
         }
         catch (InvalidHealthQueryException)
         {
