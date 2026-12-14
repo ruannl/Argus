@@ -1,103 +1,178 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
 namespace argus.Server.OperationalHealth;
 
-/// <summary>
-/// Activates this backend process once with the launch proof issued before the
-/// spawn, then keeps the process-local worker alive. A missing or incompatible
-/// telemetry schema never prevents customer startup: activation failure is
-/// logged in a fixed category and the host continues.
-/// </summary>
-public sealed class OperationalHealthHostedService : BackgroundService
+/// <summary>One asynchronous worker for this serving process; it owns all telemetry I/O.</summary>
+internal sealed class OperationalHealthHostedService(OperationalHealthSettings settings,
+                                                      OperationalHealthStore store,
+                                                      IOperationalHealthClock clock,
+                                                      OperationalHealthObservations observations,
+                                                      OperationalHealthProbes probes,
+                                                      ILogger<OperationalHealthHostedService> logger) : BackgroundService
 {
-    private readonly OperationalHealthSettings _settings;
-    private readonly OperationalHealthStore _store;
-    private readonly IOperationalHealthClock _clock;
-    private readonly ILogger _logger;
-
-    public OperationalHealthHostedService(OperationalHealthSettings settings,
-                                          OperationalHealthStore store,
-                                          IOperationalHealthClock clock,
-                                          ILogger<OperationalHealthHostedService> logger)
-    {
-        _settings = settings;
-        _store = store;
-        _clock = clock;
-        _logger = logger;
-    }
+    private static readonly JsonSerializerOptions _json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+    private static readonly TimeSpan _cadence = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan _ioBudget = TimeSpan.FromSeconds(5);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
         {
-            while (!stoppingToken.IsCancellationRequested)
+            long activationBegan = clock.MonotonicMs;
+            while (!stoppingToken.IsCancellationRequested && clock.MonotonicMs - activationBegan < OperationalHealthNames.LaunchGrantLifetime.TotalMilliseconds)
             {
-                ActivationOutcome outcome = await _store.ActivateAsync(
-                    OperationalHealthNames.ServiceBackend,
-                    _settings.Instance,
-                    _settings.LaunchGeneration,
-                    _settings.LaunchEpoch,
-                    _settings.LaunchProof!,
-                    _clock.GuardId,
-                    _clock.UtcNow,
-                    _clock.MonotonicMs,
-                    stoppingToken);
-
-                if (outcome.Status == "active")
+                using CancellationTokenSource deadline = Deadline(stoppingToken);
+                ActivationOutcome? outcome = null;
+                try
                 {
-                    _logger.LogInformation("operational_health backend activation active");
+                    outcome = await store.ActivateAsync(OperationalHealthNames.ServiceBackend, settings.Instance, settings.LaunchGeneration,
+                                                        settings.LaunchEpoch, settings.LaunchProof!, clock.GuardId, clock.UtcNow, clock.MonotonicMs, deadline.Token);
+                }
+                catch (Exception) when (!stoppingToken.IsCancellationRequested)
+                {
+                    // The reply may have been lost. Retry only this immutable grant.
+                }
+
+                if (outcome?.Status == "active")
+                {
                     await WorkerLoopAsync(stoppingToken);
                     return;
                 }
 
-                if (outcome.Status == "unavailable" && outcome.Reason == "qualifying")
+                if (outcome is not null && outcome.Status != "unavailable")
                 {
-                    await Task.Delay(OperationalHealthNames.ClockQualification, stoppingToken);
-                    continue;
+                    break;
                 }
 
-                _logger.LogWarning("operational_health backend activation unavailable: {Reason}", outcome.Reason);
-                return;
+                await Task.Delay(outcome?.Reason == "qualifying" ? OperationalHealthNames.ClockQualification : _ioBudget, stoppingToken);
             }
+
+            logger.LogWarning("operational_health backend activation unavailable");
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
         }
-        catch (Exception exception)
+        catch (Exception)
         {
-            _logger.LogWarning("operational_health backend activation failed: {Category}", exception.GetType().Name);
+            logger.LogWarning("operational_health backend worker unavailable");
         }
     }
 
     private async Task WorkerLoopAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        // Acknowledgement starts the coverage floor. Buffered earlier attempts
+        // are never presented as covered time, even at equal clock precision.
+        DateTimeOffset start = observations.BeginCoverage();
+        long previousTick = clock.MonotonicMs;
+        long nextProbe = previousTick + 20_000;
+        long nextReap = previousTick + 60_000;
+        long sequence = 0;
+        using PeriodicTimer timer = new(_cadence);
+        await probes.RunAsync(observations, stoppingToken);
+
+        while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            try
+            (DateTimeOffset end, OperationalObservation[] accepted, string disposition) = observations.Seal(start);
+            long tick = clock.MonotonicMs;
+            if (end <= start || end - start > TimeSpan.FromMinutes(5) ||
+                Math.Abs((end - start).TotalMilliseconds - (tick - previousTick)) > OperationalHealthNames.ClockDisagreementTolerance.TotalMilliseconds)
             {
-                ReapOutcome outcome = await _store.ReapAsync(
-                    _clock.GuardId,
-                    _clock.UtcNow,
-                    _clock.MonotonicMs,
-                    OperationalHealthNames.MaxReapBatch,
-                    stoppingToken);
-                if (outcome.Status == "unavailable" && outcome.Reason == "qualifying")
+                observations.Queue.MarkInterrupted();
+            }
+            else
+            {
+                if (tick - previousTick > _cadence.TotalMilliseconds + 2000)
                 {
-                    await Task.Delay(OperationalHealthNames.ClockQualification, stoppingToken);
-                    continue;
+                    disposition = OperationalHealthNames.DispositionPartial;
+                }
+
+                if (!await AppendAsync(++sequence, start, end, accepted, disposition, stoppingToken))
+                {
+                    observations.Queue.MarkInterrupted();
                 }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+
+            if (end > start)
             {
-                return;
-            }
-            catch (Exception exception)
-            {
-                _logger.LogWarning("operational_health background reap failed: {Category}", exception.GetType().Name);
+                start = end;
+                previousTick = tick;
             }
 
-            // Observation producers and sealed-slice dispatch arrive with
-            // phase 2. The host-owned worker seam exists now so a producer can
-            // never run during build, parser or maintenance work.
-            await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
+            if (tick >= nextProbe)
+            {
+                nextProbe = tick + 20_000;
+                await probes.RunAsync(observations, stoppingToken);
+            }
+
+            if (tick >= nextReap)
+            {
+                nextReap = tick + 60_000;
+                await ReapAsync(stoppingToken);
+            }
         }
+    }
+
+    private async Task<bool> AppendAsync(long sequence,
+                                         DateTimeOffset start,
+                                         DateTimeOffset end,
+                                         OperationalObservation[] items,
+                                         string disposition,
+                                         CancellationToken stoppingToken)
+    {
+        try
+        {
+            string json = JsonSerializer.Serialize(items, _json);
+            string envelope = JsonSerializer.Serialize(new { sequence, start, end, disposition, items }, _json);
+            string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(envelope)));
+            using CancellationTokenSource deadline = Deadline(stoppingToken);
+            BatchOutcome outcome = await store.AppendBatchAsync(OperationalHealthNames.ServiceBackend, settings.Instance, settings.LaunchEpoch,
+                                                                settings.LaunchProof!, sequence, start, end, items.Length, disposition, hash, json,
+                                                                clock.GuardId, clock.UtcNow, clock.MonotonicMs, deadline.Token);
+            if (outcome.Status is not ("accepted" or "duplicate"))
+            {
+                string category = outcome.Reason switch
+                {
+                    "before_activation" => "before_activation",
+                    "outside_retention" => "outside_retention",
+                    "invalid_observation" => "invalid_observation",
+                    "qualifying" or "invalid_bracket" => "clock_unqualified",
+                    "forward" or "backward" or "disagreement" or "incident" => "clock_discontinuity",
+                    "not_active" => "not_active",
+                    _ => "refused",
+                };
+                logger.LogWarning("operational_health backend slice unavailable category={Category}", category);
+            }
+
+            return outcome.Status is "accepted" or "duplicate";
+        }
+        catch (Exception) when (!stoppingToken.IsCancellationRequested)
+        {
+            // The next slice discloses a gap; never overwrite a possibly committed slice.
+            logger.LogWarning("operational_health backend slice unavailable category=store_failure");
+            return false;
+        }
+    }
+
+    private async Task ReapAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            using CancellationTokenSource deadline = Deadline(stoppingToken);
+            await store.ReapAsync(clock.GuardId, clock.UtcNow, clock.MonotonicMs, OperationalHealthNames.MaxReapBatch, deadline.Token);
+        }
+        catch (Exception) when (!stoppingToken.IsCancellationRequested)
+        {
+            // Retention reads enforce the cutoff even if cleanup is delayed.
+        }
+    }
+
+    private static CancellationTokenSource Deadline(CancellationToken stoppingToken)
+    {
+        CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        deadline.CancelAfter(_ioBudget);
+
+        return deadline;
     }
 }

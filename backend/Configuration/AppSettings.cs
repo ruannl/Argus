@@ -29,6 +29,7 @@ public sealed class AppSettings
     public long? OperationalHealthLaunchGeneration { get; init; }
     public Guid? OperationalHealthLaunchEpoch { get; init; }
     public string? OperationalHealthFrontendCredentials { get; init; }
+    public string? OperationalHealthPingOrigin { get; init; }
 
     [SuppressMessage("Major Code Smell", "S1075",
         Justification = "Local development default; ARGUS_DATABASE_URL overrides it.")]
@@ -133,6 +134,7 @@ public sealed class AppSettings
             OperationalHealthLaunchGeneration = operationalHealthLaunchGeneration,
             OperationalHealthLaunchEpoch = operationalHealthLaunchEpoch,
             OperationalHealthFrontendCredentials = Raw("OPERATIONAL_HEALTH_FRONTEND_CREDENTIALS"),
+            OperationalHealthPingOrigin = Raw("OPERATIONAL_HEALTH_PING_ORIGIN"),
         };
     }
 

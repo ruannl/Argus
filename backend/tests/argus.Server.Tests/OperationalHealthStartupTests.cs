@@ -1,9 +1,12 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
 using argus.Server.Configuration;
 using argus.Server.Data;
 using argus.Server.OperationalHealth;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -197,6 +200,107 @@ public sealed class OperationalHealthStartupTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ServingWorkerActivatesOnceAndPersistsBusinessAndDatabaseProbeObservations()
+    {
+        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
+        await DatabaseRoleFixture.EnsureAsync(databaseUrl);
+        await using NpgsqlConnection admin = await DisposableTestCluster.OpenVerifiedAdminAsync(databaseUrl);
+        await using NpgsqlCommand command = admin.CreateCommand();
+        command.CommandText = $"CREATE SCHEMA {Schema} AUTHORIZATION {DatabaseIsolationContract.OwnerRole}";
+        await command.ExecuteNonQueryAsync();
+        string maintenance = DatabaseRoleFixture.AppendRole(DatabaseRoleFixture.MigratorUrl(databaseUrl), DatabaseIsolationContract.OwnerRole);
+        await OperationalHealthStore.InstallAsync(maintenance, Schema, "startup-test");
+        OperationalHealthStore issuer = new(maintenance, Schema, "startup-test");
+        LaunchGrant grant = await issuer.ReserveLaunchAsync("backend", "backend-1", OperationalHealthNames.LaunchGrantLifetime);
+        Environment.SetEnvironmentVariable("ARGUS_OPERATIONAL_HEALTH_LAUNCH_PROOF", grant.Proof);
+        Environment.SetEnvironmentVariable("ARGUS_OPERATIONAL_HEALTH_LAUNCH_GENERATION", grant.Generation.ToString(CultureInfo.InvariantCulture));
+        Environment.SetEnvironmentVariable("ARGUS_OPERATIONAL_HEALTH_LAUNCH_EPOCH", grant.Epoch.ToString("D"));
+
+        using KitFactory factory = new();
+        using HttpClient client = factory.CreateClient();
+        using CancellationTokenSource limit = new(TimeSpan.FromSeconds(35));
+        // A committed activation row is visible before its acknowledgement
+        // returns to the process. A retained probe proves that the worker has
+        // received that acknowledgement and started sealing live windows.
+        command.CommandText = $"""
+            SELECT count(*) FROM {Schema}.observation
+             WHERE service = 'backend' AND instance_ref = 'backend-1'
+               AND boundary = 'database_probe' AND operation = 'health.database' AND outcome = 'success'
+            """;
+        await WaitForCountAsync(command, 1, limit.Token);
+
+        // Create and use a real session after the backend acknowledges its grant.
+        await AssertBusinessRoutesAsync(factory, client, HttpStatusCode.Conflict);
+        limit.CancelAfter(TimeSpan.FromSeconds(25));
+        command.CommandText = $"""
+            SELECT count(DISTINCT boundary) FROM {Schema}.observation
+             WHERE service = 'backend' AND instance_ref = 'backend-1'
+               AND ((boundary = 'backend_rest' AND operation = 'account.current' AND outcome = 'success')
+                 OR (boundary = 'database_probe' AND operation = 'health.database' AND outcome = 'success'))
+            """;
+        try
+        {
+            await WaitForCountAsync(command, 2, limit.Token);
+        }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested)
+        {
+            command.CommandText = $"""
+                SELECT concat((SELECT count(*) FROM {Schema}.coverage_status), ':',
+                       coalesce((SELECT string_agg(DISTINCT concat_ws('/', boundary, operation, outcome), ',') FROM {Schema}.observation), 'none'))
+                """;
+            string[] sliceNotices = factory.LogCapture.Snapshot().Where(line => line.Contains("operational_health backend slice unavailable", StringComparison.Ordinal)).ToArray();
+            Assert.Fail("Observed coverage slice count and typed outcomes: " + (string?)await command.ExecuteScalarAsync() + ". Notices: " + string.Join(", ", sliceNotices));
+        }
+    }
+
+    [Fact]
+    public async Task FinanceGuardKeepsItsPublicErrorWhenTheRequestIsAborted()
+    {
+        using KitFactory factory = new();
+        using var server = factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            services.AddSingleton<IStartupFilter, AbortFinanceRequest>()));
+        using HttpClient client = server.CreateClient();
+        await AssertBusinessRoutesAsync(factory, client, HttpStatusCode.ServiceUnavailable);
+        OperationalHealthObservations sink = server.Services.GetRequiredService<OperationalHealthObservations>();
+        sink.Queue.Drain(OperationalHealthNames.MaxObservationsPerSlice);
+
+        using HttpResponseMessage response = await client.GetAsync("/v1/finance/accounts");
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal("internal_server_error", (await ReadJsonAsync(response)).GetProperty("error").GetString());
+        Assert.Contains(factory.LogCapture.Snapshot(), line => line.Contains("finance_operation_failed", StringComparison.Ordinal));
+        OperationalObservation row = Assert.Single(sink.Queue.Drain(OperationalHealthNames.MaxObservationsPerSlice));
+        Assert.Equal("accounts.list", row.Operation);
+        Assert.Equal("cancelled", row.Outcome);
+        Assert.Null(row.Status);
+        Assert.Null(row.FailureCategory);
+    }
+
+    private sealed class AbortFinanceRequest : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use(async (context, invoke) =>
+            {
+                if (context.Request.Path == "/v1/finance/accounts")
+                {
+                    context.RequestAborted = new CancellationToken(true);
+                }
+
+                await invoke();
+            });
+            next(app);
+        };
+    }
+
+    private static async Task WaitForCountAsync(NpgsqlCommand command, long expected, CancellationToken cancellationToken)
+    {
+        while ((long)(await command.ExecuteScalarAsync(cancellationToken))! < expected)
+        {
+            await Task.Delay(50, cancellationToken);
+        }
+    }
+
+    [Fact]
     public async Task AuthorizedBusinessRouteStillWorksWithTelemetryEnabled()
     {
         using var factory = new KitFactory();
@@ -269,10 +373,11 @@ public sealed class OperationalHealthStartupTests : IAsyncLifetime
         HttpResponseMessage me = await client.GetAsync("/v1/me");
         Assert.Equal(HttpStatusCode.OK, me.StatusCode);
 
-        using var telemetry = new HttpRequestMessage(HttpMethod.Post, "/internal/operational-health/starts");
+        using var telemetry = new HttpRequestMessage(HttpMethod.Post, "https://localhost/internal/operational-health/starts");
         telemetry.Headers.Add(
             OperationalHealthNames.CredentialHeader,
             "startup-frontend-credential-0123456789");
+        telemetry.Headers.Add(Brand.OperationalHealthAssignmentHeader, "startup-test:frontend-1");
         telemetry.Content = new StringContent(
             """{"wire_version":1,"generation":1,"epoch":"00000000-0000-0000-0000-000000000001","proof":"startup-proof"}""",
             Encoding.UTF8,

@@ -1,5 +1,6 @@
 using argus.Server.Configuration;
 using argus.Server.Data;
+using argus.Server.OperationalHealth;
 using argus.Server.Security;
 using Npgsql;
 
@@ -92,7 +93,13 @@ public sealed class FinanceGuard(AppSettings settings, Store store, RateLimiter 
     /// plus the frozen 500 body. PostgreSQL exceptions are never logged whole:
     /// their Detail can echo user-supplied names or financial values.
     /// </summary>
-    public static async Task<IResult> GuardedAsync(Func<Task<IResult>> action, string operation, ILogger logger)
+    public static Task<IResult> GuardedAsync(Func<Task<IResult>> action, string operation, ILogger logger) =>
+        GuardedAsync(action, operation, logger, context: null);
+
+    internal static async Task<IResult> GuardedAsync(Func<Task<IResult>> action,
+                                                    string operation,
+                                                    ILogger logger,
+                                                    HttpContext? context)
     {
         try
         {
@@ -109,11 +116,13 @@ public sealed class FinanceGuard(AppSettings settings, Store store, RateLimiter 
         }
         catch (Exception exception) when (PersistenceErrors.FindPostgresException(exception) is { } postgres)
         {
+            BackendObservation.MarkRequestCancellation(context, exception);
             logger.LogError("finance_operation_failed operation={Operation} error_class={ErrorClass} sql_state={SqlState}", operation, "postgres", postgres.SqlState);
             return Errors.Internal();
         }
         catch (Exception exception)
         {
+            BackendObservation.MarkRequestCancellation(context, exception);
             logger.LogError("finance_operation_failed operation={Operation} error_class={ErrorClass}", operation, exception.GetType().Name);
             return Errors.Internal();
         }

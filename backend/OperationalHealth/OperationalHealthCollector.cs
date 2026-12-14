@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -7,8 +8,8 @@ namespace argus.Server.OperationalHealth;
 
 /// <summary>
 /// Private start and batch ingestion for frontend workers. The credential
-/// registry attaches one instance to each credential; service, deployment and
-/// instance are never accepted from the request body.
+/// registry attaches one instance to each credential. Activation also needs
+/// agreement with the producer's own assignment; it never selects storage.
 /// </summary>
 public sealed class OperationalHealthCollector
 {
@@ -53,10 +54,27 @@ public sealed class OperationalHealthCollector
             return Results.NotFound();
         }
 
+        // The private reverse proxy may terminate TLS on this host. Do not
+        // accept a caller-provided forwarded-scheme claim as transport proof.
+        if (!context.Request.IsHttps &&
+            (context.Connection.RemoteIpAddress is not { } address || !IPAddress.IsLoopback(address)))
+        {
+            return Results.NotFound();
+        }
+
         string? instance = Authenticate(context);
         if (instance is null)
         {
             return Results.Json(new { error = "unauthorized" }, statusCode: StatusCodes.Status401Unauthorized);
+        }
+
+        if (start &&
+            (!context.Request.Headers.TryGetValue(Brand.OperationalHealthAssignmentHeader, out var assignments) ||
+             assignments.Count != 1 || !string.Equals(assignments[0], $"{_settings.Deployment}:{instance}", StringComparison.Ordinal)))
+        {
+            // A copied but otherwise coherent credential and grant must not
+            // displace the current owner when the serving assignment differs.
+            return OutcomeResult("rejected", "assignment_mismatch");
         }
 
         if (!_requests.Wait(0))
@@ -233,24 +251,19 @@ public sealed class OperationalHealthCollector
 
         foreach (ObservationRequest observation in request.Observations)
         {
-            if (observation.Boundary is not (OperationalHealthNames.BoundaryFrontendOperation
-                                             or OperationalHealthNames.BoundaryFrontendCall)
-                || observation.Outcome is not (OperationalHealthNames.OutcomeSuccess
-                                               or OperationalHealthNames.OutcomeExpectedRefusal
-                                               or OperationalHealthNames.OutcomeSystemFailure
-                                               or OperationalHealthNames.OutcomeCancelled
-                                               or OperationalHealthNames.OutcomeUnknownCompletion)
-                || observation.Operation is null
-                || !OperationalHealthOperations.Frontend.Contains(observation.Operation)
+            if (observation.Operation is null or { Length: > 64 }
+                || !OperationalHealthOperations.FrontendAccepts(observation.Boundary, observation.Operation)
+                || !OperationalHealthOperations.FrontendCategoryFits(observation.Boundary, observation.Outcome, observation.FailureCategory)
                 || observation.ObservedAt is null
                 || observation.Status is < 100 or > 599
                 || observation.DurationMs is < 0 or > 86_400_000
-                || (observation.FailureCategory is not null
-                    && !OperationalHealthOperations.FailureCategories.Contains(observation.FailureCategory))
+                || (observation.Boundary == OperationalHealthNames.BoundaryFrontendDiagnostic
+                    && (observation.Status is not null || observation.DurationMs is not null))
+                || (observation.Boundary == OperationalHealthNames.BoundaryHttpProbe && observation.Status is not null)
                 || (observation.CorrelationRef is not null
-                    && !System.Text.RegularExpressions.Regex.IsMatch(
-                        observation.CorrelationRef,
-                        @"\A[A-Za-z0-9_-]{22,128}\z")))
+                    && (observation.Boundary != OperationalHealthNames.BoundaryFrontendCall ||
+                        observation.CorrelationRef.Length != 32 ||
+                        observation.CorrelationRef.Any(value => value is not (>= '0' and <= '9' or >= 'a' and <= 'f')))))
             {
                 return "invalid_observation";
             }

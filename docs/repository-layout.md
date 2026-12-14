@@ -276,11 +276,37 @@ Installation is deliberately ordered and uses two different authorities:
    the versioned tables and functions inside that namespace and gives
    `argus_runtime` only schema usage, telemetry reads and proof-checked function
    execution. It never creates the namespace and never grants database `CREATE`.
+   Re-run this explicit installer before enabling producers against a schema
+   installed by the earlier storage-only implementation.
 3. Before each serving process spawn, the launch supervisor runs
    `dotnet run -- operational-health reserve-launch <service> <instance>`. The
    command prints one one-boot proof plus its generation and epoch on stdout;
    that proof travels privately to the process and is never logged or committed.
    The process activates it once; a superseded or late start writes nothing.
+
+For an opt-in local or test launch, build the backend assembly and the frontend
+before supplying any launch proof. Then run
+`node scripts/run-with-operational-health-launch.mjs <backend|frontend> <instance> <port> [prebuilt-backend-assembly]`
+from the repository root with separately supplied server settings. The
+supervisor alone reads `ARGUS_OPERATIONAL_HEALTH_MAINTENANCE_DATABASE_URL`;
+the backend still uses its ordinary restricted `ARGUS_DATABASE_URL`. Each
+serving process receives only its own `ARGUS_OPERATIONAL_HEALTH_LAUNCH_PROOF`,
+`ARGUS_OPERATIONAL_HEALTH_LAUNCH_GENERATION` and
+`ARGUS_OPERATIONAL_HEALTH_LAUNCH_EPOCH`. A refused reservation starts the
+server without producer authority. Default launch commands remain unchanged.
+
+Set `ARGUS_OPERATIONAL_HEALTH_DEPLOYMENT` and assign a unique
+`ARGUS_OPERATIONAL_HEALTH_INSTANCE` to each serving process. The frontend
+sends batches only to `ARGUS_OPERATIONAL_HEALTH_COLLECTOR_ORIGIN`, using its
+own `ARGUS_OPERATIONAL_HEALTH_CREDENTIAL`. The backend's server-only
+`ARGUS_OPERATIONAL_HEALTH_FRONTEND_CREDENTIALS` maps credentials to frontend
+instances. Before activation, the collector checks that the frontend's
+configured deployment and instance match the collector deployment and the
+instance derived from the credential. That check cannot select a different
+storage scope. Use HTTPS off loopback. `ARGUS_OPERATIONAL_HEALTH_PING_ORIGIN`
+targets the process's own loopback listener; an absent or invalid target is
+not evidence of health. The backend independently checks its runtime
+database with a bounded, non-pooled `SELECT 1`.
 
 `operational-health apply-inventory`, `operational-health reap` and
 `operational-health resume-clock` require the same migrator/owner proof. Runtime
@@ -295,6 +321,20 @@ never use the application or session secret:
 | ------ | ----------------------------------------- | -------------------------------------------- |
 | POST   | `/internal/operational-health/starts`     | Activate one frontend launch proof           |
 | POST   | `/internal/operational-health/batches`    | Append one bounded frontend coverage slice   |
+| GET    | `/internal/operational-health/ping`       | Check the serving process without downstream I/O |
+
+Customer observations use fixed labels: backend routes declare them in endpoint
+metadata, and frontend actions, page data loads and server-only calls declare
+them at their owning boundary. These are separate measurements, not counts of
+unique customer actions. The frontend generates a fresh correlation reference
+per backend call, and the backend accepts it only after checking application
+trust. Static rendering, preflights, unmatched routes and telemetry routes do
+not count as customer operations. The existing public `/health` check is
+also excluded; the billing webhook has only a backend observation.
+Unattributed framework errors remain durationless diagnostics; probes and
+import milestones do not count as operation traffic. Statement inspection,
+preparation, the first acknowledged commit and a proven receipt replay
+are separate observations.
 
 Each report reads one consistent snapshot and checks the deployment, schema
 version and clock incident state again before returning data. The clock guard

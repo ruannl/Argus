@@ -41,7 +41,7 @@ public static class PdfParserChild
         }
         catch (Exception)
         {
-            await TryWriteAsync(output, new PdfChildResponse(false, ParserReasons.UnsupportedLayout, null));
+            await TryWriteAsync(output, new PdfChildResponse(false, ParserReasons.UnsupportedLayout, null) { InternalFailure = true });
             return 0;
         }
         finally

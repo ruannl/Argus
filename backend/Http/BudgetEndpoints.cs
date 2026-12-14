@@ -1,5 +1,6 @@
 using argus.Server.Budgets;
 using argus.Server.Data;
+using argus.Server.OperationalHealth;
 using argus.Server.Reporting;
 using argus.Server.Security;
 using Npgsql;
@@ -22,10 +23,10 @@ public sealed class BudgetApi(FinanceGuard guard,
 
     public void Map(WebApplication app)
     {
-        app.MapGet("/v1/finance/budgets", GetBudgetAsync);
-        app.MapPatch("/v1/finance/budgets", PatchBudgetAsync);
-        app.MapPost("/v1/finance/budgets/query", QueryBudgetAsync);
-        app.MapGet("/v1/finance/categories/{id:guid}/budget-impact", GetImpactAsync);
+        app.MapGet("/v1/finance/budgets", GetBudgetAsync).Observe("budgets.current");
+        app.MapPatch("/v1/finance/budgets", PatchBudgetAsync).Observe("budgets.update");
+        app.MapPost("/v1/finance/budgets/query", QueryBudgetAsync).Observe("budgets.query");
+        app.MapGet("/v1/finance/categories/{id:guid}/budget-impact", GetImpactAsync).Observe("budgets.category_impact");
     }
 
     private Task<(FinanceAuthority? Authority, IResult? Failure)> AuthenticateAsync(HttpContext context,
@@ -33,7 +34,7 @@ public sealed class BudgetApi(FinanceGuard guard,
         guard.AuthenticateAsync(context, cancellationToken);
 
     private Task<IResult> GetBudgetAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(() => FinanceGuard.ReadWithRetryAsync(async () =>
+        GuardedAsync(context, () => FinanceGuard.ReadWithRetryAsync(async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -50,7 +51,7 @@ public sealed class BudgetApi(FinanceGuard guard,
         }, "budgets_get", _logger, cancellationToken), "budgets_get");
 
     private Task<IResult> PatchBudgetAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -88,7 +89,7 @@ public sealed class BudgetApi(FinanceGuard guard,
     private Task<IResult> QueryBudgetAsync(HttpContext context, CancellationToken cancellationToken)
     {
         context.Request.EnableBuffering();
-        return GuardedAsync(() => FinanceGuard.ReadWithRetryAsync(async () =>
+        return GuardedAsync(context, () => FinanceGuard.ReadWithRetryAsync(async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -121,7 +122,7 @@ public sealed class BudgetApi(FinanceGuard guard,
     }
 
     private Task<IResult> GetImpactAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(() => FinanceGuard.ReadWithRetryAsync(async () =>
+        GuardedAsync(context, () => FinanceGuard.ReadWithRetryAsync(async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -150,7 +151,7 @@ public sealed class BudgetApi(FinanceGuard guard,
             };
         }, "categories_budget_impact", _logger, cancellationToken), "categories_budget_impact");
 
-    private async Task<IResult> GuardedAsync(Func<Task<IResult>> action, string operation)
+    private async Task<IResult> GuardedAsync(HttpContext context, Func<Task<IResult>> action, string operation)
     {
         try
         {
@@ -200,6 +201,7 @@ public sealed class BudgetApi(FinanceGuard guard,
         }
         catch (Exception exception) when (PersistenceErrors.FindPostgresException(exception) is { } postgres)
         {
+            BackendObservation.MarkRequestCancellation(context, exception);
             if (PersistenceErrors.IsRetryable(exception))
             {
                 _logger.LogWarning(
@@ -219,6 +221,7 @@ public sealed class BudgetApi(FinanceGuard guard,
         }
         catch (Exception exception)
         {
+            BackendObservation.MarkRequestCancellation(context, exception);
             _logger.LogError(
                 "finance_operation_failed operation={Operation} error_class={ErrorClass}",
                 operation,

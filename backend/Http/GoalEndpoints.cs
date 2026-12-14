@@ -1,6 +1,7 @@
 using System.Text;
 using argus.Server.Data;
 using argus.Server.Goals;
+using argus.Server.OperationalHealth;
 using Npgsql;
 
 namespace argus.Server.Http;
@@ -18,19 +19,19 @@ public sealed class GoalApi(FinanceGuard guard, GoalStore store, ILoggerFactory 
 
     public void Map(WebApplication app)
     {
-        app.MapGet("/v1/finance/goals", ListAsync);
-        app.MapGet("/v1/finance/goals/{id:guid}", GetAsync);
-        app.MapPost("/v1/finance/goals", CreateAsync);
-        app.MapPatch("/v1/finance/goals/{id:guid}", UpdateAsync);
-        app.MapPost("/v1/finance/goals/{id:guid}/archive", ArchiveAsync);
-        app.MapPost("/v1/finance/goals/{id:guid}/restore", RestoreAsync);
-        app.MapGet("/v1/finance/goals/{id:guid}/entries", ListEntriesAsync);
-        app.MapPost("/v1/finance/goals/{id:guid}/entries", AppendEntryAsync);
-        app.MapPost("/v1/finance/goals/{id:guid}/entries/{entryId:guid}/reverse", ReverseEntryAsync);
+        app.MapGet("/v1/finance/goals", ListAsync).Observe("goals.list");
+        app.MapGet("/v1/finance/goals/{id:guid}", GetAsync).Observe("goals.current");
+        app.MapPost("/v1/finance/goals", CreateAsync).Observe("goals.create");
+        app.MapPatch("/v1/finance/goals/{id:guid}", UpdateAsync).Observe("goals.update");
+        app.MapPost("/v1/finance/goals/{id:guid}/archive", ArchiveAsync).Observe("goals.archive");
+        app.MapPost("/v1/finance/goals/{id:guid}/restore", RestoreAsync).Observe("goals.restore");
+        app.MapGet("/v1/finance/goals/{id:guid}/entries", ListEntriesAsync).Observe("goals.list_entries");
+        app.MapPost("/v1/finance/goals/{id:guid}/entries", AppendEntryAsync).Observe("goals.append_entry");
+        app.MapPost("/v1/finance/goals/{id:guid}/entries/{entryId:guid}/reverse", ReverseEntryAsync).Observe("goals.reverse_entry");
     }
 
     private Task<IResult> ListAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -49,7 +50,7 @@ public sealed class GoalApi(FinanceGuard guard, GoalStore store, ILoggerFactory 
         }, "goals_list");
 
     private Task<IResult> GetAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -67,7 +68,7 @@ public sealed class GoalApi(FinanceGuard guard, GoalStore store, ILoggerFactory 
         }, "goals_detail");
 
     private Task<IResult> ListEntriesAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -104,7 +105,7 @@ public sealed class GoalApi(FinanceGuard guard, GoalStore store, ILoggerFactory 
         }, "goal_entries_list");
 
     private Task<IResult> CreateAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -132,7 +133,7 @@ public sealed class GoalApi(FinanceGuard guard, GoalStore store, ILoggerFactory 
         }, "goals_create");
 
     private Task<IResult> UpdateAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -172,7 +173,7 @@ public sealed class GoalApi(FinanceGuard guard, GoalStore store, ILoggerFactory 
         LifecycleAsync(context, archived: false, cancellationToken);
 
     private Task<IResult> LifecycleAsync(HttpContext context, bool archived, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -207,7 +208,7 @@ public sealed class GoalApi(FinanceGuard guard, GoalStore store, ILoggerFactory 
         }, archived ? "goals_archive" : "goals_restore");
 
     private Task<IResult> AppendEntryAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -243,7 +244,7 @@ public sealed class GoalApi(FinanceGuard guard, GoalStore store, ILoggerFactory 
         }, "goal_entries_append");
 
     private Task<IResult> ReverseEntryAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -311,7 +312,7 @@ public sealed class GoalApi(FinanceGuard guard, GoalStore store, ILoggerFactory 
         return (status, cursor);
     }
 
-    private async Task<IResult> GuardedAsync(Func<Task<IResult>> action, string operation)
+    private async Task<IResult> GuardedAsync(HttpContext context, Func<Task<IResult>> action, string operation)
     {
         try
         {
@@ -345,6 +346,7 @@ public sealed class GoalApi(FinanceGuard guard, GoalStore store, ILoggerFactory 
         }
         catch (Exception exception) when (PersistenceErrors.FindPostgresException(exception) is { } postgres)
         {
+            BackendObservation.MarkRequestCancellation(context, exception);
             _logger.LogError(
                 "finance_operation_failed operation={Operation} error_class={ErrorClass} sql_state={SqlState}",
                 operation,
@@ -354,6 +356,7 @@ public sealed class GoalApi(FinanceGuard guard, GoalStore store, ILoggerFactory 
         }
         catch (Exception exception)
         {
+            BackendObservation.MarkRequestCancellation(context, exception);
             _logger.LogError(exception, "finance_operation_failed operation={Operation} error_class={ErrorClass}", operation, exception.GetType().Name);
             return Errors.Internal();
         }

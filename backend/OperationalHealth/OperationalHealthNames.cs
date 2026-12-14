@@ -14,6 +14,13 @@ public static class OperationalHealthNames
     public const string BoundaryFrontendOperation = "frontend_operation";
     public const string BoundaryFrontendCall = "frontend_call";
     public const string BoundaryBackendRest = "backend_rest";
+    public const string BoundaryHttpProbe = "http_probe";
+    public const string BoundaryDatabaseProbe = "database_probe";
+    public const string BoundaryImportMilestone = "import_milestone";
+    public const string BoundaryFrontendDiagnostic = "frontend_diagnostic";
+
+    public const string PingPath = "/internal/operational-health/ping";
+    public const string ProbeHeader = Brand.OperationalHealthProbeHeader;
 
     public const string OutcomeSuccess = "success";
     public const string OutcomeExpectedRefusal = "expected_refusal";

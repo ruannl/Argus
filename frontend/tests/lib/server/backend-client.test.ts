@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 import { BUDGET_IMPACT_HEADER, PRODUCT_TOKEN } from "@/lib/brand";
+import { observationSink } from "./operational-health/test-sink";
 import type { BudgetReportResponse } from "@/lib/server/backend-client";
 import {
   abandonTransactionOperation,
@@ -91,6 +92,34 @@ describe("server backend client", () => {
       },
       cache: "no-store",
     });
+  });
+
+  it("keeps an account denial and malformed success separate without changing client errors", async () => {
+    const sink = observationSink();
+    try {
+      fetchMock
+        .mockResolvedValueOnce(Response.json({ error: "unauthorized" }, { status: 401 }))
+        .mockResolvedValueOnce(
+          Response.json({ email: "private@example.test", token: "private-token" }),
+        );
+      await expect(getCurrentAccount("private-session")).rejects.toMatchObject({
+        kind: "unauthorized",
+      });
+      await expect(getCurrentAccount("private-session")).rejects.toMatchObject({
+        kind: "unavailable",
+      });
+      expect(sink.events).toMatchObject([
+        { operation: "account.current", outcome: "expected_refusal", failure_category: "access" },
+        {
+          operation: "account.current",
+          outcome: "system_failure",
+          failure_category: "invalid_response",
+        },
+      ]);
+      expect(JSON.stringify(sink.events)).not.toContain("private");
+    } finally {
+      sink.restore();
+    }
   });
 
   it("sends the application, session, and expected-origin headers to /v1/me", async () => {

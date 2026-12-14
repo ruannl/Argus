@@ -33,15 +33,15 @@ public sealed class AccountApi(AppSettings settings,
     public void Map(WebApplication app)
     {
         app.MapGet("/health", Health);
-        app.MapGet("/v1/me", MeAsync);
-        app.MapPost("/v1/login", LoginAsync);
-        app.MapPost("/v1/logout", LogoutAsync);
-        app.MapPost("/v1/register", RegisterAsync);
-        app.MapPost("/v1/verify", VerifyAsync);
-        app.MapPost("/v1/verification/resend", ResendVerificationAsync);
-        app.MapPost("/v1/password/reset/request", RequestPasswordResetAsync);
-        app.MapPost("/v1/password/reset", ResetPasswordAsync);
-        app.MapPost("/v1/billing/webhook", BillingWebhookAsync);
+        app.MapGet("/v1/me", MeAsync).Observe("account.current");
+        app.MapPost("/v1/login", LoginAsync).Observe("account.login");
+        app.MapPost("/v1/logout", LogoutAsync).Observe("account.logout");
+        app.MapPost("/v1/register", RegisterAsync).Observe("account.register");
+        app.MapPost("/v1/verify", VerifyAsync).Observe("account.verify");
+        app.MapPost("/v1/verification/resend", ResendVerificationAsync).Observe("account.resend_verification");
+        app.MapPost("/v1/password/reset/request", RequestPasswordResetAsync).Observe("account.request_password_reset");
+        app.MapPost("/v1/password/reset", ResetPasswordAsync).Observe("account.reset_password");
+        app.MapPost("/v1/billing/webhook", BillingWebhookAsync).Observe("billing.webhook");
     }
 
     private IResult? Guard(HttpContext context)

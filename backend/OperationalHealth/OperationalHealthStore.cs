@@ -566,20 +566,28 @@ public sealed class OperationalHealthStore
 
         string slicesJson = await ReadValueAsync<string>(context,
             $$"""
+            WITH traffic AS (
+                SELECT DISTINCT o.slice_id
+                  FROM {{_schema}}.observation o
+                 WHERE o.service = {0} AND o.instance_ref = {1}
+                   AND o.observed_at >= {2} AND o.observed_at < {3}
+                   AND o.boundary IN ('frontend_operation', 'frontend_call', 'backend_rest')
+            )
             SELECT coalesce(
                 jsonb_agg(jsonb_build_object('epoch', epoch, 'sequence', sequence,
                                              'start', slice_start, 'end', slice_end,
-                                             'count', event_count, 'disposition', disposition)
+                                             'traffic', traffic.slice_id IS NOT NULL, 'disposition', disposition)
                           ORDER BY slice_start, sequence),
                 '[]'::jsonb)::text
-              FROM {{_schema}}.coverage_status
-             WHERE service = {0} AND instance_ref = {1}
+              FROM {{_schema}}.coverage_status c
+              LEFT JOIN traffic ON traffic.slice_id = c.slice_id
+             WHERE c.service = {0} AND c.instance_ref = {1}
                AND slice_start < {3} AND slice_end > {2}
             """,
             [service, instance, from, to],
             cancellationToken);
         using JsonDocument slicesDocument = JsonDocument.Parse(slicesJson);
-        var slices = new List<(Guid Epoch, long Sequence, DateTimeOffset Start, DateTimeOffset End, int Count, string Disposition)>();
+        var slices = new List<(Guid Epoch, long Sequence, DateTimeOffset Start, DateTimeOffset End, bool Traffic, string Disposition)>();
         foreach (JsonElement slice in slicesDocument.RootElement.EnumerateArray())
         {
             slices.Add((
@@ -587,7 +595,7 @@ public sealed class OperationalHealthStore
                 slice.GetProperty("sequence").GetInt64(),
                 slice.GetProperty("start").GetDateTimeOffset(),
                 slice.GetProperty("end").GetDateTimeOffset(),
-                slice.GetProperty("count").GetInt32(),
+                slice.GetProperty("traffic").GetBoolean(),
                 slice.GetProperty("disposition").GetString()!));
         }
 
@@ -633,7 +641,7 @@ public sealed class OperationalHealthStore
                 {
                     string kind = slice.Disposition == OperationalHealthNames.DispositionPartial
                         ? "partial"
-                        : slice.Count == 0 ? "zero_traffic" : "covered";
+                        : slice.Traffic ? "covered" : "zero_traffic";
                     intervals.Add(new CoverageInterval(kind, start, end, slice.Epoch));
                 }
 
@@ -929,6 +937,7 @@ public sealed class OperationalHealthStore
             )::text
               FROM {{_schema}}.observation
              WHERE observed_at >= {0} AND observed_at < {1} AND service = {2}
+               AND boundary IN ('frontend_operation', 'frontend_call', 'backend_rest')
                AND ({3}::text IS NULL OR operation = {3})
             """,
             parameters,

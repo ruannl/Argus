@@ -22,6 +22,7 @@ import {
 } from "@/lib/server/backend-client";
 import { auth, signIn, signOut } from "@/auth";
 import { parseReturnPath } from "@/lib/goal-return";
+import { markOperationFailure, observeOperation } from "./operational-health/observations";
 import type {
   AccountRequestResult,
   AcceptedResponse,
@@ -160,174 +161,205 @@ function resetPasswordMessage(result: ResetPasswordMessageResult): string {
 }
 
 export async function loginAction(formData: FormData): Promise<AccountActionResult> {
-  const email = formString(formData, "email");
-  const password = formString(formData, "password");
+  return observeOperation("action.account.login", async () => {
+    const email = formString(formData, "email");
+    const password = formString(formData, "password");
 
-  if (email === null || password === null || email.length === 0 || password.length === 0) {
-    return { ok: false, message: LOGIN_INVALID_MESSAGE, email: email ?? "" };
-  }
-
-  try {
-    const result = await loginAccount(email, password);
-    if (!result.ok) {
-      return { ok: false, message: loginMessage(result), email };
+    if (email === null || password === null || email.length === 0 || password.length === 0) {
+      return { ok: false, message: LOGIN_INVALID_MESSAGE, email: email ?? "" };
     }
 
-    await signIn("credentials", {
-      backendToken: result.value.token,
-      expiresAt: result.value.expires_at,
-      redirect: false,
-    });
-    return { ok: true, message: "", email };
-  } catch {
-    return { ok: false, message: UNAVAILABLE_MESSAGE, email };
-  }
+    try {
+      const result = await loginAccount(email, password);
+      if (!result.ok) {
+        markOperationFailure(result.kind);
+        return { ok: false, message: loginMessage(result), email };
+      }
+
+      await signIn("credentials", {
+        backendToken: result.value.token,
+        expiresAt: result.value.expires_at,
+        redirect: false,
+      });
+      return { ok: true, message: "", email };
+    } catch {
+      markOperationFailure();
+      return { ok: false, message: UNAVAILABLE_MESSAGE, email };
+    }
+  });
 }
 
 export async function endSessionAction(formData?: FormData): Promise<void> {
-  let backendToken: string | undefined;
-  try {
-    backendToken = (await auth())?.user?.backendToken;
-  } catch {
-    backendToken = undefined;
-  }
-
-  if (backendToken) {
+  return observeOperation("action.account.logout", async () => {
+    let backendToken: string | undefined;
     try {
-      await logoutSession(backendToken);
+      backendToken = (await auth())?.user?.backendToken;
     } catch {
-      // The frontend session must still be cleared when the backend is unavailable.
+      markOperationFailure();
+      backendToken = undefined;
     }
-  }
 
-  const rawReturnTo = formData?.get("returnTo");
-  const returnTo = parseReturnPath(typeof rawReturnTo === "string" ? rawReturnTo : null);
-  await signOut({
-    redirectTo: returnTo ? `/login?returnTo=${encodeURIComponent(returnTo)}` : "/login",
+    if (backendToken) {
+      try {
+        const result = await logoutSession(backendToken);
+        if (!result.ok) markOperationFailure(result.kind);
+      } catch {
+        markOperationFailure();
+        // The frontend session must still be cleared when the backend is unavailable.
+      }
+    } else {
+      markOperationFailure("unauthorized");
+    }
+
+    const rawReturnTo = formData?.get("returnTo");
+    const returnTo = parseReturnPath(typeof rawReturnTo === "string" ? rawReturnTo : null);
+    await signOut({
+      redirectTo: returnTo ? `/login?returnTo=${encodeURIComponent(returnTo)}` : "/login",
+    });
   });
 }
 
 export async function registerAccountAction(formData: FormData): Promise<AccountActionResult> {
-  const email = formString(formData, "email");
+  return observeOperation("action.account.register", async () => {
+    const email = formString(formData, "email");
 
-  if (email === null || email.length === 0) {
-    return { ok: false, message: REGISTER_INVALID_REQUEST_MESSAGE, email: email ?? "" };
-  }
-
-  try {
-    const result = await registerAccount(email);
-    if (result.ok) {
-      return { ok: true, message: registerMessage(result), email };
+    if (email === null || email.length === 0) {
+      return { ok: false, message: REGISTER_INVALID_REQUEST_MESSAGE, email: email ?? "" };
     }
-    return { ok: false, message: registerMessage(result), email };
-  } catch {
-    return { ok: false, message: UNAVAILABLE_MESSAGE, email };
-  }
+
+    try {
+      const result = await registerAccount(email);
+      if (result.ok) {
+        return { ok: true, message: registerMessage(result), email };
+      }
+      markOperationFailure(result.kind);
+      return { ok: false, message: registerMessage(result), email };
+    } catch {
+      markOperationFailure();
+      return { ok: false, message: UNAVAILABLE_MESSAGE, email };
+    }
+  });
 }
 
 export async function resendVerificationAction(formData: FormData): Promise<AccountActionResult> {
-  const email = formString(formData, "email");
+  return observeOperation("action.account.resend_verification", async () => {
+    const email = formString(formData, "email");
 
-  if (email === null || email.length === 0) {
-    return { ok: false, message: REGISTER_INVALID_REQUEST_MESSAGE, email: email ?? "" };
-  }
-
-  try {
-    const result = await resendVerification(email);
-    if (result.ok) {
-      return { ok: true, message: registerMessage(result), email };
+    if (email === null || email.length === 0) {
+      return { ok: false, message: REGISTER_INVALID_REQUEST_MESSAGE, email: email ?? "" };
     }
-    return { ok: false, message: registerMessage(result), email };
-  } catch {
-    return { ok: false, message: UNAVAILABLE_MESSAGE, email };
-  }
+
+    try {
+      const result = await resendVerification(email);
+      if (result.ok) {
+        return { ok: true, message: registerMessage(result), email };
+      }
+      markOperationFailure(result.kind);
+      return { ok: false, message: registerMessage(result), email };
+    } catch {
+      markOperationFailure();
+      return { ok: false, message: UNAVAILABLE_MESSAGE, email };
+    }
+  });
 }
 
 export async function confirmVerification(
   password: string,
   deliveryId: string,
 ): Promise<VerifyActionResult> {
-  const store = await cookies();
-  const delivered = decodeAccountTokenCookie(store.get(accountTokenCookieName("verify"))?.value);
-  if (delivered === null) {
-    return { ok: false, message: INVALID_TOKEN_MESSAGE, retryable: false };
-  }
-  if (typeof deliveryId !== "string" || deliveryId !== delivered.deliveryId) {
-    // Another link replaced this flow's cookie. Fail closed without clearing
-    // the newer delivery's authority.
-    return { ok: false, message: ACCOUNT_LINK_CHANGED_MESSAGE, retryable: false };
-  }
-  if (typeof password !== "string" || password.length === 0) {
-    return { ok: false, message: RESET_PASSWORD_POLICY_MESSAGE, retryable: true };
-  }
-
-  try {
-    const result = await verifyEmail(delivered.token, password);
-    if (result.ok) {
-      clearAccountToken(store, "verify");
-      return { ok: true, message: verifyMessage(result) };
+  return observeOperation("action.account.verify", async () => {
+    const store = await cookies();
+    const delivered = decodeAccountTokenCookie(store.get(accountTokenCookieName("verify"))?.value);
+    if (delivered === null) {
+      return { ok: false, message: INVALID_TOKEN_MESSAGE, retryable: false };
+    }
+    if (typeof deliveryId !== "string" || deliveryId !== delivered.deliveryId) {
+      // Another link replaced this flow's cookie. Fail closed without clearing
+      // the newer delivery's authority.
+      return { ok: false, message: ACCOUNT_LINK_CHANGED_MESSAGE, retryable: false };
+    }
+    if (typeof password !== "string" || password.length === 0) {
+      return { ok: false, message: RESET_PASSWORD_POLICY_MESSAGE, retryable: true };
     }
 
-    const retryable = result.kind !== "invalid_token";
-    if (!retryable) {
-      clearAccountToken(store, "verify");
+    try {
+      const result = await verifyEmail(delivered.token, password);
+      if (result.ok) {
+        clearAccountToken(store, "verify");
+        return { ok: true, message: verifyMessage(result) };
+      }
+
+      markOperationFailure(result.kind);
+      const retryable = result.kind !== "invalid_token";
+      if (!retryable) {
+        clearAccountToken(store, "verify");
+      }
+      return { ok: false, message: verifyMessage(result), retryable };
+    } catch {
+      markOperationFailure();
+      return { ok: false, message: UNAVAILABLE_MESSAGE, retryable: true };
     }
-    return { ok: false, message: verifyMessage(result), retryable };
-  } catch {
-    return { ok: false, message: UNAVAILABLE_MESSAGE, retryable: true };
-  }
+  });
 }
 
 export async function requestPasswordResetAction(formData: FormData): Promise<AccountActionResult> {
-  const email = formString(formData, "email");
+  return observeOperation("action.account.request_password_reset", async () => {
+    const email = formString(formData, "email");
 
-  if (email === null || email.length === 0) {
-    return {
-      ok: false,
-      message: REQUEST_PASSWORD_RESET_EMPTY_MESSAGE,
-      email: email ?? "",
-    };
-  }
+    if (email === null || email.length === 0) {
+      return {
+        ok: false,
+        message: REQUEST_PASSWORD_RESET_EMPTY_MESSAGE,
+        email: email ?? "",
+      };
+    }
 
-  try {
-    const result = await requestPasswordReset(email);
-    return {
-      ok: result.ok,
-      message: requestPasswordResetMessage(result),
-      email,
-    };
-  } catch {
-    return { ok: false, message: UNAVAILABLE_MESSAGE, email };
-  }
+    try {
+      const result = await requestPasswordReset(email);
+      if (!result.ok) markOperationFailure(result.kind);
+      return {
+        ok: result.ok,
+        message: requestPasswordResetMessage(result),
+        email,
+      };
+    } catch {
+      markOperationFailure();
+      return { ok: false, message: UNAVAILABLE_MESSAGE, email };
+    }
+  });
 }
 
 export async function resetPasswordAction(
   password: string,
   deliveryId: string,
 ): Promise<PasswordResetActionResult> {
-  const store = await cookies();
-  const delivered = decodeAccountTokenCookie(store.get(accountTokenCookieName("reset"))?.value);
-  if (delivered === null) {
-    return { ok: false, message: RESET_PASSWORD_INVALID_TOKEN_MESSAGE };
-  }
-  if (typeof deliveryId !== "string" || deliveryId !== delivered.deliveryId) {
-    // Fail closed without clearing the newer delivery's authority.
-    return { ok: false, message: ACCOUNT_LINK_CHANGED_MESSAGE };
-  }
-
-  if (typeof password !== "string" || password.length === 0) {
-    return { ok: false, message: RESET_PASSWORD_POLICY_MESSAGE };
-  }
-
-  try {
-    const result = await resetPassword(delivered.token, password);
-    if (result.ok || result.kind === "invalid_token") {
-      clearAccountToken(store, "reset");
+  return observeOperation("action.account.reset_password", async () => {
+    const store = await cookies();
+    const delivered = decodeAccountTokenCookie(store.get(accountTokenCookieName("reset"))?.value);
+    if (delivered === null) {
+      return { ok: false, message: RESET_PASSWORD_INVALID_TOKEN_MESSAGE };
     }
-    return { ok: result.ok, message: resetPasswordMessage(result) };
-  } catch {
-    return { ok: false, message: UNAVAILABLE_MESSAGE };
-  }
+    if (typeof deliveryId !== "string" || deliveryId !== delivered.deliveryId) {
+      // Fail closed without clearing the newer delivery's authority.
+      return { ok: false, message: ACCOUNT_LINK_CHANGED_MESSAGE };
+    }
+
+    if (typeof password !== "string" || password.length === 0) {
+      return { ok: false, message: RESET_PASSWORD_POLICY_MESSAGE };
+    }
+
+    try {
+      const result = await resetPassword(delivered.token, password);
+      if (!result.ok) markOperationFailure(result.kind);
+      if (result.ok || result.kind === "invalid_token") {
+        clearAccountToken(store, "reset");
+      }
+      return { ok: result.ok, message: resetPasswordMessage(result) };
+    } catch {
+      markOperationFailure();
+      return { ok: false, message: UNAVAILABLE_MESSAGE };
+    }
+  });
 }
 
 function clearAccountToken(

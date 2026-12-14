@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 
 import { handlers } from "@/auth";
 import { isForeignHost } from "@/lib/server/auth-host";
+import { observeOperation } from "@/lib/server/operational-health/observations";
 
 function foreignHost(request: NextRequest): Response | null {
   const blocked = isForeignHost(request.headers, {
@@ -17,9 +18,15 @@ function foreignHost(request: NextRequest): Response | null {
 }
 
 export async function GET(request: NextRequest): Promise<Response> {
-  return foreignHost(request) ?? handlers.GET(request);
+  return observeOperation(
+    "route.auth.get",
+    async () => foreignHost(request) ?? handlers.GET(request),
+  );
 }
 
 export async function POST(request: NextRequest): Promise<Response> {
-  return foreignHost(request) ?? handlers.POST(request);
+  return observeOperation(
+    "route.auth.post",
+    async () => foreignHost(request) ?? handlers.POST(request),
+  );
 }

@@ -114,7 +114,15 @@ if (operationalHealth.CollectorEnabled)
 }
 if (operationalHealth.BackendEnabled)
 {
-    builder.Services.AddHostedService<OperationalHealthHostedService>();
+    builder.Services.AddSingleton<OperationalHealthObservations>();
+    builder.Services.AddSingleton(new OperationalHealthProbes(settings.DatabaseUrl, settings.OperationalHealthPingOrigin, settings.Port));
+    builder.Services.AddHostedService(provider => new OperationalHealthHostedService(
+        operationalHealth,
+        provider.GetRequiredService<OperationalHealthStore>(),
+        provider.GetRequiredService<IOperationalHealthClock>(),
+        provider.GetRequiredService<OperationalHealthObservations>(),
+        provider.GetRequiredService<OperationalHealthProbes>(),
+        provider.GetRequiredService<ILogger<OperationalHealthHostedService>>()));
 }
 builder.Services.AddSingleton<IInitializationFaultInjector>(NoopInitializationFaultInjector.Instance);
 builder.Services.AddPooledDbContextFactory<ArgusDbContext>(options => PersistenceOptions.Configure(options, PersistenceOptions.BuildConnectionString(settings.DatabaseUrl)));
@@ -193,6 +201,13 @@ app.Use(async (context, next) =>
     await next();
     app.Logger.LogInformation("http_request method={Method} path={Path} status={Status} elapsed_ms={ElapsedMs}", context.Request.Method, context.Request.Path.Value, context.Response.StatusCode, stopwatch.ElapsedMilliseconds);
 });
+
+if (operationalHealth.BackendEnabled)
+{
+    OperationalHealthObservations observations = app.Services.GetRequiredService<OperationalHealthObservations>();
+    app.Use((context, next) => OperationalHealthRest.ObserveAsync(context, next, settings, observations));
+    app.MapGet(OperationalHealthNames.PingPath, app.Services.GetRequiredService<OperationalHealthProbes>().Ping);
+}
 
 await RuntimeDatabaseValidator.ValidateAsync(settings.DatabaseUrl);
 

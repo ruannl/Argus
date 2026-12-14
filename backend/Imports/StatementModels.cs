@@ -78,6 +78,14 @@ public static class ParserReasons
 public sealed class StatementRejectedException(string reason) : Exception(reason)
 {
     public string Reason { get; } = reason;
+    internal ParserRejection Provenance { get; init; }
+}
+
+internal enum ParserRejection
+{
+    Input,
+    Internal,
+    Cancelled,
 }
 
 /// <summary>

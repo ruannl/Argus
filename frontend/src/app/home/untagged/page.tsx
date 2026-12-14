@@ -8,6 +8,11 @@ export default async function UntaggedDetailPage({
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   return (
-    <DetailRoute kind="untagged" path="/home/untagged" searchParams={(await searchParams) ?? {}} />
+    <DetailRoute
+      observation="page.untagged.data"
+      kind="untagged"
+      path="/home/untagged"
+      searchParams={(await searchParams) ?? {}}
+    />
   );
 }

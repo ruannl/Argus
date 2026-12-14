@@ -580,7 +580,10 @@ public static class OperationalHealthSchema
                           boundary text, operation text, outcome text, status integer,
                           duration_ms integer, failure_category text, correlation_ref text,
                           observed_at timestamptz)
-                     WHERE x.boundary NOT IN ('frontend_operation', 'frontend_call', 'backend_rest')
+                     WHERE x.boundary IS NULL
+                        OR x.boundary NOT IN ('frontend_operation', 'frontend_call', 'backend_rest',
+                                               'http_probe', 'database_probe', 'import_milestone', 'frontend_diagnostic')
+                        OR x.outcome IS NULL
                         OR x.outcome NOT IN ('success', 'expected_refusal', 'system_failure',
                                              'cancelled', 'unknown_completion')
                         OR x.operation IS NULL OR length(x.operation) = 0

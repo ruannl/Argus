@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using argus.Server.Configuration;
 using argus.Server.OperationalHealth;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -148,7 +149,7 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
                 new
                 {
                     boundary = "frontend_operation",
-                    operation = "frontend.operation",
+                    operation = "page.home.data",
                     outcome = "success",
                     status = 200,
                     duration_ms = 10,
@@ -162,6 +163,172 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
         Assert.Equal(400, claimedStatus);
         Assert.Equal(0L, await ScalarAsync(
             $"SELECT count(*) FROM {Schema}.observation WHERE service = 'backend' OR instance_ref = 'other-instance'"));
+    }
+
+    [Fact]
+    public async Task CoherentForeignBundleCannotChangeOwnershipOrClockOnAnAssignmentMismatch()
+    {
+        (LaunchGrant original, ActivationOutcome active) = await ReserveAndActivateAsync("frontend", "frontend-1");
+        Assert.Equal("active", active.Status);
+        Assert.Equal("active", (await ActivateNewAsync("frontend", "frontend-2")).Status);
+        LaunchGrant pending = await MaintenanceStore.ReserveLaunchAsync("frontend", "frontend-1", OperationalHealthNames.LaunchGrantLifetime);
+        OperationalHealthCollector collector = Collector();
+        string snapshot = $"""
+            SELECT hashtextextended(jsonb_build_array(
+              (SELECT jsonb_agg(to_jsonb(s) ORDER BY instance_ref) FROM {Schema}.source_state s),
+              (SELECT jsonb_agg(to_jsonb(r)) FROM {Schema}.launch_reservation r),
+              (SELECT jsonb_agg(to_jsonb(c)) FROM {Schema}.clock_state c),
+              (SELECT jsonb_agg(to_jsonb(g)) FROM {Schema}.clock_guard g),
+              (SELECT jsonb_agg(to_jsonb(p)) FROM {Schema}.clock_sample p),
+              (SELECT jsonb_agg(to_jsonb(h)) FROM {Schema}.handoff h),
+              (SELECT jsonb_agg(to_jsonb(s)) FROM {Schema}.coverage_slice s),
+              (SELECT jsonb_agg(to_jsonb(o)) FROM {Schema}.observation o))::text, 0)
+            """;
+        long before = await ScalarOwnerAsync(snapshot);
+        foreach (string? assignment in new[] { "test-deployment:frontend-2", "other-deployment:frontend-1", null })
+        {
+            (int status, string body) = await ExecuteAsync(collector, StartBody(pending), Credential, start: true, assignment: assignment);
+            Assert.Equal(409, status);
+            Assert.DoesNotContain(pending.Proof, body, StringComparison.Ordinal);
+            Assert.Equal(before, await ScalarOwnerAsync(snapshot));
+        }
+
+        Assert.Equal(original.Generation, await ScalarAsync($"SELECT active_generation FROM {Schema}.source_status WHERE instance_ref = 'frontend-1'"));
+        Assert.Equal(200, (await ExecuteAsync(collector, StartBody(pending), Credential, start: true)).Status);
+        Assert.Equal(pending.Generation, await ScalarAsync($"SELECT active_generation FROM {Schema}.source_status WHERE instance_ref = 'frontend-1'"));
+    }
+
+    [Fact]
+    public async Task TrustedCallAndRestSamplesJoinByReferenceButTransportFailureHasNoRestMatch()
+    {
+        (LaunchGrant backend, ActivationOutcome backendActivation) = await ReserveAndActivateAsync("backend", "backend-1");
+        (LaunchGrant frontend, ActivationOutcome frontendActivation) = await ReserveAndActivateAsync("frontend", "frontend-1");
+        Assert.Equal("active", backendActivation.Status);
+        Assert.Equal("active", frontendActivation.Status);
+        DateTimeOffset start = await RuntimeStore.ReadActiveSinceAsync("frontend", "frontend-1");
+        DateTimeOffset referenceTime = Clock.UtcNow;
+        string received = Guid.NewGuid().ToString("N");
+        string lost = Guid.NewGuid().ToString("N");
+        OperationalHealthObservations sink = new(Clock);
+        DefaultHttpContext request = new();
+        request.SetEndpoint(new Endpoint(null, new EndpointMetadataCollection(new OperationalRoute("account.current")), null));
+        request.Request.Headers[Brand.ApplicationSecretHeader] = TestEnvironment.ApiSecret;
+        request.Request.Headers[Brand.OperationalHealthCorrelationHeader] = received;
+        request.Request.Headers["X-Request-Id"] = lost; // Accepted only for the separate request logger.
+        TestEnvironment.Configure();
+        await OperationalHealthRest.ObserveAsync(request, _ => Task.CompletedTask, AppSettings.Load(), sink);
+        OperationalObservation backendSample = Assert.Single(sink.Queue.Drain(2));
+        DateTimeOffset end = Clock.UtcNow;
+        JsonSerializerOptions json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+        string backendJson = JsonSerializer.Serialize(new[] { backendSample }, json);
+        BatchOutcome backendBatch = await RuntimeStore.AppendBatchAsync("backend", "backend-1", backend.Epoch, backend.Proof, 1,
+            start, end, 1, "complete", OperationalHealthStore.HashProof(backendJson), backendJson, Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs);
+        Assert.Equal("accepted", backendBatch.Status);
+
+        string frontendJson = JsonSerializer.Serialize(new
+        {
+            wire_version = 1,
+            epoch = frontend.Epoch,
+            proof = frontend.Proof,
+            sequence = 1,
+            start,
+            end,
+            count = 2,
+            disposition = "complete",
+            observations = new OperationalObservation[]
+            {
+                new("frontend_call", "account.current", "success", 200, 12, null, received, referenceTime),
+                new("frontend_call", "account.current", "system_failure", null, 12, "transport", lost, referenceTime),
+            },
+        }, json);
+        Assert.Equal(200, (await ExecuteAsync(Collector(), frontendJson, Credential, start: false)).Status);
+        Assert.Equal(2L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation WHERE operation = 'account.current' AND correlation_ref = '{received}' AND boundary IN ('frontend_call', 'backend_rest')"));
+        Assert.Equal(0L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation WHERE correlation_ref = '{lost}' AND boundary = 'backend_rest'"));
+        Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation WHERE correlation_ref = '{lost}' AND boundary = 'frontend_call' AND failure_category = 'transport'"));
+    }
+
+    [Fact]
+    public async Task ProbeAndUnownedFrameworkDiagnosticsDoNotCountAsOperationTraffic()
+    {
+        await MaintenanceStore.ApplyInventoryAsync(1, Clock.UtcNow.AddMinutes(-1), Clock.UtcNow.AddHours(1), """{"frontend":["frontend-1"]}""");
+        (LaunchGrant grant, ActivationOutcome activation) = await ReserveAndActivateAsync("frontend", "frontend-1");
+        Assert.Equal("active", activation.Status);
+        (DateTimeOffset start, DateTimeOffset end) = await LiveWindowAsync(instance: "frontend-1");
+        end = end.AddTicks(-(end.Ticks % 10));
+        DateTimeOffset midpoint = Midpoint(start, end);
+        string body = JsonSerializer.Serialize(new
+        {
+            wire_version = 1,
+            epoch = grant.Epoch,
+            sequence = 1,
+            start,
+            end,
+            count = 2,
+            disposition = "complete",
+            proof = grant.Proof,
+            observations = new[]
+            {
+                new { boundary = "http_probe", operation = "health.http", outcome = "success", observed_at = midpoint, duration_ms = (int?)8, failure_category = (string?)null },
+                new { boundary = "frontend_diagnostic", operation = "framework.render.home", outcome = "system_failure", observed_at = midpoint, duration_ms = (int?)null, failure_category = (string?)"runtime" },
+            },
+        });
+
+        Assert.Equal(400, (await ExecuteAsync(Collector(), body.Replace("\"duration_ms\":null", "\"duration_ms\":10", StringComparison.Ordinal), Credential, start: false)).Status);
+        Assert.Equal(200, (await ExecuteAsync(Collector(), body, Credential, start: false)).Status);
+        Assert.Equal(2L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation"));
+
+        SummaryReadOutcome summary = await RuntimeStore.ReadSummaryAsync("frontend", null, Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, start, end);
+        Assert.IsType<OperationSummary>(summary.Summary);
+        Assert.Equal(0, summary.Summary.Completed);
+        Assert.Equal(0, summary.Summary.Failures);
+        Assert.Null(summary.Summary.P95DurationMs);
+        Assert.Null(summary.Summary.FailureRate);
+        CoverageReadOutcome read = await RuntimeStore.ReadCoverageAsync("frontend", "frontend-1", Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, start, end);
+        Assert.Contains(Assert.IsType<SourceCoverage>(read.Coverage).Intervals, interval => interval.Kind == "zero_traffic");
+    }
+
+    [Fact]
+    public async Task CompletionAtTheSealCutoffIsRetainedAsTrafficInItsOwningInterval()
+    {
+        await MaintenanceStore.ApplyInventoryAsync(1, Clock.UtcNow.AddMinutes(-1), Clock.UtcNow.AddHours(1), """{"backend":["backend-1"]}""");
+        (LaunchGrant grant, ActivationOutcome activation) = await ReserveAndActivateAsync("backend", "backend-1");
+        Assert.Equal("active", activation.Status);
+        (DateTimeOffset start, DateTimeOffset cutoff) = await LiveWindowAsync("backend", "backend-1");
+        FixedSealClock sampleClock = new() { UtcNow = cutoff };
+        OperationalHealthObservations sink = new(sampleClock);
+        sink.Record("backend_rest", "account.current", "success");
+        var first = sink.Seal(start);
+        Assert.Empty(first.Items);
+        Assert.Equal("complete", first.Disposition);
+
+        (_, sampleClock.UtcNow) = await LiveWindowAsync("backend", "backend-1", after: cutoff);
+        var second = sink.Seal(first.End);
+        Assert.Equal(first.End, Assert.Single(second.Items).ObservedAt);
+        Assert.Equal("complete", second.Disposition);
+
+        JsonSerializerOptions json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+        async Task AppendAsync(long sequence, DateTimeOffset from, (DateTimeOffset End, OperationalObservation[] Items, string Disposition) slice)
+        {
+            string body = JsonSerializer.Serialize(slice.Items, json);
+            BatchOutcome batch = await RuntimeStore.AppendBatchAsync("backend", "backend-1", grant.Epoch, grant.Proof, sequence,
+                from, slice.End, slice.Items.Length, slice.Disposition, OperationalHealthStore.HashProof(body), body, Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs);
+            Assert.True(batch.Status == "accepted", $"Unexpected slice disposition: {batch.Status}/{batch.Reason}");
+        }
+
+        await AppendAsync(1, start, first);
+        await AppendAsync(2, first.End, second);
+        CoverageReadOutcome read = await RuntimeStore.ReadCoverageAsync("backend", "backend-1", Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs, first.End, second.End);
+        var intervals = Assert.IsType<SourceCoverage>(read.Coverage).Intervals;
+        Assert.Contains(intervals, interval => interval.Kind == "covered");
+        Assert.DoesNotContain(intervals, interval => interval.Kind == "zero_traffic");
+        Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation WHERE operation = 'account.current'"));
+    }
+
+    private sealed class FixedSealClock : IOperationalHealthClock
+    {
+        public DateTimeOffset UtcNow { get; set; }
+        public string GuardId => "unused";
+        public long MonotonicMs => 0;
     }
 
     [Fact]
@@ -192,7 +359,7 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
                 new
                 {
                     boundary = "frontend_operation",
-                    operation = "frontend.operation",
+                    operation = "page.home.data",
                     outcome = "success",
                     status = 200,
                     duration_ms = 10,
@@ -254,7 +421,7 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
 
         (int freeOperation, _) = await ExecuteAsync(
             collector,
-            valid.Replace("\"frontend.operation\"", "\"customer supplied text\"", StringComparison.Ordinal),
+            valid.Replace("\"page.home.data\"", "\"customer supplied text\"", StringComparison.Ordinal),
             Credential,
             start: false);
         Assert.Equal(400, freeOperation);
@@ -312,11 +479,11 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
             observations = Enumerable.Range(0, count).Select(index => new
             {
                 boundary = "frontend_operation",
-                operation = "frontend.operation",
+                operation = "page.home.data",
                 outcome,
                 status = 200,
                 duration_ms = 10,
-                failure_category = (string?)null,
+                failure_category = outcome == "system_failure" ? "runtime" : null,
                 correlation_ref = (string?)null,
                 observed_at = start + TimeSpan.FromTicks((end - start).Ticks * (index + 1) / (count + 1)),
             }).ToArray(),
@@ -325,9 +492,11 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
     private static async Task<(int Status, string Body)> ExecuteAsync(OperationalHealthCollector collector,
                                                                      string json,
                                                                      string? credential,
-                                                                     bool start)
+                                                                     bool start,
+                                                                     string? assignment = "test-deployment:frontend-1")
     {
         var context = new DefaultHttpContext();
+        context.Request.Scheme = "https";
         context.Request.Method = "POST";
         context.Request.ContentType = "application/json";
         byte[] bytes = Encoding.UTF8.GetBytes(json);
@@ -336,6 +505,10 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
         if (credential is not null)
         {
             context.Request.Headers[OperationalHealthNames.CredentialHeader] = credential;
+        }
+        if (start && assignment is not null)
+        {
+            context.Request.Headers[Brand.OperationalHealthAssignmentHeader] = assignment;
         }
 
         context.Response.Body = new MemoryStream();

@@ -357,9 +357,10 @@ public sealed class OperationalHealthReadTests : OperationalHealthTestBase
     [Fact]
     public async Task CoverageReportsAPendingHandoffWithoutPromotingIt()
     {
-        (LaunchGrant grant, _) = await ReserveAndActivateAsync(
+        (LaunchGrant grant, ActivationOutcome active) = await ReserveAndActivateAsync(
             OperationalHealthNames.ServiceFrontend,
             "frontend-1");
+        Assert.True(active.Status == "active", $"Unexpected activation disposition: {active.Status}/{active.Reason}; guard offset {Clock.OffsetMs} ms.");
         (DateTimeOffset start, DateTimeOffset end) = await AppendWindowAsync(
             grant,
             1,
@@ -533,7 +534,11 @@ public sealed class OperationalHealthReadTests : OperationalHealthTestBase
             Clock.GuardId,
             Clock.UtcNow,
             Clock.MonotonicMs);
-        Assert.Equal("accepted", outcome.Status);
+        if (outcome.Status != "accepted")
+        {
+            DateTimeOffset activeSince = await RuntimeStore.ReadActiveSinceAsync(OperationalHealthNames.ServiceFrontend, instance);
+            Assert.Fail($"Append disposition: {outcome.Status}/{outcome.Reason}; start relative to activation: {(start - activeSince).TotalMilliseconds} ms; window: {(end - start).TotalMilliseconds} ms; end relative to host at diagnostic: {(end - Clock.UtcNow).TotalMilliseconds} ms; guard offset {Clock.OffsetMs} ms.");
+        }
 
         return (start, end);
     }

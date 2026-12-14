@@ -1,6 +1,7 @@
 "use server";
 
 import "server-only";
+import { markOperationFailure, observeOperation } from "./operational-health/observations";
 
 import { revalidatePath } from "next/cache";
 
@@ -89,6 +90,7 @@ async function sessionToken(): Promise<string | null> {
   try {
     return (await auth())?.user?.backendToken ?? null;
   } catch {
+    markOperationFailure();
     return null;
   }
 }
@@ -153,180 +155,212 @@ async function withSession<T>(
 // --- Financial accounts ----------------------------------------------------
 
 export async function createAccountAction(formData: FormData): Promise<FinanceActionResult> {
-  const displayName = formString(formData, "display_name");
-  if (displayName === null) {
-    return failure("invalid_request");
-  }
+  return observeOperation("action.accounts.create", async () => {
+    const displayName = formString(formData, "display_name");
+    if (displayName === null) {
+      return failure("invalid_request");
+    }
 
-  const institution = formString(formData, "institution");
-  const input =
-    institution === null || institution.trim() === ""
-      ? { display_name: displayName }
-      : { display_name: displayName, institution };
+    const institution = formString(formData, "institution");
+    const input =
+      institution === null || institution.trim() === ""
+        ? { display_name: displayName }
+        : { display_name: displayName, institution };
 
-  return withSession((token) => createFinancialAccount(token, input), "Financial account created.");
+    return withSession(
+      (token) => createFinancialAccount(token, input),
+      "Financial account created.",
+    );
+  });
 }
 
 export async function renameAccountAction(formData: FormData): Promise<FinanceActionResult> {
-  const id = formString(formData, "id");
-  const displayName = formString(formData, "display_name");
-  if (!id || displayName === null) {
-    return failure("invalid_request");
-  }
+  return observeOperation("action.accounts.rename", async () => {
+    const id = formString(formData, "id");
+    const displayName = formString(formData, "display_name");
+    if (!id || displayName === null) {
+      return failure("invalid_request");
+    }
 
-  // Institution is deliberately omitted so the stored value is preserved.
-  return withSession(
-    (token) => updateFinancialAccount(token, id, { display_name: displayName }),
-    "Financial account renamed.",
-  );
+    // Institution is deliberately omitted so the stored value is preserved.
+    return withSession(
+      (token) => updateFinancialAccount(token, id, { display_name: displayName }),
+      "Financial account renamed.",
+    );
+  });
 }
 
 export async function updateAccountInstitutionAction(
   formData: FormData,
 ): Promise<FinanceActionResult> {
-  const id = formString(formData, "id");
-  const displayName = formString(formData, "display_name");
-  const institution = formString(formData, "institution");
-  if (!id || displayName === null || institution === null) {
-    return failure("invalid_request");
-  }
+  return observeOperation("action.accounts.set_institution", async () => {
+    const id = formString(formData, "id");
+    const displayName = formString(formData, "display_name");
+    const institution = formString(formData, "institution");
+    if (!id || displayName === null || institution === null) {
+      return failure("invalid_request");
+    }
 
-  // An empty institution field is an explicit clear.
-  const value = institution.trim() === "" ? null : institution;
+    // An empty institution field is an explicit clear.
+    const value = institution.trim() === "" ? null : institution;
 
-  return withSession(
-    (token) => updateFinancialAccount(token, id, { display_name: displayName, institution: value }),
-    "Institution updated.",
-  );
+    return withSession(
+      (token) =>
+        updateFinancialAccount(token, id, { display_name: displayName, institution: value }),
+      "Institution updated.",
+    );
+  });
 }
 
 export async function archiveAccountAction(formData: FormData): Promise<FinanceActionResult> {
-  const id = formString(formData, "id");
-  if (!id) {
-    return failure("invalid_request");
-  }
-  return withSession((token) => archiveFinancialAccount(token, id), "Financial account archived.");
+  return observeOperation("action.accounts.archive", async () => {
+    const id = formString(formData, "id");
+    if (!id) {
+      return failure("invalid_request");
+    }
+    return withSession(
+      (token) => archiveFinancialAccount(token, id),
+      "Financial account archived.",
+    );
+  });
 }
 
 export async function restoreAccountAction(formData: FormData): Promise<FinanceActionResult> {
-  const id = formString(formData, "id");
-  if (!id) {
-    return failure("invalid_request");
-  }
-  return withSession((token) => restoreFinancialAccount(token, id), "Financial account restored.");
+  return observeOperation("action.accounts.restore", async () => {
+    const id = formString(formData, "id");
+    if (!id) {
+      return failure("invalid_request");
+    }
+    return withSession(
+      (token) => restoreFinancialAccount(token, id),
+      "Financial account restored.",
+    );
+  });
 }
 
 // --- Categories ------------------------------------------------------------
 
 export async function createCategoryAction(formData: FormData): Promise<FinanceActionResult> {
-  const displayName = formString(formData, "display_name");
-  const kind = formString(formData, "kind");
-  if (displayName === null || !isUserCategoryKind(kind)) {
-    return failure("invalid_request");
-  }
+  return observeOperation("action.categories.create", async () => {
+    const displayName = formString(formData, "display_name");
+    const kind = formString(formData, "kind");
+    if (displayName === null || !isUserCategoryKind(kind)) {
+      return failure("invalid_request");
+    }
 
-  return withSession(
-    (token) => createCategory(token, { display_name: displayName, kind }),
-    "Category created.",
-  );
+    return withSession(
+      (token) => createCategory(token, { display_name: displayName, kind }),
+      "Category created.",
+    );
+  });
 }
 
 export async function getCategoryBudgetImpactAction(
   categoryId: string,
 ): Promise<FinanceActionResult<CategoryBudgetImpact>> {
-  if (!isCategoryId(categoryId)) {
-    return failure<CategoryBudgetImpact>("invalid_request");
-  }
+  return observeOperation("action.categories.budget_impact", async () => {
+    if (!isCategoryId(categoryId)) {
+      return failure<CategoryBudgetImpact>("invalid_request");
+    }
 
-  return withSession(
-    (token) => getCategoryBudgetImpact(token, categoryId),
-    "Plan amount loaded.",
-    true,
-    false,
-    false,
-  );
+    return withSession(
+      (token) => getCategoryBudgetImpact(token, categoryId),
+      "Plan amount loaded.",
+      true,
+      false,
+      false,
+    );
+  });
 }
 
 export async function updateCategoryAction(
   formData: FormData,
 ): Promise<FinanceActionResult<CategoryMutationResult>> {
-  const id = formString(formData, "id");
-  const displayName = formString(formData, "display_name");
-  const kind = formString(formData, "kind");
-  if (!id || displayName === null || !isUserCategoryKind(kind)) {
-    return failure<CategoryMutationResult>("invalid_request");
-  }
+  return observeOperation("action.categories.update", async () => {
+    const id = formString(formData, "id");
+    const displayName = formString(formData, "display_name");
+    const kind = formString(formData, "kind");
+    if (!id || displayName === null || !isUserCategoryKind(kind)) {
+      return failure<CategoryMutationResult>("invalid_request");
+    }
 
-  const budgetImpact = formString(formData, "budget_impact");
-  const result = await withSession(
-    (token) =>
-      updateCategory(
-        token,
-        id,
-        {
-          display_name: displayName,
-          kind,
-          confirm_kind_change: formChecked(formData, "confirm_kind_change"),
-        },
-        budgetImpact,
-      ),
-    "Category updated.",
-    true,
-  );
+    const budgetImpact = formString(formData, "budget_impact");
+    const result = await withSession(
+      (token) =>
+        updateCategory(
+          token,
+          id,
+          {
+            display_name: displayName,
+            kind,
+            confirm_kind_change: formChecked(formData, "confirm_kind_change"),
+          },
+          budgetImpact,
+        ),
+      "Category updated.",
+      true,
+    );
 
-  if (!result.ok) {
-    return result;
-  }
-  if (result.value?.removed_planned_amount) {
-    result.message = `Category updated. ${formatMoney(result.value.removed_planned_amount)} planned amount removed.`;
-  }
+    if (!result.ok) {
+      return result;
+    }
+    if (result.value?.removed_planned_amount) {
+      result.message = `Category updated. ${formatMoney(result.value.removed_planned_amount)} planned amount removed.`;
+    }
 
-  return { ok: true, message: result.message };
+    return { ok: true, message: result.message };
+  });
 }
 
 export async function archiveCategoryAction(formData: FormData): Promise<FinanceActionResult> {
-  const id = formString(formData, "id");
-  if (!id) {
-    return failure("invalid_request");
-  }
-  return withSession((token) => archiveCategory(token, id), "Category archived.");
+  return observeOperation("action.categories.archive", async () => {
+    const id = formString(formData, "id");
+    if (!id) {
+      return failure("invalid_request");
+    }
+    return withSession((token) => archiveCategory(token, id), "Category archived.");
+  });
 }
 
 export async function restoreCategoryAction(formData: FormData): Promise<FinanceActionResult> {
-  const id = formString(formData, "id");
-  if (!id) {
-    return failure("invalid_request");
-  }
-  return withSession((token) => restoreCategory(token, id), "Category restored.");
+  return observeOperation("action.categories.restore", async () => {
+    const id = formString(formData, "id");
+    if (!id) {
+      return failure("invalid_request");
+    }
+    return withSession((token) => restoreCategory(token, id), "Category restored.");
+  });
 }
 
 export async function deleteCategoryAction(
   formData: FormData,
 ): Promise<FinanceActionResult<DeleteCategoryResult>> {
-  const id = formString(formData, "id");
-  if (!id) {
-    return failure<DeleteCategoryResult>("invalid_request");
-  }
+  return observeOperation("action.categories.delete", async () => {
+    const id = formString(formData, "id");
+    if (!id) {
+      return failure<DeleteCategoryResult>("invalid_request");
+    }
 
-  const budgetImpact = formString(formData, "budget_impact");
-  const result = await withSession(
-    (token) => deleteCategory(token, id, budgetImpact),
-    "Category deleted.",
-    true,
-  );
+    const budgetImpact = formString(formData, "budget_impact");
+    const result = await withSession(
+      (token) => deleteCategory(token, id, budgetImpact),
+      "Category deleted.",
+      true,
+    );
 
-  if (!result.ok) {
-    return result;
-  }
-  if (result.value) {
-    const count = result.value.reassigned_transaction_count;
-    const moved = `${count} ${count === 1 ? "transaction" : "transactions"} moved to Uncategorised.`;
-    result.message = result.value.removed_planned_amount
-      ? `${moved} ${formatMoney(result.value.removed_planned_amount)} planned amount removed.`
-      : moved;
-  }
+    if (!result.ok) {
+      return result;
+    }
+    if (result.value) {
+      const count = result.value.reassigned_transaction_count;
+      const moved = `${count} ${count === 1 ? "transaction" : "transactions"} moved to Uncategorised.`;
+      result.message = result.value.removed_planned_amount
+        ? `${moved} ${formatMoney(result.value.removed_planned_amount)} planned amount removed.`
+        : moved;
+    }
 
-  return { ok: true, message: result.message };
+    return { ok: true, message: result.message };
+  });
 }
 
 // --- Merchant tags ---------------------------------------------------------
@@ -334,58 +368,69 @@ export async function deleteCategoryAction(
 export async function createMerchantTagAction(
   formData: FormData,
 ): Promise<FinanceActionResult<MerchantTag>> {
-  const displayName = formString(formData, "display_name");
-  if (displayName === null) {
-    return failure<MerchantTag>("invalid_request");
-  }
-  return withSession((token) => createMerchantTag(token, displayName), "Tag created.", true);
+  return observeOperation("action.merchant_tags.create", async () => {
+    const displayName = formString(formData, "display_name");
+    if (displayName === null) {
+      return failure<MerchantTag>("invalid_request");
+    }
+    return withSession((token) => createMerchantTag(token, displayName), "Tag created.", true);
+  });
 }
 
 export async function updateMerchantTagAction(formData: FormData): Promise<FinanceActionResult> {
-  const id = formString(formData, "id");
-  const displayName = formString(formData, "display_name");
-  if (!id || displayName === null) {
-    return failure("invalid_request");
-  }
-  return withSession((token) => updateMerchantTag(token, id, displayName), "Tag renamed.");
+  return observeOperation("action.merchant_tags.update", async () => {
+    const id = formString(formData, "id");
+    const displayName = formString(formData, "display_name");
+    if (!id || displayName === null) {
+      return failure("invalid_request");
+    }
+    return withSession((token) => updateMerchantTag(token, id, displayName), "Tag renamed.");
+  });
 }
 
 export async function archiveMerchantTagAction(formData: FormData): Promise<FinanceActionResult> {
-  const id = formString(formData, "id");
-  if (!id) {
-    return failure("invalid_request");
-  }
-  return withSession((token) => archiveMerchantTag(token, id), "Tag archived.");
+  return observeOperation("action.merchant_tags.archive", async () => {
+    const id = formString(formData, "id");
+    if (!id) {
+      return failure("invalid_request");
+    }
+    return withSession((token) => archiveMerchantTag(token, id), "Tag archived.");
+  });
 }
 
 export async function restoreMerchantTagAction(formData: FormData): Promise<FinanceActionResult> {
-  const id = formString(formData, "id");
-  if (!id) {
-    return failure("invalid_request");
-  }
-  return withSession((token) => restoreMerchantTag(token, id), "Tag restored.");
+  return observeOperation("action.merchant_tags.restore", async () => {
+    const id = formString(formData, "id");
+    if (!id) {
+      return failure("invalid_request");
+    }
+    return withSession((token) => restoreMerchantTag(token, id), "Tag restored.");
+  });
 }
 
 export async function deleteMerchantTagAction(formData: FormData): Promise<FinanceActionResult> {
-  const id = formString(formData, "id");
-  if (!id) {
-    return failure("invalid_request");
-  }
-
-  const token = await sessionToken();
-  if (!token) {
-    return { ok: false, message: SESSION_EXPIRED_MESSAGE, errorKind: "unavailable" };
-  }
-
-  try {
-    const result = await deleteMerchantTag(token, id);
-    if (!result.ok) {
-      return failure(result.kind);
+  return observeOperation("action.merchant_tags.delete", async () => {
+    const id = formString(formData, "id");
+    if (!id) {
+      return failure("invalid_request");
     }
-    revalidateWorkspace();
-    const count = result.value.unassigned_transaction_count;
-    return success(`Tag removed from ${count} ${count === 1 ? "transaction" : "transactions"}.`);
-  } catch {
-    return failure("unavailable");
-  }
+
+    const token = await sessionToken();
+    if (!token) {
+      markOperationFailure("unauthorized");
+      return { ok: false, message: SESSION_EXPIRED_MESSAGE, errorKind: "unavailable" };
+    }
+
+    try {
+      const result = await deleteMerchantTag(token, id);
+      if (!result.ok) {
+        return failure(result.kind);
+      }
+      revalidateWorkspace();
+      const count = result.value.unassigned_transaction_count;
+      return success(`Tag removed from ${count} ${count === 1 ? "transaction" : "transactions"}.`);
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }

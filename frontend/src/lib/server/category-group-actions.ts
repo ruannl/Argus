@@ -1,6 +1,7 @@
 "use server";
 
 import "server-only";
+import { markOperationFailure, observeOperation } from "./operational-health/observations";
 
 import { revalidatePath } from "next/cache";
 
@@ -62,6 +63,7 @@ async function sessionToken(): Promise<string | null> {
   try {
     return (await auth())?.user?.backendToken ?? null;
   } catch {
+    markOperationFailure();
     return null;
   }
 }
@@ -126,88 +128,98 @@ async function run(
 }
 
 export async function reloadCategoryGroupsAction(): Promise<CategoryGroupActionResult> {
-  return run((token) => listCategoryGroups(token), "Groups loaded.", false);
+  return observeOperation("action.category_groups.reload", () =>
+    run((token) => listCategoryGroups(token), "Groups loaded.", false),
+  );
 }
 
 export async function createCategoryGroupAction(
   formData: FormData,
 ): Promise<CategoryGroupActionResult> {
-  const displayName = formString(formData, "display_name");
-  const expectedRevision = formString(formData, "expected_revision");
-  if (displayName === null || !isCanonicalRevision(expectedRevision)) {
-    return failure("invalid_request");
-  }
+  return observeOperation("action.category_groups.create", async () => {
+    const displayName = formString(formData, "display_name");
+    const expectedRevision = formString(formData, "expected_revision");
+    if (displayName === null || !isCanonicalRevision(expectedRevision)) {
+      return failure("invalid_request");
+    }
 
-  return run(
-    (token) =>
-      createCategoryGroup(token, {
-        display_name: displayName,
-        expected_revision: expectedRevision,
-      }),
-    "Expense group created.",
-    true,
-  );
+    return run(
+      (token) =>
+        createCategoryGroup(token, {
+          display_name: displayName,
+          expected_revision: expectedRevision,
+        }),
+      "Expense group created.",
+      true,
+    );
+  });
 }
 
 export async function renameCategoryGroupAction(
   formData: FormData,
 ): Promise<CategoryGroupActionResult> {
-  const id = formString(formData, "id");
-  const displayName = formString(formData, "display_name");
-  const expectedRevision = formString(formData, "expected_revision");
-  if (!isCanonicalUuid(id) || displayName === null || !isCanonicalRevision(expectedRevision)) {
-    return failure("invalid_request");
-  }
+  return observeOperation("action.category_groups.rename", async () => {
+    const id = formString(formData, "id");
+    const displayName = formString(formData, "display_name");
+    const expectedRevision = formString(formData, "expected_revision");
+    if (!isCanonicalUuid(id) || displayName === null || !isCanonicalRevision(expectedRevision)) {
+      return failure("invalid_request");
+    }
 
-  return run(
-    (token) =>
-      renameCategoryGroup(token, id, {
-        display_name: displayName,
-        expected_revision: expectedRevision,
-      }),
-    "Expense group renamed.",
-    true,
-  );
+    return run(
+      (token) =>
+        renameCategoryGroup(token, id, {
+          display_name: displayName,
+          expected_revision: expectedRevision,
+        }),
+      "Expense group renamed.",
+      true,
+    );
+  });
 }
 
 export async function deleteCategoryGroupAction(
   formData: FormData,
 ): Promise<CategoryGroupActionResult> {
-  const id = formString(formData, "id");
-  const expectedRevision = formString(formData, "expected_revision");
-  if (!isCanonicalUuid(id) || !isCanonicalRevision(expectedRevision)) {
-    return failure("invalid_request");
-  }
+  return observeOperation("action.category_groups.delete", async () => {
+    const id = formString(formData, "id");
+    const expectedRevision = formString(formData, "expected_revision");
+    if (!isCanonicalUuid(id) || !isCanonicalRevision(expectedRevision)) {
+      return failure("invalid_request");
+    }
 
-  return run(
-    (token) => deleteCategoryGroup(token, id, expectedRevision),
-    "Expense group removed. Its categories are now ungrouped.",
-    true,
-  );
+    return run(
+      (token) => deleteCategoryGroup(token, id, expectedRevision),
+      "Expense group removed. Its categories are now ungrouped.",
+      true,
+    );
+  });
 }
 
 export async function setCategoryGroupMembershipAction(
   formData: FormData,
 ): Promise<CategoryGroupActionResult> {
-  const categoryId = formString(formData, "category_id");
-  const groupId = formString(formData, "group_id");
-  const expectedRevision = formString(formData, "expected_revision");
-  if (
-    !isCanonicalUuid(categoryId) ||
-    groupId === null ||
-    !isCanonicalRevision(expectedRevision) ||
-    (groupId !== "" && !isCanonicalUuid(groupId))
-  ) {
-    return failure("invalid_request");
-  }
+  return observeOperation("action.category_groups.set_membership", async () => {
+    const categoryId = formString(formData, "category_id");
+    const groupId = formString(formData, "group_id");
+    const expectedRevision = formString(formData, "expected_revision");
+    if (
+      !isCanonicalUuid(categoryId) ||
+      groupId === null ||
+      !isCanonicalRevision(expectedRevision) ||
+      (groupId !== "" && !isCanonicalUuid(groupId))
+    ) {
+      return failure("invalid_request");
+    }
 
-  return run(
-    (token) =>
-      setCategoryGroupMembership(token, categoryId, {
-        group_id: groupId === "" ? null : groupId,
-        expected_revision: expectedRevision,
-      }),
-    groupId === "" ? "Category removed from its group." : "Category moved to the group.",
-    true,
-  );
+    return run(
+      (token) =>
+        setCategoryGroupMembership(token, categoryId, {
+          group_id: groupId === "" ? null : groupId,
+          expected_revision: expectedRevision,
+        }),
+      groupId === "" ? "Category removed from its group." : "Category moved to the group.",
+      true,
+    );
+  });
 }
