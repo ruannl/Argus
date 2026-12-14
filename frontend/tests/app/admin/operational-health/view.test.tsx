@@ -1,0 +1,133 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import OperationalHealthView from "@/app/admin/operational-health/operational-health-view";
+import { sample } from "./sample";
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+function serve(body: unknown) {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json(body));
+  vi.stubGlobal("fetch", fetch);
+  render(<OperationalHealthView />);
+  return fetch;
+}
+
+describe("operational health", () => {
+  it("separates import milestones, the failed delivery and per-source evidence", async () => {
+    serve(sample);
+    expect(await screen.findByText(/Partial coverage/)).toBeVisible();
+    for (const line of [
+      "Inspected: 8 · Prepared: 7",
+      "First successful commits: 1",
+      "Replayed commit attempts: 1",
+      "Expected rejections: 2",
+      "Import system failures: 0",
+      "imports.commit · post commit response",
+    ]) {
+      expect(screen.getByText(line)).toBeVisible();
+    }
+    expect(screen.getByText(/Database: Stale · Failed/)).toHaveTextContent(sample.from);
+    expect(screen.getByText(/Application: Responded/)).toBeVisible();
+    expect(screen.getByText(/Roster: missing/)).toBeVisible();
+    expect(screen.getByText(/p95: 18 ms/)).toBeVisible();
+    expect(screen.getByText(/Rate: 50%/)).toBeVisible();
+  });
+
+  it("does not turn missing history or membership into zeros", async () => {
+    serve({
+      ...sample,
+      membership: "unknown",
+      sources: [],
+      metrics: [],
+      failures: [],
+      imports: {
+        inspected: 0,
+        prepared: 0,
+        first_commits: 0,
+        replays: 0,
+        rejections: 0,
+        failures: 0,
+        unconfirmed: 0,
+      },
+    });
+    expect(await screen.findByText(/No history/)).toBeVisible();
+    expect(screen.getByText(/Coverage unknown/)).toBeVisible();
+    expect(screen.getByText(/Import activity unknown/)).toBeVisible();
+    expect(screen.queryByText(/0 system failures/)).toBeNull();
+  });
+
+  it("distinguishes a sealed quiet interval from measured zero failures", async () => {
+    serve({
+      ...sample,
+      sources: [
+        {
+          ...sample.sources[0],
+          intervals: [{ start: sample.from, end: sample.to, kind: "zero_traffic" }],
+        },
+        sample.sources[1],
+      ],
+      metrics: [{ ...sample.metrics[0], failures: 0, failure_rate: 0 }],
+      failures: [],
+    });
+    expect(await screen.findByText(/Intervals · No traffic/)).toBeInTheDocument();
+    expect(screen.getByText(/0 system failures · Rate: 0%/)).toBeVisible();
+  });
+
+  it("clears during filter changes, ignores superseded responses and discards denied data", async () => {
+    const fetch = serve({ ...sample, next_cursor: "a".repeat(112) });
+    const pending = Promise.withResolvers<Response>();
+    fetch
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    fireEvent.click(await screen.findByText("Older failures"));
+    expect(screen.getByText(/Loading operational/)).toBeVisible();
+    expect(screen.queryByText(/deployment-one/)).toBeNull();
+    expect(fetch.mock.calls[1][0]).toContain("cursor=");
+    fireEvent.change(screen.getByLabelText("Failure service"), { target: { value: "backend" } });
+    expect(await screen.findByText(/access denied/)).toBeVisible();
+    expect(fetch.mock.calls[2][0]).toBe("/admin/operational-health/data?window=1h&service=backend");
+    await act(async () => pending.resolve(Response.json(sample)));
+    expect(screen.queryByText(/deployment-one/)).toBeNull();
+    expect(screen.getByText(/access denied/)).toBeVisible();
+  });
+
+  it("drops previous data on restore, session notification and failed refresh", async () => {
+    let notify: () => void = () => {};
+    vi.stubGlobal(
+      "BroadcastChannel",
+      class {
+        addEventListener(_event: string, callback: () => void) {
+          notify = callback;
+        }
+        close() {}
+      },
+    );
+    const fetch = serve(sample);
+    await screen.findByText(/deployment-one/);
+    fireEvent(window, new Event("pagehide"));
+    expect(screen.queryByText(/deployment-one/)).toBeNull();
+    fetch.mockResolvedValueOnce(Response.json(sample));
+    fireEvent(window, new Event("pageshow"));
+    await screen.findByText(/deployment-one/);
+    fetch.mockRejectedValueOnce(new Error("sensitive"));
+    act(() => notify());
+    await waitFor(() => expect(screen.getByText(/Telemetry unavailable/)).toBeVisible());
+    expect(screen.queryByText(/deployment-one/)).toBeNull();
+    expect(screen.queryByText(/sensitive/)).toBeNull();
+  });
+
+  it("polls in place every fifteen seconds with no stale fallback", async () => {
+    vi.useFakeTimers();
+    const fetch = serve(sample);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText(/deployment-one/)).toBeVisible();
+    fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await act(() => vi.advanceTimersByTimeAsync(15000));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/Telemetry unavailable/)).toBeVisible();
+    expect(screen.queryByText(/deployment-one/)).toBeNull();
+  });
+});

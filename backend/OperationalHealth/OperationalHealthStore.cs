@@ -41,7 +41,7 @@ public sealed record ClockResumeOutcome(string Status, string? Reason);
 /// Runtime callers reach only proof-checked functions and verifier-free views;
 /// maintenance callers use the existing migrator login acting as owner.
 /// </summary>
-public sealed class OperationalHealthStore
+public sealed partial class OperationalHealthStore
 {
     private readonly string _databaseUrl;
     private readonly string _schema;
@@ -1174,6 +1174,11 @@ public sealed class OperationalHealthStore
                 return unavailable(admission.Reason);
             }
 
+            // The clock and the report can use separate pools. Neither the
+            // query parameters nor JSON timestamps should depend on the
+            // PostgreSQL session's display time zone.
+            admission = admission with { DatabaseUtc = admission.DatabaseUtc?.ToUniversalTime(), Cutoff = admission.Cutoff?.ToUniversalTime() };
+
             // Do not keep the clock row locked during aggregation. Every projection
             // (including nested roster reads) shares this one checked snapshot.
             await using ArgusDbContext context = CreateContext(read: true);
@@ -1181,6 +1186,7 @@ public sealed class OperationalHealthStore
             await using (IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token))
             {
                 await context.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", token);
+                await context.Database.ExecuteSqlRawAsync("SET LOCAL TIME ZONE 'UTC'", token);
                 if (!await SnapshotAllowedAsync(context, admission, token))
                 {
                     return unavailable("admission_changed");

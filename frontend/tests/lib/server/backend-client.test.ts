@@ -4,6 +4,7 @@ vi.mock("server-only", () => ({}));
 
 import { BUDGET_IMPACT_HEADER, PRODUCT_TOKEN } from "@/lib/brand";
 import { observationSink } from "./operational-health/test-sink";
+import { sample } from "../../app/admin/operational-health/sample";
 import type { BudgetReportResponse } from "@/lib/server/backend-client";
 import {
   abandonTransactionOperation,
@@ -25,6 +26,7 @@ import {
   getBudgetPlan,
   getCategoryBudgetImpact,
   getCurrentAccount,
+  getOperationalHealth,
   getImportReviewOwnership,
   getTransaction,
   getTransactionOperation,
@@ -79,6 +81,51 @@ describe("server backend client", () => {
   afterEach(() => {
     globalThis.fetch = originalFetch;
     vi.unstubAllEnvs();
+  });
+
+  it("reads telemetry through the trusted boundary without caching, redirects or browser credentials", async () => {
+    vi.stubEnv("ARGUS_OPERATIONAL_HEALTH_ENABLED", "true");
+    vi.stubEnv("ARGUS_OPERATIONAL_HEALTH_DEPLOYMENT", sample.deployment);
+    fetchMock.mockResolvedValue(Response.json(sample));
+    expect(await getOperationalHealth("current", new URLSearchParams("service=backend"))).toEqual({
+      status: 200,
+      snapshot: sample,
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://backend.test/v1/admin/operational-health?service=backend",
+      expect.objectContaining({
+        cache: "no-store",
+        redirect: "error",
+        headers: expect.objectContaining({
+          [SESSION_HEADER]: "current",
+          [APPLICATION_SECRET_HEADER]: "application-secret",
+          [FRONTEND_ORIGIN_HEADER]: "http://frontend.test",
+        }),
+      }),
+    );
+  });
+
+  it("fails closed on deployment, wire, diagnostic or transport uncertainty", async () => {
+    vi.stubEnv("ARGUS_OPERATIONAL_HEALTH_ENABLED", "true");
+    vi.stubEnv("ARGUS_OPERATIONAL_HEALTH_DEPLOYMENT", sample.deployment);
+    const read = () => getOperationalHealth("current", new URLSearchParams());
+    for (const body of [
+      { ...sample, version: 2 },
+      { ...sample, deployment: "other" },
+      { ...sample, failures: [{ ...sample.failures[0], private: "do not forward" }] },
+      { ...sample, failures: [{ ...sample.failures[0], category: "exception content" }] },
+      { ...sample, failures: [{ ...sample.failures[0], operation: "private.filename" }] },
+      { ...sample, metrics: [{ ...sample.metrics[0], failure_rate: 0 }] },
+    ]) {
+      fetchMock.mockResolvedValueOnce(Response.json(body));
+      expect(await read()).toEqual({ status: 503 });
+    }
+    fetchMock.mockRejectedValueOnce(new Error("sensitive"));
+    expect(await read()).toEqual({ status: 503 });
+    for (const status of [400, 401, 403, 503]) {
+      fetchMock.mockResolvedValueOnce(Response.json(sample, { status }));
+      expect(await read()).toEqual({ status });
+    }
   });
 
   it("requests public health without customer credentials", async () => {

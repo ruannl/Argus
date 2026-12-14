@@ -1,4 +1,5 @@
 import "server-only";
+import { isSnapshot, type Snapshot } from "@/app/admin/operational-health/contract";
 
 import { BUDGET_IMPACT_HEADER, PRODUCT_TOKEN } from "@/lib/brand";
 import { observeCall } from "./operational-health/observations";
@@ -447,6 +448,45 @@ export async function getBackendHealth(): Promise<BackendHealth> {
     cache: "no-store",
   });
   return readJson<BackendHealth>(response);
+}
+
+export type OperationalRead =
+  { status: 200; snapshot: Snapshot } | { status: 400 | 401 | 403 | 503 };
+
+// Polls are intentionally outside the observed customer-call family.
+export async function getOperationalHealth(
+  sessionToken: string,
+  query: URLSearchParams,
+): Promise<OperationalRead> {
+  if (!sessionToken) return { status: 401 };
+  try {
+    const deployment = requiredEnvironment("ARGUS_OPERATIONAL_HEALTH_DEPLOYMENT");
+    if (process.env.ARGUS_OPERATIONAL_HEALTH_ENABLED?.toLowerCase() !== "true")
+      return { status: 503 };
+    const response = await fetch(`${backendUrl()}/v1/admin/operational-health?${query}`, {
+      method: "GET",
+      headers: { ...trustedHeaders(), [SESSION_HEADER]: sessionToken },
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.status === 400 || response.status === 401 || response.status === 403) {
+      return { status: response.status };
+    }
+    if (response.status === 200) {
+      const snapshot: unknown = await response.json();
+      if (
+        isSnapshot(snapshot) &&
+        snapshot.deployment === deployment &&
+        snapshot.window === (query.get("window") ?? "1h")
+      ) {
+        return { status: 200, snapshot };
+      }
+    }
+  } catch {
+    // Configuration, transport and invalid responses all fail closed.
+  }
+  return { status: 503 };
 }
 
 export async function getCurrentAccount(sessionToken: string): Promise<CurrentAccount> {

@@ -110,6 +110,7 @@ stops serving traffic.
 | ------ | -------------------------------------------------- | -------------------------------------------------------------------------------- |
 | GET    | `/health`                                          | Liveness; origin-checked, no secret required                                     |
 | GET    | `/v1/me`                                           | Current account from the presented session                                       |
+| GET    | `/v1/admin/operational-health`                     | Read-only operational snapshot for a live administrator session                  |
 | POST   | `/v1/login`                                        | Password sign-in; returns session token + expiry                                 |
 | POST   | `/v1/logout`                                       | Revokes the presented session (idempotent)                                       |
 | POST   | `/v1/register`                                     | Takes `{email}`; sends next steps and returns the same `202 {"status":"accepted"}` for new, pending, and verified accounts |
@@ -263,6 +264,27 @@ displayed ranges.
 Telemetry is optional and disabled unless `ARGUS_OPERATIONAL_HEALTH_ENABLED=true`.
 A missing, invalid or incompatible telemetry configuration disables only that
 path; normal customer startup, routes and finance behaviour are unchanged.
+
+The account panel at `/admin` links to `/admin/operational-health`. Its shell
+checks `/v1/me` but contains no telemetry. The page reads same-origin
+`GET /admin/operational-health/data` on entry, on filter changes and every
+15 seconds while visible. The server-only client supplies application proof
+and the current session to `GET /v1/admin/operational-health`. Both responses
+are private and uncached. The backend checks live session validity and current
+administrator permission before querying telemetry and again before returning
+it. Passive polls never refresh session activity. Denial (401/403), invalid
+choices (400 after admission), and unavailable authority or storage (503)
+return no observations. An incompatible version or a different deployment
+also makes the view unavailable; there is no last-known fallback.
+
+`window` selects `15m`, `1h` (default), `24h` or `7d`. The UTC start is
+inclusive and the end exclusive. Optional `service`, `operation` and `category`
+choices narrow only recent system failures. Pages contain at most 25 rows,
+newest first. Pass `next_cursor` as `cursor` with unchanged filters and window
+to keep the end fixed; current seven-day retention still applies. Rates and
+nearest-rank p95 use observed completed operations, not cancellations or
+unknown completions. The view shows sealed intervals, collection gaps and
+individual application and database probes separately.
 
 Installation is deliberately ordered and uses two different authorities:
 

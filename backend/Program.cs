@@ -212,6 +212,7 @@ if (operationalHealth.BackendEnabled)
 await RuntimeDatabaseValidator.ValidateAsync(settings.DatabaseUrl);
 
 app.Services.GetRequiredService<AccountApi>().Map(app);
+app.MapGet("/v1/admin/operational-health", OperationalHealthReadEndpoints.ReadAsync);
 app.Services.GetRequiredService<FinanceApi>().Map(app);
 app.Services.GetRequiredService<CategoryGroupApi>().Map(app);
 app.Services.GetRequiredService<StatementImportApi>().Map(app);

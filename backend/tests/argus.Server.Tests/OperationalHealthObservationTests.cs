@@ -17,8 +17,10 @@ public sealed class OperationalHealthObservationTests
         using KitFactory factory = new();
         using HttpClient client = factory.CreateClient();
         Endpoint[] endpoints = factory.Services.GetRequiredService<EndpointDataSource>().Endpoints.ToArray();
+        RouteEndpoint read = Assert.Single(endpoints.OfType<RouteEndpoint>(), endpoint => endpoint.RoutePattern.RawText == "/v1/admin/operational-health");
+        Assert.Null(read.Metadata.GetMetadata<OperationalRoute>());
         RouteEndpoint[] business = endpoints.OfType<RouteEndpoint>()
-            .Where(endpoint => endpoint.RoutePattern.RawText?.StartsWith("/v1/", StringComparison.Ordinal) == true).ToArray();
+            .Where(endpoint => endpoint != read && endpoint.RoutePattern.RawText?.StartsWith("/v1/", StringComparison.Ordinal) == true).ToArray();
         Assert.True(business.Length > 60);
         string[] operations = business.Select(endpoint => Assert.Single(endpoint.Metadata.GetOrderedMetadata<OperationalRoute>()).Operation).ToArray();
         Assert.Equal(operations.Length, operations.Distinct().Count());

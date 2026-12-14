@@ -88,6 +88,9 @@ export default async function AdminPage() {
           </header>
 
           <AccountDetails account={account} />
+          <a className="admin-secondary-action mt-5" href="/admin/operational-health">
+            Operational health
+          </a>
         </div>
       </main>
     );
