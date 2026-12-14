@@ -53,13 +53,16 @@ commands with the working directory inside the relevant tree.
 │   ├── src/components/       app shell, account details, session clearing
 │   ├── src/lib/server/       server-only backend client, finance/import/transaction actions
 │   ├── src/lib/brand.ts      canonical brand constants
-│   ├── tests/                Vitest; tests/e2e is Playwright
+│   ├── tests/                Vitest; tests/e2e and tests/operational-health-e2e are Playwright
+│   ├── playwright.operational-health.config.ts  real-composition browser checks
 │   ├── package.json / package-lock.json
 │   └── .env.example
 ├── scripts/
 │   ├── bootstrap-dev.mjs / .test.mjs      first-run database, roles, env, migrate, seed
 │   ├── provision-db-roles.mjs / .test.mjs role provisioning and drift checks
 │   ├── provision-operational-health-schema.mjs / .test.mjs  explicit DBA namespace prerequisite
+│   ├── run-with-operational-health-launch.mjs / .test.mjs  per-spawn launch supervisor
+│   ├── run-operational-health-tests.mjs / .test.mjs  real composition and browser verification
 │   ├── adopt-db-objects.mjs / .test.mjs   bounded previous-owner transfer
 │   └── run-backend-tests.mjs / .test.mjs  disposable PostgreSQL cluster launcher
 ├── docs/                     operational documentation (ships)
@@ -78,6 +81,7 @@ dotnet build -c Release
 # Repository root
 node scripts/bootstrap-dev.mjs
 node scripts/run-backend-tests.mjs
+node scripts/run-operational-health-tests.mjs
 
 # Frontend (from frontend/)
 npm ci
@@ -268,7 +272,10 @@ path; normal customer startup, routes and finance behaviour are unchanged.
 The account panel at `/admin` links to `/admin/operational-health`. Its shell
 checks `/v1/me` but contains no telemetry. The page reads same-origin
 `GET /admin/operational-health/data` on entry, on filter changes and every
-15 seconds while visible. The server-only client supplies application proof
+15 seconds while visible. A successful automatic poll replaces the report in
+place, so an expanded source interval and focus on a result control survive
+it; a user-initiated change, a denial, a failed refresh or a session change
+hides the previous report first. The server-only client supplies application proof
 and the current session to `GET /v1/admin/operational-health`. Both responses
 are private and uncached. The backend checks live session validity and current
 administrator permission before querying telemetry and again before returning
@@ -367,6 +374,32 @@ pause until an operator corroborates UTC and runs
 `operational-health resume-clock`. Recovery never lowers the fence or
 rewrites observation times. See `docs/tls-deployment-contract.md` for the
 deployment inputs and private-ingress requirements.
+
+### Real-composition verification surface
+
+`node scripts/run-operational-health-tests.mjs` starts a fresh PostgreSQL 16
+container and verifies its per-run cluster name and system identifier before
+any write. It then creates three verified databases, provisions the ordinary
+roles and migrations, runs the explicit DBA namespace and restricted
+telemetry install, seeds the local accounts, applies one inventory generation
+to each deployment, starts two frontend and two backend processes in the
+primary deployment plus one of each in an isolated deployment, and uses a
+separate clock/retention deployment with a grantless read-only backend so
+retention and incident checks are not mixed with live history. Every process
+is launched by `run-with-operational-health-launch.mjs` from an isolated app
+root with no `.env` file, receives its own one-boot grant, and reaches its
+canonical origin through a loopback router. The runner also checks direct
+authorization and origin refusals, authenticated out-of-roster coverage, and
+runs `frontend/playwright.operational-health.config.ts` for the browser
+timeline, keyboard, focus, refresh and cross-window checks.
+
+The runner builds nothing. Prepare the backend Release assembly and the
+frontend production build first (`dotnet build -c Release` in `backend/` and
+`npm run build` in `frontend/`), and make Docker, Node.js 26 and Chromium
+available. Sanitized evidence is written under a temporary artifact directory
+and printed at the end; seed passwords, cookies, collector credentials and
+launch proofs are never written there. The runner removes its container,
+processes and temporary app roots on success, failure and interrupt.
 
 ## CI
 

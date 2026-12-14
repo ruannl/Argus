@@ -113,6 +113,29 @@ the general contract above.
    rewrite observation times. A cold start cannot detect two clocks that
    agree on the same incorrect time without an independent reference.
 
+7. **Restart order and inventory are explicit deployment steps.** Reserve one
+   new grant and start one new process per instance; never carry a grant
+   across a restart or let an old process rediscover its predecessor. Keep one
+   instance reference per concurrent replica. Re-apply the authoritative
+   inventory generation before its effective window expires, and treat an
+   authenticated instance outside that roster as extra coverage rather than
+   evidence that an expected instance is healthy.
+8. **Disable and purge in stages.** To stop telemetry, remove the optional
+   producer settings or grants and restart the affected servers; the customer
+   application keeps serving. Use the restricted maintenance `reap` command
+   for retained rows only under corroborated UTC and the normal seven-day
+   retention. Never delete telemetry objects or rows with ad-hoc SQL, and
+   never rewrite a gap as quiet coverage.
+9. **The real composition is verified without a deployment.** Run
+   `node scripts/run-operational-health-tests.mjs` after building both trees.
+   It creates a disposable verified cluster, three deployments (primary,
+   isolated and a clock/retention reader) and real frontend/backend replicas,
+   then runs the browser, failure, restart, clock, outage, privacy and
+   credential-replacement checks against loopback. It
+   never consumes at-rest environment files or an ambient URL and retains only
+   sanitized evidence. A passing local run does not prove a hosted deployment;
+   the operator still owns the live installation and recovery exercise.
+
 ## Statement import deployment requirements
 
 **Current scope:** Standard Bank PDF import is active for the approved

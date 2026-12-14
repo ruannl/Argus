@@ -223,11 +223,14 @@ export default function OperationalHealthView() {
       active = undefined;
       setResult(next);
     }
-    async function read() {
+    async function read(preserve = false) {
       if (suspended || waitingForSession.current || active) return;
       const request = new AbortController();
       active = request;
-      setResult("loading");
+      // An automatic poll keeps the current authorized report (and the DOM
+      // state around it) until the replacement arrives. A change the user
+      // initiated clears it first, as do denial, failure and session change.
+      if (!preserve) setResult("loading");
       const params = new URLSearchParams();
       for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
       const timeout = window.setTimeout(() => request.abort(), 5000);
@@ -302,7 +305,7 @@ export default function OperationalHealthView() {
     window.addEventListener("pageshow", restore);
     window.addEventListener("focus", restore);
     document.addEventListener("visibilitychange", restore);
-    const timer = window.setInterval(read, 15000);
+    const timer = window.setInterval(() => void read(true), 15000);
     void read();
     return () => {
       active?.abort();

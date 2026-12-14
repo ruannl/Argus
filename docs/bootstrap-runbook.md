@@ -102,6 +102,70 @@ dotnet run -- seed
 They read `backend/.env.maintenance` or a process-scoped `ARGUS_DATABASE_URL`
 and never start the web host.
 
+## Optional: operational health
+
+Telemetry is opt-in and never part of the normal bootstrap. With the ordinary
+database, roles and business migrations already prepared, the order is:
+
+1. **Database administrator namespace.** Run
+   `node scripts/provision-operational-health-schema.mjs` with an explicit
+   `ARGUS_ADMIN_DATABASE_URL` and `ARGUS_OPERATIONAL_HEALTH_DATABASE`. Set
+   `ARGUS_DOCKER_CONTAINER` plus the verified cluster name and identifier when
+   the container's client is used. It creates only the empty
+   `argus_operational_health` namespace owned by `argus_owner`.
+2. **Restricted installation.** Run
+   `dotnet run -- operational-health install` as the migrator assuming
+   `argus_owner`, with `ARGUS_OPERATIONAL_HEALTH_DEPLOYMENT` set to the same
+   deployment reference the servers use. Do not run the installer as the
+   runtime login.
+3. **Authoritative inventory.** Apply one generation for the expected roster
+   with `dotnet run -- operational-health apply-inventory <generation>
+   <from-utc> <to-utc> '<json>'`. The JSON maps `frontend` and `backend` to
+   instance references. Renew the effective window before it expires; do not
+   derive the roster from traffic. An extra authenticated source is extra
+   coverage, never evidence that an expected source is healthy.
+4. **Build before reserving.** Build the backend Release assembly and the
+   frontend before the first launch reservation. Start each serving process
+   through `node scripts/run-with-operational-health-launch.mjs`
+   `<backend|frontend> <instance> <port>`; the supervisor reserves one grant
+   per actual spawn, and its output carries the proof only to that process.
+
+Restart order is one new reservation and one new process per instance. A
+replacement is reserved against the current predecessor; never reuse a grant,
+never ask an old process to discover a replacement, and do not route a launch
+through the reserving process's standard output. A refused reservation starts
+the business server without telemetry rather than with stale authority.
+
+If the clock guard records an incident, the admin view is unavailable and new
+starts, batches, reservations and cleanup pause. Correct both PostgreSQL and
+host UTC, wait until real time reaches any persisted future fence, then run
+`operational-health resume-clock` as the restricted maintainer. Recovery needs
+two stable samples at least one monotonic second apart; running backends
+requalify before resuming. Never lower the fence, force expiry or reset the
+database to recover sooner.
+
+To disable telemetry in stages, stop the affected producers or remove the
+optional settings, then restart the servers; customer routes continue. A
+guarded purge uses the same clock admission and seven-day retention as the
+normal reader: `operational-health reap` only while UTC is corroborated, and
+only through the restricted maintenance login. Do not delete telemetry rows
+with ad-hoc SQL. Safe local verification uses the seeded
+`dev@example.test` admin account and the view at
+`http://127.0.0.1:3000/admin/operational-health`; it shows only operational
+metadata, never customer or financial data.
+
+The full isolated exercise is:
+
+```bash
+node scripts/run-operational-health-tests.mjs
+```
+
+It requires the backend Release assembly, the frontend production build,
+Docker, Node.js 26 and Chromium. It never reads `backend/.env`,
+`frontend/.env`, an ambient database URL or an existing listener. It creates
+separate primary, isolated and clock/retention deployments, and it removes
+its cluster and processes on success, failure or interrupt.
+
 ## Troubleshooting
 
 - **`dotnet` not found** — install the .NET 10 SDK so `dotnet --version`

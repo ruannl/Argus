@@ -135,6 +135,49 @@ describe("operational health", () => {
     expect(screen.getByText("Administrator access denied.")).toBeVisible();
   });
 
+  it("preserves an expanded source interval and focused control across a successful automatic poll", async () => {
+    vi.useFakeTimers();
+    const fetch = serve(sample);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const intervalSummary = screen.getAllByText(/Intervals ·/)[0];
+    const details = intervalSummary.closest("details");
+    expect(details).not.toBeNull();
+    details!.open = true;
+    const service = screen.getByLabelText("Failure service");
+    service.focus();
+
+    const pending = Promise.withResolvers<Response>();
+    fetch.mockReturnValueOnce(pending.promise);
+    await act(() => vi.advanceTimersByTimeAsync(15000));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/deployment-one/)).toBeVisible();
+    expect(details!.open).toBe(true);
+    expect(document.activeElement).toBe(service);
+
+    await act(async () => pending.resolve(Response.json(sample)));
+    expect(screen.getByText(/deployment-one/)).toBeVisible();
+    expect(details!.open).toBe(true);
+    expect(document.activeElement).toBe(service);
+  });
+
+  it("hides the current report during a manual refresh and after it fails", async () => {
+    vi.useFakeTimers();
+    const fetch = serve(sample);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText(/deployment-one/)).toBeVisible();
+
+    const pending = Promise.withResolvers<Response>();
+    fetch.mockReturnValueOnce(pending.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(screen.getByText(/Loading operational health/)).toBeVisible();
+    expect(screen.queryByText(/deployment-one/)).toBeNull();
+
+    await act(async () => pending.reject(new Error("sensitive-refresh")));
+    expect(screen.getByText(/Telemetry unavailable/)).toBeVisible();
+    expect(screen.queryByText(/deployment-one/)).toBeNull();
+    expect(screen.queryByText(/sensitive-refresh/)).toBeNull();
+  });
+
   it("polls in place every fifteen seconds with no stale fallback", async () => {
     vi.useFakeTimers();
     const fetch = serve(sample);

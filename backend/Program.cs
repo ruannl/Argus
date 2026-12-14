@@ -79,6 +79,12 @@ builder.Logging.SetMinimumLevel(settings.LogLevel switch
 // namespace at the host boundary; application and audit logs remain.
 builder.Logging.AddFilter("Microsoft.EntityFrameworkCore", LogLevel.None);
 
+// The framework request logger prints the full request URL, including query
+// values. Query values are excluded from logs; the application's structured
+// http_request line records method, path, status and elapsed time without the
+// query string. Keep framework warnings and errors.
+builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+
 builder.WebHost.UseUrls($"http://{settings.Host}:{settings.Port}");
 
 builder.Services.ConfigureHttpJsonOptions(options =>

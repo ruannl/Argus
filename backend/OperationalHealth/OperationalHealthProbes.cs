@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using argus.Server.Data;
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
 namespace argus.Server.OperationalHealth;
@@ -75,21 +76,27 @@ internal sealed class OperationalHealthProbes(string databaseUrl, string? pingOr
 
     private async Task<bool> DatabaseAsync(CancellationToken cancellationToken)
     {
-        // The normal runtime URL carries the same login and TLS policy, but
-        // this single-worker probe never borrows a business pool connection.
+        // The normal runtime URL carries the same login and TLS policy. This
+        // single-worker probe uses EF with pooling and multiplexing disabled,
+        // so it never borrows a business pool connection and stays inside the
+        // repository persistence boundary.
         NpgsqlConnectionStringBuilder connectionString = new(PersistenceOptions.BuildConnectionString(databaseUrl))
         {
             Pooling = false,
+            Multiplexing = false,
             Enlist = false,
             Timeout = 2,
             CommandTimeout = 2,
             CancellationTimeout = -1,
         };
-        await using NpgsqlConnection connection = new(connectionString.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        await using NpgsqlCommand command = new("SELECT 1", connection);
+        DbContextOptionsBuilder<ArgusDbContext> options = new();
+        PersistenceOptions.Configure(options, connectionString.ConnectionString);
+        await using ArgusDbContext context = new(options.Options);
+        int? value = await context.Database
+            .SqlQueryRaw<int>("SELECT 1 AS \"Value\"")
+            .SingleAsync(cancellationToken);
 
-        return await command.ExecuteScalarAsync(cancellationToken) is 1;
+        return value == 1;
     }
 
     private static async Task MeasureAsync(OperationalHealthObservations sink,
