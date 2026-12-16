@@ -1,4 +1,9 @@
 import Link from "next/link";
+import {
+  markAccountReadFailure,
+  markOperationFailure,
+  observeOperation,
+} from "@/lib/server/operational-health/observations";
 import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 
@@ -177,80 +182,86 @@ export default async function GoalsPage({
 }: {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 } = {}) {
-  const parsed = parseQuery((await searchParams) ?? {});
-  if (parsed === null) {
-    return (
-      <main className="finance-workspace min-h-screen px-5 pt-5 pb-24 sm:px-8 lg:px-12">
-        <InvalidQuery />
-      </main>
-    );
-  }
+  return observeOperation("page.goals.data", async () => {
+    const parsed = parseQuery((await searchParams) ?? {});
+    if (parsed === null) {
+      markOperationFailure("invalid_request");
+      return (
+        <main className="finance-workspace min-h-screen px-5 pt-5 pb-24 sm:px-8 lg:px-12">
+          <InvalidQuery />
+        </main>
+      );
+    }
 
-  const backendToken = (await auth())?.user?.backendToken;
-  if (!backendToken) {
-    const destination = goalHref(parsed);
-    redirect(`/login?returnTo=${encodeURIComponent(destination)}`);
-    return null;
-  }
+    const backendToken = (await auth())?.user?.backendToken;
+    if (!backendToken) {
+      markOperationFailure("unauthorized");
+      const destination = goalHref(parsed);
+      redirect(`/login?returnTo=${encodeURIComponent(destination)}`);
+      return null;
+    }
 
-  const goalDestination = goalHref(parsed);
-  let account: CurrentAccount;
-  try {
-    account = await getCurrentAccount(backendToken);
-  } catch (error) {
-    const kind =
-      typeof error === "object" && error !== null && "kind" in error
-        ? (error as { kind?: unknown }).kind
-        : "unavailable";
-    if (kind === "unauthorized") {
+    const goalDestination = goalHref(parsed);
+    let account: CurrentAccount;
+    try {
+      account = await getCurrentAccount(backendToken);
+    } catch (error) {
+      markAccountReadFailure(error);
+      const kind =
+        typeof error === "object" && error !== null && "kind" in error
+          ? (error as { kind?: unknown }).kind
+          : "unavailable";
+      if (kind === "unauthorized") {
+        return <WorkspaceExpired returnTo={goalDestination} />;
+      }
+      return (
+        <AccountReadUnavailable
+          kind={kind === "rate_limited" ? "rate_limited" : "unavailable"}
+          title="Goals unavailable"
+          view="list"
+        />
+      );
+    }
+
+    const state = await loadGoals(backendToken, parsed);
+    if (state.loadKind !== "ok") markOperationFailure(state.loadKind);
+    if (state.loadKind === "unauthorized") {
       return <WorkspaceExpired returnTo={goalDestination} />;
     }
-    return (
-      <AccountReadUnavailable
-        kind={kind === "rate_limited" ? "rate_limited" : "unavailable"}
-        title="Goals unavailable"
-        view="list"
-      />
-    );
-  }
 
-  const state = await loadGoals(backendToken, parsed);
-  if (state.loadKind === "unauthorized") {
-    return <WorkspaceExpired returnTo={goalDestination} />;
-  }
+    if (state.loadKind === "invalid_request") {
+      return (
+        <GoalsShell account={account} state={state}>
+          <InvalidQuery />
+        </GoalsShell>
+      );
+    }
 
-  if (state.loadKind === "invalid_request") {
-    return (
-      <GoalsShell account={account} state={state}>
-        <InvalidQuery />
-      </GoalsShell>
-    );
-  }
+    if (state.loadKind !== "ok") {
+      return (
+        <GoalsShell account={account} state={state}>
+          <section className="mt-8 rounded-[2rem] border border-warning-line bg-warning-soft p-6">
+            <h2 className="text-xl font-semibold text-warning-ink">Goals unavailable</h2>
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-warning-ink" role="alert">
+              {state.loadKind === "rate_limited"
+                ? "Too many goal requests right now. Wait a few minutes, then retry. We did not sign you out."
+                : "Your goals could not be loaded. That does not prove your session expired. Missing data is never shown as zero."}
+            </p>
+            <Link
+              className="mt-4 inline-flex rounded-full border border-warning-line bg-surface px-4 py-2 text-sm font-bold text-warning-ink"
+              href={goalHref({
+                status: state.status,
+                cursor: state.cursor,
+                recover: state.recoverId,
+              })}
+            >
+              Retry loading goals
+            </Link>
+          </section>
+        </GoalsShell>
+      );
+    }
 
-  if (state.loadKind !== "ok") {
-    return (
-      <GoalsShell account={account} state={state}>
-        <section className="mt-8 rounded-[2rem] border border-warning-line bg-warning-soft p-6">
-          <h2 className="text-xl font-semibold text-warning-ink">Goals unavailable</h2>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-warning-ink" role="alert">
-            {state.loadKind === "rate_limited"
-              ? "Too many goal requests right now. Wait a few minutes, then retry. We did not sign you out."
-              : "Your goals could not be loaded. That does not prove your session expired. Missing data is never shown as zero."}
-          </p>
-          <Link
-            className="mt-4 inline-flex rounded-full border border-warning-line bg-surface px-4 py-2 text-sm font-bold text-warning-ink"
-            href={goalHref({
-              status: state.status,
-              cursor: state.cursor,
-              recover: state.recoverId,
-            })}
-          >
-            Retry loading goals
-          </Link>
-        </section>
-      </GoalsShell>
-    );
-  }
-
-  return <GoalsShell account={account} state={state} />;
+    return <GoalsShell account={account} state={state} />;
+  });
 }

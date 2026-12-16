@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using argus.Server.Data;
 using argus.Server.Imports;
+using argus.Server.OperationalHealth;
 using argus.Server.Security;
 using Npgsql;
 
@@ -26,25 +27,25 @@ public sealed class StatementImportApi(FinanceGuard guard,
 
     public void Map(WebApplication app)
     {
-        app.MapPost("/v1/finance/imports/inspect", InspectAsync);
-        app.MapPost("/v1/finance/imports/reviews", CreateReviewAsync);
-        app.MapGet("/v1/finance/imports/reviews", ListReviewsAsync);
-        app.MapGet("/v1/finance/imports/reviews/{id:guid}", GetReviewAsync);
-        app.MapPatch("/v1/finance/imports/reviews/{id:guid}", PatchReviewAsync);
-        app.MapPost("/v1/finance/imports/reviews/{id:guid}/refresh", RefreshReviewAsync);
-        app.MapPost("/v1/finance/imports/reviews/{id:guid}/commit", CommitReviewAsync);
-        app.MapPost("/v1/finance/imports/reviews/{id:guid}/abandon", AbandonReviewAsync);
-        app.MapGet("/v1/finance/imports", ListHistoryAsync);
-        app.MapGet("/v1/finance/imports/{id:guid}", GetImportAsync);
-        app.MapPost("/v1/finance/imports/{id:guid}/hide", HideAsync);
-        app.MapPost("/v1/finance/imports/{id:guid}/restore", RestoreAsync);
-        app.MapDelete("/v1/finance/imports/{id:guid}", DeleteAsync);
+        app.MapPost("/v1/finance/imports/inspect", InspectAsync).Observe("imports.inspect");
+        app.MapPost("/v1/finance/imports/reviews", CreateReviewAsync).Observe("imports.prepare");
+        app.MapGet("/v1/finance/imports/reviews", ListReviewsAsync).Observe("imports.list_reviews");
+        app.MapGet("/v1/finance/imports/reviews/{id:guid}", GetReviewAsync).Observe("imports.get_review");
+        app.MapPatch("/v1/finance/imports/reviews/{id:guid}", PatchReviewAsync).Observe("imports.update_review");
+        app.MapPost("/v1/finance/imports/reviews/{id:guid}/refresh", RefreshReviewAsync).Observe("imports.refresh_review");
+        app.MapPost("/v1/finance/imports/reviews/{id:guid}/commit", CommitReviewAsync).Observe("imports.commit");
+        app.MapPost("/v1/finance/imports/reviews/{id:guid}/abandon", AbandonReviewAsync).Observe("imports.abandon");
+        app.MapGet("/v1/finance/imports", ListHistoryAsync).Observe("imports.list_history");
+        app.MapGet("/v1/finance/imports/{id:guid}", GetImportAsync).Observe("imports.current");
+        app.MapPost("/v1/finance/imports/{id:guid}/hide", HideAsync).Observe("imports.hide");
+        app.MapPost("/v1/finance/imports/{id:guid}/restore", RestoreAsync).Observe("imports.restore");
+        app.MapDelete("/v1/finance/imports/{id:guid}", DeleteAsync).Observe("imports.delete");
     }
 
     private async Task<(FinanceAuthority? Authority, IResult? Failure)> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken) =>
         await guard.AuthenticateAsync(context, cancellationToken);
 
-    private async Task<IResult> GuardedAsync(Func<Task<IResult>> action, string operation)
+    private async Task<IResult> GuardedAsync(HttpContext context, Func<Task<IResult>> action, string operation)
     {
         try
         {
@@ -52,6 +53,16 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }
         catch (StatementRejectedException exception)
         {
+            BackendObservation? observation = context.Features.Get<BackendObservation>();
+            if (exception.Provenance == ParserRejection.Internal)
+            {
+                observation?.ParserFailure();
+            }
+            else if (exception.Provenance == ParserRejection.Cancelled)
+            {
+                observation?.Cancel();
+            }
+
             return ParserError(exception.Reason);
         }
         catch (StatementRepeatException exception)
@@ -68,11 +79,13 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }
         catch (PostgresException exception)
         {
+            context.Features.Get<BackendObservation>()?.ProviderFailure();
             _logger.LogError("finance_operation_failed operation={Operation} error_class={ErrorClass} sql_state={SqlState}", operation, "postgres", exception.SqlState);
             return Errors.Internal();
         }
         catch (Exception exception) when (PersistenceErrors.FindPostgresException(exception) is { } postgres)
         {
+            context.Features.Get<BackendObservation>()?.ProviderFailure();
             // Tracked EF writes wrap provider failures. Log only the safe
             // PostgreSQL metadata; the wrapper can carry primary text that
             // echoes financial source values.
@@ -81,6 +94,15 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }
         catch (Exception exception)
         {
+            if (exception is OperationCanceledException && context.RequestAborted.IsCancellationRequested)
+            {
+                context.Features.Get<BackendObservation>()?.Cancel();
+            }
+            else if (exception is NpgsqlException)
+            {
+                context.Features.Get<BackendObservation>()?.ProviderFailure();
+            }
+
             _logger.LogError(exception, "finance_operation_failed operation={Operation} error_class={ErrorClass}", operation, exception.GetType().Name);
             return Errors.Internal();
         }
@@ -89,7 +111,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
     // --- Inspect and prepare -----------------------------------------------
 
     private Task<IResult> InspectAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -126,6 +148,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
 
             var result = await StatementParser.InspectAsync(multipart.FileBytes, sourceKind, options.ParserConfig, start, end, pdfRunner, parserAdmission, cancellationToken);
             var previousImports = await store.ListPreviousStatementsAsync(authority!, options.FinancialAccountId.Value, result.SourceType, PreviousImportLimit, cancellationToken);
+            context.Features.Get<BackendObservation>()?.Import(ImportMilestone.Inspected);
 
             return Results.Json(new
             {
@@ -150,7 +173,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }, "imports_inspect");
 
     private Task<IResult> CreateReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -184,13 +207,14 @@ public sealed class StatementImportApi(FinanceGuard guard,
             };
             var parsed = await StatementParser.PrepareAsync(multipart.FileBytes, sourceKind, config, start, end, pdfRunner, parserAdmission, cancellationToken);
             var detail = await store.CreateReviewAsync(authority!, options.FinancialAccountId.Value, sourceKind, config, start, end, parsed, cancellationToken);
+            context.Features.Get<BackendObservation>()?.Import(ImportMilestone.Prepared);
 
             _audit.LogInformation("audit.import_review_created customer_id={CustomerId} review_id={ReviewId} rows={Rows}", authority!.CustomerId, detail.Summary.Id, detail.Summary.TotalRows);
             return Results.Json(ReviewResponse.From(detail), statusCode: 201);
         }, "imports_review_create");
 
     private Task<IResult> ListReviewsAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -200,7 +224,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }, "imports_reviews_list");
 
     private Task<IResult> GetReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -225,7 +249,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }, "imports_review_get");
 
     private Task<IResult> PatchReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -293,7 +317,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }, "imports_review_patch");
 
     private Task<IResult> RefreshReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -313,7 +337,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }, "imports_review_refresh");
 
     private Task<IResult> CommitReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -328,13 +352,14 @@ public sealed class StatementImportApi(FinanceGuard guard,
                 return Errors.InvalidRequest();
             }
 
-            var result = await store.CommitReviewAsync(authority!, id.Value, parsed.Value.ExpectedReviewVersion.Value, parsed.Value.ConfirmedSummaryHash, cancellationToken);
+            var result = await store.CommitReviewAsync(authority!, id.Value, parsed.Value.ExpectedReviewVersion.Value,
+                                                       parsed.Value.ConfirmedSummaryHash, context.Features.Get<BackendObservation>(), cancellationToken);
             _audit.LogInformation("audit.import_committed customer_id={CustomerId} statement_id={StatementId} rows={Rows} replayed={Replayed}", authority!.CustomerId, result.Summary.Id, result.Summary.ImportedCount, result.Replayed);
             return Results.Json(CommitResponse.From(result), statusCode: result.Replayed ? 200 : 201);
         }, "imports_review_commit");
 
     private Task<IResult> AbandonReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -356,7 +381,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
     // --- History, detail, and statement lifecycle --------------------------
 
     private Task<IResult> ListHistoryAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -370,7 +395,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }, "imports_history_list");
 
     private Task<IResult> GetImportAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -398,7 +423,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         SetVisibilityAsync(context, cancellationToken, hidden: false);
 
     private Task<IResult> SetVisibilityAsync(HttpContext context, CancellationToken cancellationToken, bool hidden) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -418,7 +443,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }, hidden ? "imports_statement_hide" : "imports_statement_restore");
 
     private Task<IResult> DeleteAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;

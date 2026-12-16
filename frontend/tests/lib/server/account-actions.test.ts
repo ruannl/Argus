@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { testCookieStore } from "../../../vitest.setup";
+import { observationSink } from "./operational-health/test-sink";
 
 vi.mock("server-only", () => ({}));
 
@@ -87,6 +88,39 @@ describe("account server actions", () => {
     });
     expect(registerAccount).toHaveBeenNthCalledWith(1, "new@example.test");
     expect(registerAccount).toHaveBeenNthCalledWith(2, "existing@example.test");
+  });
+
+  it("keeps the rate-limit branch and a local failure distinct with identical action shape", async () => {
+    const sink = observationSink();
+    try {
+      vi.mocked(registerAccount)
+        .mockResolvedValueOnce({ ok: false, kind: "rate_limited" })
+        .mockRejectedValueOnce(new Error("private-failure"));
+      const input = form({ email: "privacy-sentinel@example.test" });
+      expect(await registerAccountAction(input)).toMatchObject({
+        ok: false,
+        message: "Please try again later.",
+      });
+      expect(await registerAccountAction(input)).toMatchObject({
+        ok: false,
+        message: "Something went wrong. Please try again later.",
+      });
+      expect(sink.events).toMatchObject([
+        {
+          operation: "action.account.register",
+          outcome: "expected_refusal",
+          failure_category: "rate_limit",
+        },
+        {
+          operation: "action.account.register",
+          outcome: "system_failure",
+          failure_category: "runtime",
+        },
+      ]);
+      expect(JSON.stringify(sink.events)).not.toMatch(/private-failure|privacy-sentinel/);
+    } finally {
+      sink.restore();
+    }
   });
 
   it.each([
@@ -439,12 +473,23 @@ describe("account server actions", () => {
     vi.mocked(logoutSession).mockResolvedValue({ ok: false, kind: "unavailable" });
     vi.mocked(signOut).mockResolvedValue(undefined);
 
-    await endSessionAction();
-
-    expect(logoutSession).toHaveBeenCalledWith("backend-token");
-    expect(signOut).toHaveBeenCalledWith({ redirectTo: "/login" });
-    expect(vi.mocked(logoutSession).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(signOut).mock.invocationCallOrder[0],
-    );
+    const sink = observationSink();
+    try {
+      await expect(endSessionAction()).resolves.toBeUndefined();
+      expect(logoutSession).toHaveBeenCalledWith("backend-token");
+      expect(signOut).toHaveBeenCalledWith({ redirectTo: "/login" });
+      expect(vi.mocked(logoutSession).mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(signOut).mock.invocationCallOrder[0],
+      );
+      expect(sink.events).toMatchObject([
+        {
+          operation: "action.account.logout",
+          outcome: "system_failure",
+          failure_category: "runtime",
+        },
+      ]);
+    } finally {
+      sink.restore();
+    }
   });
 });

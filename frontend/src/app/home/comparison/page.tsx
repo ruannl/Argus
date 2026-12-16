@@ -9,6 +9,7 @@ export default async function ComparisonPage({
 }) {
   return (
     <DetailRoute
+      observation="page.comparison.data"
       kind="comparison"
       path="/home/comparison"
       searchParams={(await searchParams) ?? {}}

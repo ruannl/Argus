@@ -129,6 +129,8 @@ public sealed class BootstrapHostIntegrationTests
         }
 
         Assert.Null(hostFailure);
+        Console.WriteLine(
+            "BOOTSTRAP_HOST_INTEGRATION stages=bootstrap-first,bootstrap-second,restricted-host,cleanup result=passed");
     }
 
     private static string CreateInstallation()

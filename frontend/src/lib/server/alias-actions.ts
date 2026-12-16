@@ -1,6 +1,7 @@
 "use server";
 
 import "server-only";
+import { markOperationFailure, observeOperation } from "./operational-health/observations";
 
 import { revalidatePath } from "next/cache";
 
@@ -59,8 +60,11 @@ function failure<T = unknown>(kind: FinanceRequestErrorKind): AliasActionResult<
 
 async function sessionToken(): Promise<string | null> {
   try {
-    return (await auth())?.user?.backendToken ?? null;
+    const token = (await auth())?.user?.backendToken ?? null;
+    if (!token) markOperationFailure("unauthorized");
+    return token;
   } catch {
+    markOperationFailure();
     return null;
   }
 }
@@ -98,6 +102,7 @@ async function withAliasSession<T>(
 ): Promise<AliasActionResult<T>> {
   const token = await sessionToken();
   if (!token) {
+    markOperationFailure("unauthorized");
     return { ok: false, message: SESSION_EXPIRED_MESSAGE, errorKind: "unavailable" };
   }
 
@@ -118,31 +123,41 @@ async function withAliasSession<T>(
 export async function createAliasAction(
   formData: FormData,
 ): Promise<AliasActionResult<MerchantAlias>> {
-  const input = aliasInput(formData);
-  if (input === null) {
-    return failure<MerchantAlias>("invalid_request");
-  }
+  return observeOperation("action.aliases.create", async () => {
+    const input = aliasInput(formData);
+    if (input === null) {
+      return failure<MerchantAlias>("invalid_request");
+    }
 
-  return withAliasSession((token) => createMerchantAlias(token, input), "Alias created.", true);
+    return withAliasSession((token) => createMerchantAlias(token, input), "Alias created.", true);
+  });
 }
 
 export async function updateAliasAction(
   formData: FormData,
 ): Promise<AliasActionResult<MerchantAlias>> {
-  const id = formString(formData, "id");
-  const input = aliasInput(formData);
-  if (!id || input === null) {
-    return failure<MerchantAlias>("invalid_request");
-  }
+  return observeOperation("action.aliases.update", async () => {
+    const id = formString(formData, "id");
+    const input = aliasInput(formData);
+    if (!id || input === null) {
+      return failure<MerchantAlias>("invalid_request");
+    }
 
-  return withAliasSession((token) => updateMerchantAlias(token, id, input), "Alias updated.", true);
+    return withAliasSession(
+      (token) => updateMerchantAlias(token, id, input),
+      "Alias updated.",
+      true,
+    );
+  });
 }
 
 export async function deleteAliasAction(formData: FormData): Promise<AliasActionResult> {
-  const id = formString(formData, "id");
-  if (!id) {
-    return failure("invalid_request");
-  }
+  return observeOperation("action.aliases.delete", async () => {
+    const id = formString(formData, "id");
+    if (!id) {
+      return failure("invalid_request");
+    }
 
-  return withAliasSession((token) => deleteMerchantAlias(token, id), "Alias deleted.");
+    return withAliasSession((token) => deleteMerchantAlias(token, id), "Alias deleted.");
+  });
 }

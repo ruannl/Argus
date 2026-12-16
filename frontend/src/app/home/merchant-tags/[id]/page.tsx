@@ -12,6 +12,7 @@ export default async function MerchantTagDetailPage({
   const { id } = await params;
   return (
     <DetailRoute
+      observation="page.merchant_tag.data"
       id={id}
       kind="merchant_tag"
       path={`/home/merchant-tags/${id}`}

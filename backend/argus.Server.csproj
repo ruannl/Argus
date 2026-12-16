@@ -19,6 +19,18 @@
     <EmbeddedResource Include="data/common-passwords.txt" />
   </ItemGroup>
 
+  <!-- `dotnet run` reads the values produced by ComputeRunArguments, not the
+       values used by the legacy Run target. -->
+  <Target Name="UseOperationalHealthDevelopmentLauncher"
+          BeforeTargets="ComputeRunArguments"
+          Condition="'$(ARGUS_OPERATIONAL_HEALTH_DEV_LAUNCH)' == 'true' and '$(StartArguments)' == ''">
+    <PropertyGroup>
+      <RunCommand>node</RunCommand>
+      <RunArguments>&quot;$(MSBuildProjectDirectory)/../scripts/run-with-operational-health-launch.mjs&quot; --dev backend &quot;$(TargetPath)&quot;</RunArguments>
+      <RunWorkingDirectory>$(MSBuildProjectDirectory)</RunWorkingDirectory>
+    </PropertyGroup>
+  </Target>
+
   <ItemGroup>
     <PackageReference Include="Konscious.Security.Cryptography.Argon2" Version="1.3.1" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.15" />

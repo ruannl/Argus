@@ -670,6 +670,10 @@ body {
   box-shadow: 0 12px 36px -28px var(--shadow);
 }
 
+.admin-card.operational-health-card {
+  width: min(100%, 96rem);
+}
+
 .admin-restricted-band {
   display: flex;
   min-height: 2.75rem;
@@ -711,10 +715,30 @@ body {
   font-size: 0.875rem;
   font-weight: 700;
   text-decoration: none;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
-.admin-page .admin-secondary-action:hover {
+.admin-page button:not(:disabled) {
+  cursor: pointer;
+}
+
+.admin-page button:disabled {
+  cursor: not-allowed;
+}
+
+.admin-page .admin-secondary-action:hover:not(:disabled) {
+  border-color: var(--accent-text);
   background: var(--surface-elevated);
+  color: var(--accent-hover);
+}
+
+.admin-page .admin-secondary-action:active:not(:disabled) {
+  border-color: var(--accent-text);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
 }
 
 .admin-account-details {

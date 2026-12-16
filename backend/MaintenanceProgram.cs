@@ -1,5 +1,6 @@
 using argus.Server.Configuration;
 using argus.Server.Data;
+using argus.Server.OperationalHealth;
 using Microsoft.EntityFrameworkCore;
 
 namespace argus.Server;
@@ -17,6 +18,11 @@ public static class MaintenanceProgram
         {
             MaintenanceSettings settings = MaintenanceSettings.Load();
             await ValidateMaintenanceRoleAsync(settings.DatabaseUrl, cancellationToken);
+
+            if (args.Contains("operational-health", StringComparer.Ordinal))
+            {
+                return await OperationalHealthMaintenance.RunAsync(args, settings, cancellationToken);
+            }
 
             var coordinator = new InitializationCoordinator(settings.DatabaseUrl, NoopInitializationFaultInjector.Instance);
             await coordinator.InitializeAsync(cancellationToken);

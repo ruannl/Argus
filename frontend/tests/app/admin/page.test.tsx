@@ -51,6 +51,10 @@ describe("admin page", () => {
     expect(screen.getByText("Restricted area")).toBeInTheDocument();
     expect(screen.getByText("admin@example.test")).toBeInTheDocument();
     expect(screen.getByText("Admin account")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Operational health" })).toHaveAttribute(
+      "href",
+      "/admin/operational-health",
+    );
     expect(screen.queryByText("account-id")).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();

@@ -1,4 +1,9 @@
 import Link from "next/link";
+import {
+  markAccountReadFailure,
+  markOperationFailure,
+  observeOperation,
+} from "@/lib/server/operational-health/observations";
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
@@ -71,109 +76,116 @@ export default async function ReviewPage({
     untagged?: string;
   }>;
 }) {
-  const { id } = await params;
-  const {
-    page: pageParam,
-    page_size: pageSizeParam,
-    sort_direction: sortParam,
-    duplicates: duplicatesParam,
-    repeats: repeatsParam,
-    untagged: untaggedParam,
-  } = await searchParams;
-  const page = Math.max(1, Number.parseInt(pageParam ?? "1", 10) || 1);
-  const pageSize = parsePageSize(pageSizeParam);
-  const sortDirection = sortParam === "desc" ? "desc" : "asc";
-  const possibleOnly = duplicatesParam === "possible";
-  const excludePossible = duplicatesParam === "exclude";
-  const repeatsInFile = repeatsParam === "file";
-  const untaggedOnly = untaggedParam === "true";
+  return observeOperation("page.import_review.data", async () => {
+    const { id } = await params;
+    const {
+      page: pageParam,
+      page_size: pageSizeParam,
+      sort_direction: sortParam,
+      duplicates: duplicatesParam,
+      repeats: repeatsParam,
+      untagged: untaggedParam,
+    } = await searchParams;
+    const page = Math.max(1, Number.parseInt(pageParam ?? "1", 10) || 1);
+    const pageSize = parsePageSize(pageSizeParam);
+    const sortDirection = sortParam === "desc" ? "desc" : "asc";
+    const possibleOnly = duplicatesParam === "possible";
+    const excludePossible = duplicatesParam === "exclude";
+    const repeatsInFile = repeatsParam === "file";
+    const untaggedOnly = untaggedParam === "true";
 
-  const returnQuery = new URLSearchParams({
-    page: String(page),
-    page_size: String(pageSize),
-    sort_direction: sortDirection,
-  });
-  if (possibleOnly) {
-    returnQuery.set("duplicates", "possible");
-  } else if (excludePossible) {
-    returnQuery.set("duplicates", "exclude");
-  }
-  if (repeatsInFile) {
-    returnQuery.set("repeats", "file");
-  }
-  if (untaggedOnly) {
-    returnQuery.set("untagged", "true");
-  }
-  const reviewId = REVIEW_ID_PATTERN.test(id) ? id.toLowerCase() : id;
-  const reviewReturn = parseReviewReturnPath(
-    `/imports/review/${reviewId}?${returnQuery.toString()}`,
-  );
-
-  const token = (await auth())?.user?.backendToken;
-  if (!token) {
-    redirect(
-      reviewReturn === null ? "/login" : `/login?returnTo=${encodeURIComponent(reviewReturn)}`,
+    const returnQuery = new URLSearchParams({
+      page: String(page),
+      page_size: String(pageSize),
+      sort_direction: sortDirection,
+    });
+    if (possibleOnly) {
+      returnQuery.set("duplicates", "possible");
+    } else if (excludePossible) {
+      returnQuery.set("duplicates", "exclude");
+    }
+    if (repeatsInFile) {
+      returnQuery.set("repeats", "file");
+    }
+    if (untaggedOnly) {
+      returnQuery.set("untagged", "true");
+    }
+    const reviewId = REVIEW_ID_PATTERN.test(id) ? id.toLowerCase() : id;
+    const reviewReturn = parseReviewReturnPath(
+      `/imports/review/${reviewId}?${returnQuery.toString()}`,
     );
-  }
 
-  let account = null;
-  try {
-    account = await getCurrentAccount(token);
-  } catch {
-    // Fail closed below.
-  }
-  if (!account) {
-    return <WorkspaceExpired returnTo={reviewReturn} />;
-  }
+    const token = (await auth())?.user?.backendToken;
+    if (!token) {
+      markOperationFailure("unauthorized");
+      redirect(
+        reviewReturn === null ? "/login" : `/login?returnTo=${encodeURIComponent(reviewReturn)}`,
+      );
+    }
 
-  const [review, tags, categories] = await Promise.all([
-    getImportReview(
-      token,
-      reviewId,
-      page,
-      pageSize,
-      sortDirection,
-      possibleOnly,
-      untaggedOnly,
-      repeatsInFile,
-      excludePossible,
-    ),
-    listMerchantTags(token),
-    listCategories(token),
-  ]);
+    let account = null;
+    try {
+      account = await getCurrentAccount(token);
+    } catch (error) {
+      markAccountReadFailure(error);
+      // Fail closed below.
+    }
+    if (!account) {
+      return <WorkspaceExpired returnTo={reviewReturn} />;
+    }
 
-  if (!review.ok) {
+    const [review, tags, categories] = await Promise.all([
+      getImportReview(
+        token,
+        reviewId,
+        page,
+        pageSize,
+        sortDirection,
+        possibleOnly,
+        untaggedOnly,
+        repeatsInFile,
+        excludePossible,
+      ),
+      listMerchantTags(token),
+      listCategories(token),
+    ]);
+
+    if (!review.ok) {
+      markOperationFailure(review.authRequired ? "unauthorized" : review.kind);
+      return (
+        <AppShell
+          account={account}
+          activeNav="imports"
+          description="Review a statement before committing it."
+          title="Import review"
+        >
+          <ReviewUnavailable kind={review.kind} reviewId={reviewId} returnTo={reviewReturn} />
+        </AppShell>
+      );
+    }
+    if (!tags.ok) markOperationFailure(tags.kind);
+    if (!categories.ok) markOperationFailure(categories.kind);
+
     return (
       <AppShell
         account={account}
         activeNav="imports"
-        description="Review a statement before committing it."
+        description="Every row is read-only. Decisions are limited to skip, duplicate override, category, and tag selection."
         title="Import review"
       >
-        <ReviewUnavailable kind={review.kind} reviewId={reviewId} returnTo={reviewReturn} />
+        <ReviewWorkspace
+          pageSize={pageSize}
+          possibleOnly={possibleOnly}
+          excludePossible={excludePossible}
+          repeatsInFile={repeatsInFile}
+          review={review.value}
+          untaggedOnly={untaggedOnly}
+          categories={categories.ok ? categories.value.categories : []}
+          categoriesUnavailable={!categories.ok}
+          sortDirection={sortDirection}
+          tags={tags.ok ? tags.value.merchant_tags : []}
+        />
       </AppShell>
     );
-  }
-
-  return (
-    <AppShell
-      account={account}
-      activeNav="imports"
-      description="Every row is read-only. Decisions are limited to skip, duplicate override, category, and tag selection."
-      title="Import review"
-    >
-      <ReviewWorkspace
-        pageSize={pageSize}
-        possibleOnly={possibleOnly}
-        excludePossible={excludePossible}
-        repeatsInFile={repeatsInFile}
-        review={review.value}
-        untaggedOnly={untaggedOnly}
-        categories={categories.ok ? categories.value.categories : []}
-        categoriesUnavailable={!categories.ok}
-        sortDirection={sortDirection}
-        tags={tags.ok ? tags.value.merchant_tags : []}
-      />
-    </AppShell>
-  );
+  });
 }

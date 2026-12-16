@@ -1,4 +1,9 @@
 import { redirect } from "next/navigation";
+import {
+  markAccountReadFailure,
+  markOperationFailure,
+  observeOperation,
+} from "@/lib/server/operational-health/observations";
 
 import { auth } from "@/auth";
 import { getCurrentAccount } from "@/lib/server/backend-client";
@@ -42,44 +47,52 @@ function RestrictedMark() {
 }
 
 export default async function AdminPage() {
-  const backendToken = (await auth())?.user?.backendToken;
-  if (!backendToken) {
-    redirect("/login");
-  }
+  return observeOperation("page.admin.data", async () => {
+    const backendToken = (await auth())?.user?.backendToken;
+    if (!backendToken) {
+      markOperationFailure("unauthorized");
+      redirect("/login");
+    }
 
-  let account: CurrentAccount | null = null;
-  try {
-    account = await getCurrentAccount(backendToken);
-  } catch {
-    // Invalid, expired, revoked, and unavailable backend sessions all fail closed.
-  }
+    let account: CurrentAccount | null = null;
+    try {
+      account = await getCurrentAccount(backendToken);
+    } catch (error) {
+      markAccountReadFailure(error);
+      // Invalid, expired, revoked, and unavailable backend sessions all fail closed.
+    }
 
-  if (!account) {
-    return <ExpiredSession />;
-  }
+    if (!account) {
+      return <ExpiredSession />;
+    }
 
-  // The backend is the authority for admin capability; this page only renders
-  // when `/v1/me` reports admin: true. Non-admins are sent to the customer home.
-  if (!account.admin) {
-    redirect("/home");
-  }
+    // The backend is the authority for admin capability; this page only renders
+    // when `/v1/me` reports admin: true. Non-admins are sent to the customer home.
+    if (!account.admin) {
+      markOperationFailure("unauthorized");
+      redirect("/home");
+    }
 
-  return (
-    <main className="admin-page min-h-screen">
-      <div className="admin-card">
-        <div className="admin-restricted-band">
-          <RestrictedMark />
-          <span>Restricted area</span>
-        </div>
-        <header className="admin-heading">
-          <h1>Admin</h1>
-          <a className="admin-secondary-action" href="/home">
-            Customer home
+    return (
+      <main className="admin-page min-h-screen">
+        <div className="admin-card">
+          <div className="admin-restricted-band">
+            <RestrictedMark />
+            <span>Restricted area</span>
+          </div>
+          <header className="admin-heading">
+            <h1>Admin</h1>
+            <a className="admin-secondary-action" href="/home">
+              Customer home
+            </a>
+          </header>
+
+          <AccountDetails account={account} />
+          <a className="admin-secondary-action mt-5" href="/admin/operational-health">
+            Operational health
           </a>
-        </header>
-
-        <AccountDetails account={account} />
-      </div>
-    </main>
-  );
+        </div>
+      </main>
+    );
+  });
 }

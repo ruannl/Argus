@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "node ../scripts/run-with-operational-health-launch.mjs --dev frontend",
     "build": "next build",
     "start": "next start",
     "format": "prettier --write \"{src,tests}/**/*.{ts,tsx}\"",

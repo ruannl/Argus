@@ -1,10 +1,15 @@
 import Link from "next/link";
+import {
+  markAccountReadFailure,
+  markOperationFailure,
+  observeOperation,
+} from "@/lib/server/operational-health/observations";
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
 import AppShell from "@/components/app-shell";
+import SessionLogoutForm from "@/components/session-logout-form";
 import WorkspaceExpired from "@/components/workspace-expired";
-import { endSessionAction } from "@/lib/server/account-actions";
 import {
   getCurrentAccount,
   listCategories,
@@ -63,12 +68,16 @@ async function loadWorkspace(backendToken: string): Promise<WorkspaceData> {
     listMerchantTags(backendToken),
     listMerchantAliases(backendToken),
   ]);
+  for (const result of [accounts, categories, tags, aliases]) {
+    if (!result.ok) markOperationFailure(result.kind);
+  }
 
   // Group ownership depends on the same category inventory. A failed group
   // read never hides or disables the ordinary Category controls.
   let groups: CategoryGroupSnapshot | null = null;
   if (categories.ok) {
     const result = await listCategoryGroups(backendToken);
+    if (!result.ok) markOperationFailure(result.kind);
     groups = result.ok ? result.value : null;
   }
 
@@ -150,14 +159,7 @@ function ProfileSection({ account }: { account: CurrentAccount }) {
             Admin
           </Link>
         ) : null}
-        <form action={endSessionAction}>
-          <button
-            className="inline-flex items-center justify-center rounded-full border border-line px-5 py-2.5 text-sm font-bold text-ink transition hover:border-ink hover:text-ink"
-            type="submit"
-          >
-            Log out
-          </button>
-        </form>
+        <SessionLogoutForm buttonClassName="inline-flex items-center justify-center rounded-full border border-line px-5 py-2.5 text-sm font-bold text-ink transition hover:border-ink hover:text-ink" />
       </div>
 
       <p className="mt-6 text-sm leading-6 text-muted">
@@ -265,35 +267,40 @@ export default async function SettingsPage({
 }: {
   searchParams?: Promise<{ tab?: string | string[] }>;
 } = {}) {
-  const initialTab = parseTab((await searchParams)?.tab);
-  const backendToken = (await auth())?.user?.backendToken;
-  if (!backendToken) {
-    redirect("/login");
-  }
+  return observeOperation("page.settings.data", async () => {
+    const initialTab = parseTab((await searchParams)?.tab);
+    const backendToken = (await auth())?.user?.backendToken;
+    if (!backendToken) {
+      markOperationFailure("unauthorized");
+      redirect("/login");
+    }
 
-  let account: CurrentAccount | null = null;
-  try {
-    account = await getCurrentAccount(backendToken);
-  } catch {
-    // Invalid, expired, revoked, and unavailable backend sessions all fail closed.
-  }
+    let account: CurrentAccount | null = null;
+    try {
+      account = await getCurrentAccount(backendToken);
+    } catch (error) {
+      markAccountReadFailure(error);
+      // Invalid, expired, revoked, and unavailable backend sessions all fail closed.
+    }
 
-  if (!account) {
-    return <WorkspaceExpired />;
-  }
+    if (!account) {
+      return <WorkspaceExpired />;
+    }
 
-  let data: WorkspaceData = {
-    accounts: null,
-    categories: null,
-    tags: null,
-    aliases: null,
-    groups: null,
-  };
-  try {
-    data = await loadWorkspace(backendToken);
-  } catch {
-    // Keep the shell and show the inline load notice.
-  }
+    let data: WorkspaceData = {
+      accounts: null,
+      categories: null,
+      tags: null,
+      aliases: null,
+      groups: null,
+    };
+    try {
+      data = await loadWorkspace(backendToken);
+    } catch {
+      markOperationFailure();
+      // Keep the shell and show the inline load notice.
+    }
 
-  return <SettingsWorkspace account={account} data={data} initialTab={initialTab} />;
+    return <SettingsWorkspace account={account} data={data} initialTab={initialTab} />;
+  });
 }

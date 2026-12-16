@@ -3,6 +3,8 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using argus.Server.Imports;
+using argus.Server.OperationalHealth;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace argus.Server.Tests;
 
@@ -16,6 +18,7 @@ public sealed class StatementImportFaultTests
     [InlineData("before_commit")]
     public async Task FaultBeforeCommitLeavesNoDurableEffectsAndRetrySucceeds(string step)
     {
+        using ObservationEnvironment telemetry = new();
         FaultInjector injector = new FaultInjector();
         using KitFactory factory = new KitFactory(injector);
         using var client = factory.CreateClient();
@@ -60,6 +63,7 @@ public sealed class StatementImportFaultTests
         Assert.Equal(0L, await CountAsync(factory, "import_commit_receipts"));
         Assert.Equal(0L, await CountAsync(factory, "transaction_merchant_tags"));
         Assert.Equal(1L, await CountAsync(factory, "import_reviews"));
+        Assert.DoesNotContain(Observations(factory), sample => sample.Operation == "imports.first_commit");
 
         injector.FailOn = null;
         var retried = await CommitAsync(client, session, reviewId, review);
@@ -69,11 +73,13 @@ public sealed class StatementImportFaultTests
         Assert.Equal(1L, await CountAsync(factory, "import_commit_receipts"));
         Assert.Equal(step == "tag_links_inserted" ? 1L : 0L, await CountAsync(factory, "transaction_merchant_tags"));
         Assert.Equal(0L, await CountAsync(factory, "import_reviews"));
+        Assert.Single(Observations(factory), sample => sample.Operation == "imports.first_commit");
     }
 
     [Fact]
     public async Task FaultAfterCommitBeforeResponseReplaysTheSameReceipt()
     {
+        using ObservationEnvironment telemetry = new();
         FaultInjector injector = new FaultInjector();
         using KitFactory factory = new KitFactory(injector);
         using var client = factory.CreateClient();
@@ -81,6 +87,15 @@ public sealed class StatementImportFaultTests
         var session = await NewSessionAsync(factory, client);
         var accountId = await CreateAccountAsync(client, session);
         var file = StatementFixtureBuilder.BuildFnbCsv(3, chequeAccount: false).Bytes;
+        using (HttpRequestMessage inspect = Request(HttpMethod.Post, "/v1/finance/imports/inspect", null, session))
+        {
+            MultipartFormDataContent content = new();
+            content.Add(new StringContent(JsonSerializer.Serialize(new { financial_account_id = accountId, source_kind = "fnb" })), "options");
+            content.Add(new ByteArrayContent(file), "file", "private-synthetic-filename.csv");
+            inspect.Content = content;
+            Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(inspect)).StatusCode);
+        }
+
         var review = await PrepareAsync(client, session, accountId, file);
         var reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
 
@@ -91,6 +106,11 @@ public sealed class StatementImportFaultTests
         Assert.Equal(3L, await CountAsync(factory, "transactions"));
         Assert.Equal(1L, await CountAsync(factory, "import_commit_receipts"));
         Assert.Equal(0L, await CountAsync(factory, "import_reviews"));
+        IReadOnlyList<OperationalObservation> afterFault = Observations(factory);
+        Assert.Equal(["imports.inspected", "imports.prepared", "imports.first_commit"],
+                     afterFault.Where(sample => sample.Boundary == "import_milestone").Select(sample => sample.Operation));
+        Assert.Single(afterFault, sample => sample.Operation == "imports.commit" && sample is { Outcome: "system_failure", FailureCategory: "post_commit_response" });
+        Assert.DoesNotContain("private-synthetic-filename", JsonSerializer.Serialize(afterFault), StringComparison.Ordinal);
 
         injector.FailOn = null;
         var replay = await CommitAsync(client, session, reviewId, review);
@@ -99,6 +119,61 @@ public sealed class StatementImportFaultTests
         Assert.True(replayBody.GetProperty("replayed").GetBoolean());
         Assert.Equal(1L, await CountAsync(factory, "statement_imports"));
         Assert.Equal(3L, await CountAsync(factory, "transactions"));
+        OperationalObservation replayMilestone = Assert.Single(Observations(factory), sample => sample.Boundary == "import_milestone");
+        Assert.Equal("imports.receipt_replay", replayMilestone.Operation);
+
+        var nextReview = await PrepareAsync(client, session, accountId, file);
+        var nextId = nextReview.GetProperty("summary").GetProperty("id").GetGuid();
+        _ = Observations(factory);
+        int nextVersion = nextReview.GetProperty("summary").GetProperty("version").GetInt32();
+        using var abandoned = await client.SendAsync(Request(HttpMethod.Post, $"/v1/finance/imports/reviews/{nextId}/abandon",
+            JsonSerializer.Serialize(new { expected_review_version = nextVersion }), session));
+        Assert.Equal(HttpStatusCode.OK, abandoned.StatusCode);
+
+        Guid statementId = replayBody.GetProperty("statement").GetProperty("id").GetGuid();
+        var detail = await BodyAsync(await client.SendAsync(GetRequest($"/v1/finance/imports/{statementId}", session)));
+        using var deleted = await client.SendAsync(Request(HttpMethod.Delete, $"/v1/finance/imports/{statementId}",
+            JsonSerializer.Serialize(new
+            {
+                expected_version = detail.GetProperty("statement").GetProperty("version").GetInt32(),
+                expected_transaction_count = detail.GetProperty("expected_transaction_count").GetInt64(),
+                confirm = true,
+            }), session));
+        Assert.Equal(HttpStatusCode.OK, deleted.StatusCode);
+        Assert.Equal(HttpStatusCode.Gone, (await CommitAsync(client, session, reviewId, review)).StatusCode);
+        Assert.Equal(0L, await CountAsync(factory, "transactions"));
+        Assert.DoesNotContain(Observations(factory), sample => sample.Boundary == "import_milestone");
+    }
+
+    [Fact]
+    public async Task FullTelemetryQueueCannotDelayOrChangeCommitDenialAndReceiptReplay()
+    {
+        using ObservationEnvironment telemetry = new();
+        using KitFactory factory = new();
+        using HttpClient client = factory.CreateClient();
+        await ResetAsync(factory);
+        var session = await NewSessionAsync(factory, client);
+        var accountId = await CreateAccountAsync(client, session);
+        var file = StatementFixtureBuilder.BuildFnbCsv(3, chequeAccount: false).Bytes;
+        JsonElement review = await PrepareAsync(client, session, accountId, file);
+        Guid reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
+        OperationalHealthObservations sink = factory.Services.GetRequiredService<OperationalHealthObservations>();
+        for (int i = 0; i < OperationalHealthNames.MaxObservationsPerSlice; i++)
+        {
+            sink.Record("backend_rest", "account.current", "success");
+        }
+
+        long baseline = sink.Queue.Dropped;
+        Assert.Equal(HttpStatusCode.Unauthorized, (await CommitAsync(client, "not-a-session", reviewId, review)).StatusCode);
+        Assert.Equal(0L, await CountAsync(factory, "import_commit_receipts"));
+        Assert.Equal(HttpStatusCode.Created, (await CommitAsync(client, session, reviewId, review)).StatusCode);
+        using var replay = await CommitAsync(client, session, reviewId, review);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.True((await BodyAsync(replay)).GetProperty("replayed").GetBoolean());
+        Assert.Equal(1L, await CountAsync(factory, "import_commit_receipts"));
+        Assert.Equal(3L, await CountAsync(factory, "transactions"));
+        Assert.True(sink.Queue.Dropped >= baseline + 5);
+        Assert.Equal("partial", sink.Queue.DrainSlice(OperationalHealthNames.MaxObservationsPerSlice).Disposition);
     }
 
     [Fact]
@@ -211,6 +286,7 @@ public sealed class StatementImportFaultTests
     [InlineData("tags_validated", "suppressed")]
     public async Task ExpiryAtCommitSeamsRollsBackEveryEffect(string pauseStep, string scenario)
     {
+        using ObservationEnvironment telemetry = new();
         using PausingFaultInjector injector = new PausingFaultInjector();
         using KitFactory factory = new KitFactory(injector);
         using var client = factory.CreateClient();
@@ -258,6 +334,7 @@ public sealed class StatementImportFaultTests
         }
 
         var deadline = await ImportExpiryTestHelpers.SetDeadlineAsync(factory, reviewId);
+        _ = Observations(factory);
         var before = await ImportSnapshotAsync(factory, accountId);
         factory.LogCapture.Clear();
         injector.PauseAt = pauseStep;
@@ -293,6 +370,10 @@ public sealed class StatementImportFaultTests
         Assert.Equal("review_expired", (await BodyAsync(result)).GetProperty("error").GetString());
         Assert.Equal(before, await ImportSnapshotAsync(factory, accountId));
         Assert.False(factory.LogCapture.Contains("audit.import_committed"));
+        IReadOnlyList<OperationalObservation> refused = Observations(factory);
+        Assert.DoesNotContain(refused, sample => sample.Boundary == "import_milestone");
+        Assert.Single(refused, sample => sample.Operation == "imports.commit" &&
+                                        sample is { Outcome: "expected_refusal", FailureCategory: "lifecycle", Status: 410 });
     }
 
     [Fact]
@@ -444,6 +525,40 @@ public sealed class StatementImportFaultTests
         command.CommandText = $"SELECT COUNT(*) FROM {table}";
 
         return (long)(await command.ExecuteScalarAsync())!;
+    }
+
+    private static IReadOnlyList<OperationalObservation> Observations(KitFactory factory) =>
+        factory.Services.GetRequiredService<OperationalHealthObservations>().Queue.Drain(OperationalHealthNames.MaxObservationsPerSlice);
+
+    private sealed class ObservationEnvironment : IDisposable
+    {
+        private readonly Dictionary<string, string?> _before = [];
+
+        public ObservationEnvironment()
+        {
+            foreach ((string key, string value) in new Dictionary<string, string>
+            {
+                ["ENABLED"] = "true",
+                ["DEPLOYMENT"] = "fault-test-unavailable",
+                ["INSTANCE"] = "backend-fault-test",
+                ["LAUNCH_PROOF"] = "synthetic-fault-test-proof",
+                ["LAUNCH_GENERATION"] = "1",
+                ["LAUNCH_EPOCH"] = Guid.NewGuid().ToString("D"),
+            })
+            {
+                string name = Brand.EnvPrefix + "OPERATIONAL_HEALTH_" + key;
+                _before.Add(name, Environment.GetEnvironmentVariable(name));
+                Environment.SetEnvironmentVariable(name, value);
+            }
+        }
+
+        public void Dispose()
+        {
+            foreach ((string name, string? previous) in _before)
+            {
+                Environment.SetEnvironmentVariable(name, previous);
+            }
+        }
     }
 
     private sealed class FaultInjector : IImportFaultInjector

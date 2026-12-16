@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useActionState, useEffect } from "react";
 
 import { loginAction } from "@/lib/server/account-actions";
+import { announceSessionChange, SESSION_CHANGE_SIGNAL } from "@/lib/session-change-signal";
 
 type FormState = {
   status: "idle" | "success" | "error";
@@ -23,6 +24,8 @@ export default function LoginForm({ returnTo = null }: { returnTo?: string | nul
   const [state, formAction, pending] = useActionState(
     async (_previousState: FormState, formData: FormData) => {
       const result = await loginAction(formData);
+      if (result.ok) announceSessionChange(SESSION_CHANGE_SIGNAL.established);
+
       return {
         status: result.ok ? ("success" as const) : ("error" as const),
         message: result.message,

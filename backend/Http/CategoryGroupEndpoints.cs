@@ -1,5 +1,6 @@
 using System.Text.Json;
 using argus.Server.Data;
+using argus.Server.OperationalHealth;
 using Npgsql;
 
 namespace argus.Server.Http;
@@ -18,15 +19,15 @@ public sealed class CategoryGroupApi(FinanceGuard guard, CategoryGroupStore stor
 
     public void Map(WebApplication app)
     {
-        app.MapGet("/v1/finance/category-groups", ListAsync);
-        app.MapPost("/v1/finance/category-groups", CreateAsync);
-        app.MapPatch("/v1/finance/category-groups/{id:guid}", RenameAsync);
-        app.MapDelete("/v1/finance/category-groups/{id:guid}", DeleteAsync);
-        app.MapPatch("/v1/finance/category-groups/memberships/{categoryId:guid}", SetMembershipAsync);
+        app.MapGet("/v1/finance/category-groups", ListAsync).Observe("category_groups.list");
+        app.MapPost("/v1/finance/category-groups", CreateAsync).Observe("category_groups.create");
+        app.MapPatch("/v1/finance/category-groups/{id:guid}", RenameAsync).Observe("category_groups.rename");
+        app.MapDelete("/v1/finance/category-groups/{id:guid}", DeleteAsync).Observe("category_groups.delete");
+        app.MapPatch("/v1/finance/category-groups/memberships/{categoryId:guid}", SetMembershipAsync).Observe("category_groups.set_membership");
     }
 
     private Task<IResult> ListAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -39,7 +40,7 @@ public sealed class CategoryGroupApi(FinanceGuard guard, CategoryGroupStore stor
         }, "category_groups_list");
 
     private Task<IResult> CreateAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -75,7 +76,7 @@ public sealed class CategoryGroupApi(FinanceGuard guard, CategoryGroupStore stor
         }, "category_groups_create");
 
     private Task<IResult> RenameAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -117,7 +118,7 @@ public sealed class CategoryGroupApi(FinanceGuard guard, CategoryGroupStore stor
         }, "category_groups_rename");
 
     private Task<IResult> DeleteAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -159,7 +160,7 @@ public sealed class CategoryGroupApi(FinanceGuard guard, CategoryGroupStore stor
         }, "category_groups_delete");
 
     private Task<IResult> SetMembershipAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -418,7 +419,7 @@ public sealed class CategoryGroupApi(FinanceGuard guard, CategoryGroupStore stor
             ? id
             : null;
 
-    private async Task<IResult> GuardedAsync(Func<Task<IResult>> action, string operation)
+    private async Task<IResult> GuardedAsync(HttpContext context, Func<Task<IResult>> action, string operation)
     {
         try
         {
@@ -440,11 +441,13 @@ public sealed class CategoryGroupApi(FinanceGuard guard, CategoryGroupStore stor
         }
         catch (Exception exception) when (PersistenceErrors.FindPostgresException(exception) is { } postgres)
         {
+            BackendObservation.MarkRequestCancellation(context, exception);
             _logger.LogError("finance_operation_failed operation={Operation} error_class={ErrorClass} sql_state={SqlState}", operation, "postgres", postgres.SqlState);
             return Errors.Internal();
         }
         catch (Exception exception)
         {
+            BackendObservation.MarkRequestCancellation(context, exception);
             _logger.LogError(exception, "finance_operation_failed operation={Operation} error_class={ErrorClass}", operation, exception.GetType().Name);
             return Errors.Internal();
         }

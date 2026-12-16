@@ -2,8 +2,8 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import FinanceScrollRegion from "@/components/finance-scroll-region";
+import SessionLogoutForm from "@/components/session-logout-form";
 import { PRODUCT_NAME } from "@/lib/brand";
-import { endSessionAction } from "@/lib/server/account-actions";
 import type { CurrentAccount } from "@/lib/server/backend-client";
 
 export type WorkspaceNav =
@@ -105,11 +105,7 @@ export default function AppShell({
                 Admin
               </Link>
             ) : null}
-            <form action={endSessionAction}>
-              <button className="finance-nav-utility" type="submit">
-                Log out
-              </button>
-            </form>
+            <SessionLogoutForm buttonClassName="finance-nav-utility" />
           </div>
         </div>
       </header>

@@ -8,6 +8,7 @@ using argus.Server.Goals;
 using argus.Server.Http;
 using argus.Server.Imports;
 using argus.Server.Mail;
+using argus.Server.OperationalHealth;
 using argus.Server.Reporting;
 using argus.Server.Security;
 using argus.Server.Transactions;
@@ -26,7 +27,9 @@ if (args.Contains("--parse-statement-pdf", StringComparer.Ordinal))
 
 // Maintenance commands never load the normal runtime configuration, build the
 // web host or start routes/cleanup services.
-if (args.Contains("migrate", StringComparer.Ordinal) || args.Contains("seed", StringComparer.Ordinal))
+if (args.Contains("migrate", StringComparer.Ordinal) ||
+    args.Contains("seed", StringComparer.Ordinal) ||
+    args.Contains("operational-health", StringComparer.Ordinal))
 {
     return await MaintenanceProgram.RunAsync(args);
 }
@@ -76,6 +79,12 @@ builder.Logging.SetMinimumLevel(settings.LogLevel switch
 // namespace at the host boundary; application and audit logs remain.
 builder.Logging.AddFilter("Microsoft.EntityFrameworkCore", LogLevel.None);
 
+// The framework request logger prints the full request URL, including query
+// values. Query values are excluded from logs; the application's structured
+// http_request line records method, path, status and elapsed time without the
+// query string. Keep framework warnings and errors.
+builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+
 builder.WebHost.UseUrls($"http://{settings.Host}:{settings.Port}");
 
 builder.Services.ConfigureHttpJsonOptions(options =>
@@ -89,6 +98,38 @@ builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
 
 builder.Services.AddSingleton(settings);
 builder.Services.AddSingleton(TimeProvider.System);
+
+OperationalHealthSettings operationalHealth = OperationalHealthSettings.FromAppSettings(settings);
+builder.Services.AddSingleton(operationalHealth);
+builder.Services.AddSingleton<IOperationalHealthClock, OperationalHealthProcessClock>();
+if (operationalHealth.AnyEnabled)
+{
+    builder.Services.AddSingleton(provider =>
+        new OperationalHealthStore(settings.DatabaseUrl, OperationalHealthNames.Schema, operationalHealth.Deployment)
+        {
+            Clock = provider.GetRequiredService<IOperationalHealthClock>(),
+        });
+}
+if (operationalHealth.CollectorEnabled)
+{
+    builder.Services.AddSingleton(provider => new OperationalHealthCollector(
+        operationalHealth,
+        provider.GetRequiredService<OperationalHealthStore>(),
+        provider.GetRequiredService<IOperationalHealthClock>(),
+        provider.GetRequiredService<ILoggerFactory>().CreateLogger("operational_health")));
+}
+if (operationalHealth.BackendEnabled)
+{
+    builder.Services.AddSingleton<OperationalHealthObservations>();
+    builder.Services.AddSingleton(new OperationalHealthProbes(settings.DatabaseUrl, settings.OperationalHealthPingOrigin, settings.Port));
+    builder.Services.AddHostedService(provider => new OperationalHealthHostedService(
+        operationalHealth,
+        provider.GetRequiredService<OperationalHealthStore>(),
+        provider.GetRequiredService<IOperationalHealthClock>(),
+        provider.GetRequiredService<OperationalHealthObservations>(),
+        provider.GetRequiredService<OperationalHealthProbes>(),
+        provider.GetRequiredService<ILogger<OperationalHealthHostedService>>()));
+}
 builder.Services.AddSingleton<IInitializationFaultInjector>(NoopInitializationFaultInjector.Instance);
 builder.Services.AddPooledDbContextFactory<ArgusDbContext>(options => PersistenceOptions.Configure(options, PersistenceOptions.BuildConnectionString(settings.DatabaseUrl)));
 builder.Services.AddSingleton<Store>();
@@ -167,9 +208,17 @@ app.Use(async (context, next) =>
     app.Logger.LogInformation("http_request method={Method} path={Path} status={Status} elapsed_ms={ElapsedMs}", context.Request.Method, context.Request.Path.Value, context.Response.StatusCode, stopwatch.ElapsedMilliseconds);
 });
 
+if (operationalHealth.BackendEnabled)
+{
+    OperationalHealthObservations observations = app.Services.GetRequiredService<OperationalHealthObservations>();
+    app.Use((context, next) => OperationalHealthRest.ObserveAsync(context, next, settings, observations));
+    app.MapGet(OperationalHealthNames.PingPath, app.Services.GetRequiredService<OperationalHealthProbes>().Ping);
+}
+
 await RuntimeDatabaseValidator.ValidateAsync(settings.DatabaseUrl);
 
 app.Services.GetRequiredService<AccountApi>().Map(app);
+app.MapGet("/v1/admin/operational-health", OperationalHealthReadEndpoints.ReadAsync);
 app.Services.GetRequiredService<FinanceApi>().Map(app);
 app.Services.GetRequiredService<CategoryGroupApi>().Map(app);
 app.Services.GetRequiredService<StatementImportApi>().Map(app);
@@ -178,6 +227,11 @@ app.Services.GetRequiredService<SalaryCycleApi>().Map(app);
 app.Services.GetRequiredService<GoalApi>().Map(app);
 app.Services.GetRequiredService<BudgetApi>().Map(app);
 app.Services.GetRequiredService<ReportApi>().Map(app);
+
+if (operationalHealth.CollectorEnabled)
+{
+    app.Services.GetRequiredService<OperationalHealthCollector>().Map(app);
+}
 
 app.Run();
 return 0;

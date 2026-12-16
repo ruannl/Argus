@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { observationSink } from "./operational-health/test-sink";
 
 vi.mock("@/auth", () => ({
   auth: vi.fn(),
@@ -110,6 +111,25 @@ describe("import server actions", () => {
     expect(patchImportReview).toHaveBeenCalledWith("backend-token", "review-id", 1, [], true);
     expect(revalidatePath).toHaveBeenCalledWith("/imports");
     expect(revalidatePath).toHaveBeenCalledWith("/budgets");
+  });
+
+  it("records a handled local failure without fabricating an import commit", async () => {
+    const sink = observationSink();
+    try {
+      vi.mocked(commitImportReview).mockRejectedValueOnce(new Error("private-commit-error"));
+      const result = await commitImportReviewAction("private-review", 2, "private-digest");
+      expect(result).toMatchObject({ ok: false, errorKind: "unavailable" });
+      expect(sink.events).toMatchObject([
+        {
+          boundary: "frontend_operation",
+          operation: "action.imports.commit",
+          outcome: "system_failure",
+        },
+      ]);
+      expect(JSON.stringify(sink.events)).not.toContain("private");
+    } finally {
+      sink.restore();
+    }
   });
 
   it("refreshes a stale review and returns the new version", async () => {

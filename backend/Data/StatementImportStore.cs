@@ -6,7 +6,9 @@ using System.Text.Json.Serialization;
 using argus.Server.Data.Entities;
 using argus.Server.Finance;
 using argus.Server.Imports;
+using argus.Server.OperationalHealth;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace argus.Server.Data;
 
@@ -2429,11 +2431,19 @@ public sealed class StatementImportStore
 
     // --- Commit and terminal lifecycle -------------------------------------
 
-    public async Task<ImportCommitResult> CommitReviewAsync(FinanceAuthority authority,
-                                                            Guid reviewId,
-                                                            int expectedVersion,
-                                                            string confirmedSummaryHash,
-                                                            CancellationToken cancellationToken = default)
+    public Task<ImportCommitResult> CommitReviewAsync(FinanceAuthority authority,
+                                                      Guid reviewId,
+                                                      int expectedVersion,
+                                                      string confirmedSummaryHash,
+                                                      CancellationToken cancellationToken = default) =>
+        CommitReviewAsync(authority, reviewId, expectedVersion, confirmedSummaryHash, null, cancellationToken);
+
+    internal async Task<ImportCommitResult> CommitReviewAsync(FinanceAuthority authority,
+                                                              Guid reviewId,
+                                                              int expectedVersion,
+                                                              string confirmedSummaryHash,
+                                                              BackendObservation? observation,
+                                                              CancellationToken cancellationToken)
     {
         Guid customerId = authority.CustomerId;
         await using var scope = await CustomerDbScope.OpenExclusiveAsync(_contextFactory, authority, cancellationToken);
@@ -2459,6 +2469,7 @@ public sealed class StatementImportStore
             _ = await LockAccountAsync(context, customerId, receiptAccountId.Value, cancellationToken);
             var replay = await ReplayReceiptAsync(context, customerId, reviewId, requestDigest, cancellationToken);
             await scope.CommitAsync(cancellationToken);
+            observation?.Import(ImportMilestone.ReceiptReplay);
             return replay;
         }
 
@@ -2471,6 +2482,7 @@ public sealed class StatementImportStore
                 _ = await LockAccountAsync(context, customerId, lateReceiptAccount.Value, cancellationToken);
                 var replay = await ReplayReceiptAsync(context, customerId, reviewId, requestDigest, cancellationToken);
                 await scope.CommitAsync(cancellationToken);
+                observation?.Import(ImportMilestone.ReceiptReplay);
                 return replay;
             }
             throw new ImportStoreException(ImportErrorCodes.NotFound);
@@ -2485,6 +2497,7 @@ public sealed class StatementImportStore
         {
             var replay = await ReplayReceiptAsync(context, customerId, reviewId, requestDigest, cancellationToken);
             await scope.CommitAsync(cancellationToken);
+            observation?.Import(ImportMilestone.ReceiptReplay);
             return replay;
         }
 
@@ -2692,7 +2705,19 @@ public sealed class StatementImportStore
         var summary = await ReadStatementSummaryAsync(context, customerId, statementId, cancellationToken) ?? throw new ImportStoreException(ImportErrorCodes.NotFound);
         _faults.OnStep("before_commit");
         await ThrowIfCommitExpiredAsync(context, review.ExpiresAt, cancellationToken);
-        await scope.CommitAsync(cancellationToken);
+        try
+        {
+            await scope.CommitAsync(cancellationToken);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or (NpgsqlException and not PostgresException))
+        {
+            // Without a returned commit acknowledgement, no first commit can be
+            // established here. The receipt remains the business authority.
+            observation?.CommitUncertain();
+            throw;
+        }
+
+        observation?.Import(ImportMilestone.FirstCommit);
         _faults.OnStep("after_commit_before_response");
 
         return new ImportCommitResult(summary, false);

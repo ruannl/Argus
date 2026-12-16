@@ -1,4 +1,5 @@
 using argus.Server.Data;
+using argus.Server.OperationalHealth;
 using argus.Server.Reporting;
 using argus.Server.Security;
 using Npgsql;
@@ -19,14 +20,14 @@ public sealed class SalaryCycleApi(FinanceGuard guard,
 
     public void Map(WebApplication app)
     {
-        app.MapGet("/v1/finance/salary-cycles", ListAsync);
-        app.MapPost("/v1/finance/salary-cycles/preview", PreviewAsync);
-        app.MapPost("/v1/finance/salary-cycles", ConfirmAsync);
-        app.MapDelete("/v1/finance/salary-cycles/{id:guid}", RemoveAsync);
+        app.MapGet("/v1/finance/salary-cycles", ListAsync).Observe("salary_cycles.list");
+        app.MapPost("/v1/finance/salary-cycles/preview", PreviewAsync).Observe("salary_cycles.preview");
+        app.MapPost("/v1/finance/salary-cycles", ConfirmAsync).Observe("salary_cycles.confirm");
+        app.MapDelete("/v1/finance/salary-cycles/{id:guid}", RemoveAsync).Observe("salary_cycles.remove");
     }
 
     private async Task<IResult> ListAsync(HttpContext context, CancellationToken cancellationToken) =>
-        await GuardedAsync(() => FinanceGuard.ReadWithRetryAsync(async () =>
+        await GuardedAsync(context, () => FinanceGuard.ReadWithRetryAsync(async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -65,7 +66,7 @@ public sealed class SalaryCycleApi(FinanceGuard guard,
     private async Task<IResult> PreviewAsync(HttpContext context, CancellationToken cancellationToken)
     {
         context.Request.EnableBuffering();
-        return await GuardedAsync(() => FinanceGuard.ReadWithRetryAsync(async () =>
+        return await GuardedAsync(context, () => FinanceGuard.ReadWithRetryAsync(async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -92,7 +93,7 @@ public sealed class SalaryCycleApi(FinanceGuard guard,
     }
 
     private async Task<IResult> ConfirmAsync(HttpContext context, CancellationToken cancellationToken) =>
-        await GuardedAsync(async () =>
+        await GuardedAsync(context, async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -117,7 +118,7 @@ public sealed class SalaryCycleApi(FinanceGuard guard,
         }, "salary_cycles_confirm");
 
     private async Task<IResult> RemoveAsync(HttpContext context, CancellationToken cancellationToken) =>
-        await GuardedAsync(async () =>
+        await GuardedAsync(context, async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await guard.AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -147,7 +148,7 @@ public sealed class SalaryCycleApi(FinanceGuard guard,
             return Results.Json(result);
         }, "salary_cycles_remove");
 
-    private async Task<IResult> GuardedAsync(Func<Task<IResult>> action, string operation)
+    private async Task<IResult> GuardedAsync(HttpContext context, Func<Task<IResult>> action, string operation)
     {
         try
         {
@@ -173,6 +174,7 @@ public sealed class SalaryCycleApi(FinanceGuard guard,
         }
         catch (Exception exception) when (PersistenceErrors.FindPostgresException(exception) is { } postgres)
         {
+            BackendObservation.MarkRequestCancellation(context, exception);
             if (PersistenceErrors.IsRetryable(exception))
             {
                 _logger.LogWarning("finance_operation_failed operation={Operation} error_class={ErrorClass} sql_state={SqlState}", operation, "postgres_retryable", postgres.SqlState);
@@ -184,6 +186,7 @@ public sealed class SalaryCycleApi(FinanceGuard guard,
         }
         catch (Exception exception)
         {
+            BackendObservation.MarkRequestCancellation(context, exception);
             _logger.LogError(exception, "finance_operation_failed operation={Operation} error_class={ErrorClass}", operation, exception.GetType().Name);
             return Errors.Internal();
         }

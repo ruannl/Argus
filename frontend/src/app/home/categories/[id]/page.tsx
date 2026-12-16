@@ -12,6 +12,7 @@ export default async function CategoryDetailPage({
   const { id } = await params;
   return (
     <DetailRoute
+      observation="page.category.data"
       id={id}
       kind="category"
       path={`/home/categories/${id}`}

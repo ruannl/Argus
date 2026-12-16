@@ -43,6 +43,11 @@ const nextConfig: NextConfig = {
     // stable releases for published advisories and only recommends a safe
     // patch within the current major.
     agentUpgrade: "security",
+    // Turbopack's persistent dev cache can leave `next dev` full-reloading a
+    // page forever after a restart in Next.js 16.4 (vercel/next.js#100251).
+    // Disable that cache until a fixed release is adopted; production builds
+    // use their own cache setting and are unaffected.
+    turbopackFileSystemCacheForDev: false,
   },
   // Privacy: Next.js captures Server Function invocation arguments in
   // development before the action authenticates or validates them, then

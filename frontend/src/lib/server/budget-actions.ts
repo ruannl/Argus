@@ -1,6 +1,7 @@
 "use server";
 
 import "server-only";
+import { markOperationFailure, observeOperation } from "./operational-health/observations";
 
 import { revalidatePath } from "next/cache";
 
@@ -41,20 +42,23 @@ async function sessionToken(): Promise<string | null> {
     const token = (await auth())?.user?.backendToken;
     return typeof token === "string" && token.length > 0 ? token : null;
   } catch {
+    markOperationFailure();
     return null;
   }
 }
 
 export async function readBudgetPlanAction(): Promise<BudgetActionResult<BudgetSnapshot>> {
-  const token = await sessionToken();
-  if (!token) {
-    return failure("unauthorized");
-  }
+  return observeOperation("action.budgets.read", async () => {
+    const token = await sessionToken();
+    if (!token) {
+      return failure("unauthorized");
+    }
 
-  const result = await getBudgetPlan(token);
-  return result.ok
-    ? { ok: true, message: "Current plan loaded.", value: result.value }
-    : failure(result.kind);
+    const result = await getBudgetPlan(token);
+    return result.ok
+      ? { ok: true, message: "Current plan loaded.", value: result.value }
+      : failure(result.kind);
+  });
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -106,28 +110,30 @@ function parseChanges(raw: FormDataEntryValue | null): ParsedChange[] | null {
 export async function saveBudgetPlanAction(
   formData: FormData,
 ): Promise<BudgetActionResult<BudgetSnapshot>> {
-  const revision = formData.get("expected_revision");
-  const changes = parseChanges(formData.get("changes"));
-  if (typeof revision !== "string" || !/^(0|[1-9]\d{0,18})$/.test(revision) || changes === null) {
-    return failure("invalid_request");
-  }
+  return observeOperation("action.budgets.save", async () => {
+    const revision = formData.get("expected_revision");
+    const changes = parseChanges(formData.get("changes"));
+    if (typeof revision !== "string" || !/^(0|[1-9]\d{0,18})$/.test(revision) || changes === null) {
+      return failure("invalid_request");
+    }
 
-  const token = await sessionToken();
-  if (!token) {
-    return failure("unauthorized");
-  }
+    const token = await sessionToken();
+    if (!token) {
+      return failure("unauthorized");
+    }
 
-  const result = await saveBudgetPlan(token, revision, changes);
-  if (!result.ok) {
-    return failure(result.kind);
-  }
+    const result = await saveBudgetPlan(token, revision, changes);
+    if (!result.ok) {
+      return failure(result.kind);
+    }
 
-  revalidatePath("/home");
-  revalidatePath("/settings");
-  revalidatePath("/budgets");
-  return {
-    ok: true,
-    message: "Plan saved.",
-    value: result.value,
-  };
+    revalidatePath("/home");
+    revalidatePath("/settings");
+    revalidatePath("/budgets");
+    return {
+      ok: true,
+      message: "Plan saved.",
+      value: result.value,
+    };
+  });
 }

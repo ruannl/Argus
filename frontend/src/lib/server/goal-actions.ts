@@ -1,6 +1,7 @@
 "use server";
 
 import "server-only";
+import { markOperationFailure, observeOperation } from "./operational-health/observations";
 
 import { revalidatePath } from "next/cache";
 
@@ -88,6 +89,7 @@ async function token(): Promise<string | null> {
   try {
     return (await auth())?.user?.backendToken ?? null;
   } catch {
+    markOperationFailure();
     return null;
   }
 }
@@ -179,39 +181,41 @@ export async function createGoalAction(input: {
   id: string;
   draft: GoalDraft;
 }): Promise<GoalActionResult<Goal>> {
-  if (!isGoalId(input?.id) || !isDraft(input?.draft)) {
-    return invalid({ name: "This goal reference or draft is invalid. Start again." });
-  }
-
-  const canonical = canonicalDraft(input.draft);
-  if (canonical === null) {
-    return failure("invalid_input", draftErrors(input.draft));
-  }
-
-  const sessionToken = await token();
-  if (!sessionToken) {
-    return failure("unauthorized");
-  }
-
-  try {
-    const result = await createGoal(sessionToken, {
-      id: input.id,
-      goal_kind: canonical.goal_kind,
-      name: canonical.name,
-      target_amount: canonical.target_amount,
-      target_date: canonical.target_date,
-      opening: {
-        ...canonical.amounts,
-        occurred_on: canonical.opening_date ?? new Date().toISOString().slice(0, 10),
-      },
-    });
-    if (result.ok) {
-      refreshGoals();
+  return observeOperation("action.goals.create", async () => {
+    if (!isGoalId(input?.id) || !isDraft(input?.draft)) {
+      return invalid({ name: "This goal reference or draft is invalid. Start again." });
     }
-    return mapFailure(result);
-  } catch {
-    return failure("unknown_outcome");
-  }
+
+    const canonical = canonicalDraft(input.draft);
+    if (canonical === null) {
+      return failure("invalid_input", draftErrors(input.draft));
+    }
+
+    const sessionToken = await token();
+    if (!sessionToken) {
+      return failure("unauthorized");
+    }
+
+    try {
+      const result = await createGoal(sessionToken, {
+        id: input.id,
+        goal_kind: canonical.goal_kind,
+        name: canonical.name,
+        target_amount: canonical.target_amount,
+        target_date: canonical.target_date,
+        opening: {
+          ...canonical.amounts,
+          occurred_on: canonical.opening_date ?? new Date().toISOString().slice(0, 10),
+        },
+      });
+      if (result.ok) {
+        refreshGoals();
+      }
+      return mapFailure(result);
+    } catch {
+      return failure("unknown_outcome");
+    }
+  });
 }
 
 export async function updateGoalMetadataAction(input: {
@@ -219,34 +223,36 @@ export async function updateGoalMetadataAction(input: {
   expectedVersion: string;
   draft: GoalDraft;
 }): Promise<GoalActionResult<Goal>> {
-  if (!isGoalId(input?.id) || !isVersion(input.expectedVersion) || !isDraft(input?.draft)) {
-    return failure("invalid_input");
-  }
-
-  const canonical = canonicalDraft(input.draft);
-  if (canonical === null) {
-    return failure("invalid_input", draftErrors(input.draft));
-  }
-
-  const sessionToken = await token();
-  if (!sessionToken) {
-    return failure("unauthorized");
-  }
-
-  try {
-    const result = await updateGoal(sessionToken, input.id, {
-      name: canonical.name,
-      target_amount: canonical.target_amount,
-      target_date: canonical.target_date,
-      expected_version: input.expectedVersion,
-    });
-    if (result.ok) {
-      refreshGoals();
+  return observeOperation("action.goals.update", async () => {
+    if (!isGoalId(input?.id) || !isVersion(input.expectedVersion) || !isDraft(input?.draft)) {
+      return failure("invalid_input");
     }
-    return mapFailure(result);
-  } catch {
-    return failure("unknown_outcome");
-  }
+
+    const canonical = canonicalDraft(input.draft);
+    if (canonical === null) {
+      return failure("invalid_input", draftErrors(input.draft));
+    }
+
+    const sessionToken = await token();
+    if (!sessionToken) {
+      return failure("unauthorized");
+    }
+
+    try {
+      const result = await updateGoal(sessionToken, input.id, {
+        name: canonical.name,
+        target_amount: canonical.target_amount,
+        target_date: canonical.target_date,
+        expected_version: input.expectedVersion,
+      });
+      if (result.ok) {
+        refreshGoals();
+      }
+      return mapFailure(result);
+    } catch {
+      return failure("unknown_outcome");
+    }
+  });
 }
 
 export async function addGoalEntryAction(input: {
@@ -256,51 +262,53 @@ export async function addGoalEntryAction(input: {
   draft: GoalEntryDraft;
   goalKind: GoalDraft["goal_kind"];
 }): Promise<GoalActionResult<{ goal: Goal; entry: GoalEntry }>> {
-  if (
-    !isGoalId(input?.goalId) ||
-    !isGoalId(input.entryId) ||
-    !isVersion(input.expectedVersion) ||
-    (input.goalKind !== "reserve" && input.goalKind !== "planned_expense")
-  ) {
-    return failure("invalid_input");
-  }
-
-  const errors = validateGoalEntryDraft(input.draft, input.goalKind);
-  if (hasGoalErrors(errors)) {
-    return failure("invalid_input", errors);
-  }
-
-  const amount = canonicalGoalAmount(input.draft.amount);
-  if (amount === null || !isGoalDate(input.draft.occurred_on)) {
-    return failure("invalid_input", errors);
-  }
-
-  const sessionToken = await token();
-  if (!sessionToken) {
-    return failure("unauthorized");
-  }
-
-  const note = input.draft.note.trim();
-  try {
-    const result = await addGoalEntry(sessionToken, input.goalId, {
-      id: input.entryId,
-      kind: input.draft.kind,
-      amount,
-      source:
-        input.draft.kind === "paid_cost" ? (input.draft.source as "reserve" | "outside") : null,
-      refund_retained:
-        input.draft.kind === "refund" ? input.draft.refund_retained === "true" : null,
-      occurred_on: input.draft.occurred_on,
-      note: note.length > 0 ? note : null,
-      expected_version: input.expectedVersion,
-    });
-    if (result.ok) {
-      refreshGoals();
+  return observeOperation("action.goals.append_entry", async () => {
+    if (
+      !isGoalId(input?.goalId) ||
+      !isGoalId(input.entryId) ||
+      !isVersion(input.expectedVersion) ||
+      (input.goalKind !== "reserve" && input.goalKind !== "planned_expense")
+    ) {
+      return failure("invalid_input");
     }
-    return mapEntryFailure(result);
-  } catch {
-    return failure("unknown_outcome");
-  }
+
+    const errors = validateGoalEntryDraft(input.draft, input.goalKind);
+    if (hasGoalErrors(errors)) {
+      return failure("invalid_input", errors);
+    }
+
+    const amount = canonicalGoalAmount(input.draft.amount);
+    if (amount === null || !isGoalDate(input.draft.occurred_on)) {
+      return failure("invalid_input", errors);
+    }
+
+    const sessionToken = await token();
+    if (!sessionToken) {
+      return failure("unauthorized");
+    }
+
+    const note = input.draft.note.trim();
+    try {
+      const result = await addGoalEntry(sessionToken, input.goalId, {
+        id: input.entryId,
+        kind: input.draft.kind,
+        amount,
+        source:
+          input.draft.kind === "paid_cost" ? (input.draft.source as "reserve" | "outside") : null,
+        refund_retained:
+          input.draft.kind === "refund" ? input.draft.refund_retained === "true" : null,
+        occurred_on: input.draft.occurred_on,
+        note: note.length > 0 ? note : null,
+        expected_version: input.expectedVersion,
+      });
+      if (result.ok) {
+        refreshGoals();
+      }
+      return mapEntryFailure(result);
+    } catch {
+      return failure("unknown_outcome");
+    }
+  });
 }
 
 export async function reverseGoalEntryAction(input: {
@@ -311,50 +319,52 @@ export async function reverseGoalEntryAction(input: {
   occurredOn: string;
   note: string;
 }): Promise<GoalActionResult<{ goal: Goal; entry: GoalEntry }>> {
-  if (
-    !isGoalId(input?.goalId) ||
-    !isGoalId(input.entryId) ||
-    !isGoalId(input.reversalId) ||
-    !isVersion(input.expectedVersion) ||
-    !isGoalDate(input.occurredOn)
-  ) {
-    return failure("invalid_input");
-  }
-
-  const sessionToken = await token();
-  if (!sessionToken) {
-    return failure("unauthorized");
-  }
-
-  const note = input.note.trim();
-  try {
-    const result = await reverseGoalEntry(sessionToken, input.goalId, input.entryId, {
-      id: input.reversalId,
-      occurred_on: input.occurredOn,
-      note: note.length > 0 ? note : null,
-      expected_version: input.expectedVersion,
-    });
-    if (result.ok) {
-      refreshGoals();
+  return observeOperation("action.goals.reverse_entry", async () => {
+    if (
+      !isGoalId(input?.goalId) ||
+      !isGoalId(input.entryId) ||
+      !isGoalId(input.reversalId) ||
+      !isVersion(input.expectedVersion) ||
+      !isGoalDate(input.occurredOn)
+    ) {
+      return failure("invalid_input");
     }
-    return mapEntryFailure(result);
-  } catch {
-    return failure("unknown_outcome");
-  }
+
+    const sessionToken = await token();
+    if (!sessionToken) {
+      return failure("unauthorized");
+    }
+
+    const note = input.note.trim();
+    try {
+      const result = await reverseGoalEntry(sessionToken, input.goalId, input.entryId, {
+        id: input.reversalId,
+        occurred_on: input.occurredOn,
+        note: note.length > 0 ? note : null,
+        expected_version: input.expectedVersion,
+      });
+      if (result.ok) {
+        refreshGoals();
+      }
+      return mapEntryFailure(result);
+    } catch {
+      return failure("unknown_outcome");
+    }
+  });
 }
 
 export async function archiveGoalAction(input: {
   id: string;
   expectedVersion: string;
 }): Promise<GoalActionResult<Goal>> {
-  return lifecycle(input, archiveGoal);
+  return observeOperation("action.goals.archive", () => lifecycle(input, archiveGoal));
 }
 
 export async function restoreGoalAction(input: {
   id: string;
   expectedVersion: string;
 }): Promise<GoalActionResult<Goal>> {
-  return lifecycle(input, restoreGoal);
+  return observeOperation("action.goals.restore", () => lifecycle(input, restoreGoal));
 }
 
 async function lifecycle(
@@ -386,39 +396,43 @@ async function lifecycle(
 }
 
 export async function loadGoalAction(id: string): Promise<GoalActionResult<Goal>> {
-  if (!isGoalId(id)) {
-    return failure("invalid_input");
-  }
+  return observeOperation("action.goals.load", async () => {
+    if (!isGoalId(id)) {
+      return failure("invalid_input");
+    }
 
-  const sessionToken = await token();
-  if (!sessionToken) {
-    return failure("unauthorized");
-  }
+    const sessionToken = await token();
+    if (!sessionToken) {
+      return failure("unauthorized");
+    }
 
-  try {
-    return mapFailure(await getGoal(sessionToken, id));
-  } catch {
-    return failure("unavailable");
-  }
+    try {
+      return mapFailure(await getGoal(sessionToken, id));
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function loadGoalEntriesAction(
   goalId: string,
   cursor: string | null = null,
 ): Promise<GoalActionResult<GoalEntryPage>> {
-  if (!isGoalId(goalId)) {
-    return failure("invalid_input");
-  }
+  return observeOperation("action.goals.load_entries", async () => {
+    if (!isGoalId(goalId)) {
+      return failure("invalid_input");
+    }
 
-  const sessionToken = await token();
-  if (!sessionToken) {
-    return failure("unauthorized");
-  }
+    const sessionToken = await token();
+    if (!sessionToken) {
+      return failure("unauthorized");
+    }
 
-  try {
-    const result = await listGoalEntries(sessionToken, goalId, cursor);
-    return result.ok ? result : failure(result.kind);
-  } catch {
-    return failure("unavailable");
-  }
+    try {
+      const result = await listGoalEntries(sessionToken, goalId, cursor);
+      return result.ok ? result : failure(result.kind);
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }

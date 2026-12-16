@@ -152,6 +152,21 @@ public sealed class Store(IDbContextFactory<ArgusDbContext> contextFactory)
         return (token, now.Add(SessionAbsoluteTtl));
     }
 
+    internal const string LiveSession = """
+        token_hash = {0} AND revoked_at IS NULL
+        AND expires_at > NOW() AND last_seen_at > NOW() - INTERVAL '30 minutes'
+        """;
+
+    // Each admission is a fresh statement. Never reuse a tracked account or
+    // the telemetry snapshot transaction, and never touch a passive session.
+    internal async Task<bool?> ReadAdminAsync(string tokenHash, CancellationToken cancellationToken)
+    {
+        await using ArgusDbContext context = await contextFactory.CreateDbContextAsync(cancellationToken);
+        const string sql = "SELECT is_admin AS \"Value\" FROM customers JOIN (SELECT customer_id FROM sessions WHERE " + LiveSession + ") s ON s.customer_id = customers.id";
+
+        return await context.Database.SqlQueryRaw<bool?>(sql, tokenHash).SingleOrDefaultAsync(cancellationToken);
+    }
+
     /// <summary>
     /// Returns the owning customer when the session is not revoked, not past its
     /// absolute expiry, and not idle beyond the idle window; touching the row
@@ -163,15 +178,7 @@ public sealed class Store(IDbContextFactory<ArgusDbContext> contextFactory)
     {
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
         List<Session> updated = await context.Sessions
-            .FromSqlInterpolated($"""
-                UPDATE sessions
-                SET last_seen_at = NOW()
-                WHERE token_hash = {tokenHash}
-                  AND revoked_at IS NULL
-                  AND expires_at > NOW()
-                  AND last_seen_at > NOW() - INTERVAL '30 minutes'
-                RETURNING *
-                """)
+            .FromSqlRaw("UPDATE sessions SET last_seen_at = NOW() WHERE " + LiveSession + " RETURNING *", tokenHash)
             .AsTracking()
             .ToListAsync(cancellationToken);
 

@@ -33,6 +33,7 @@ commands with the working directory inside the relevant tree.
 │   │                         import and transaction endpoints, bounded bodies
 │   ├── Mail/                 Resend mailer
 │   ├── Billing/              HMAC webhook verification and event parsing
+│   ├── OperationalHealth/    optional telemetry collector, storage, launch and clock guards
 │   ├── Seed.cs               idempotent dev-account seeding under an owner context
 │   ├── MaintenanceProgram.cs offline migrate/seed entry point
 │   ├── Program.cs            host, logging, middleware, routes, startup validation
@@ -52,12 +53,16 @@ commands with the working directory inside the relevant tree.
 │   ├── src/components/       app shell, account details, session clearing
 │   ├── src/lib/server/       server-only backend client, finance/import/transaction actions
 │   ├── src/lib/brand.ts      canonical brand constants
-│   ├── tests/                Vitest; tests/e2e is Playwright
+│   ├── tests/                Vitest; tests/e2e and tests/operational-health-e2e are Playwright
+│   ├── playwright.operational-health.config.ts  real-composition browser checks
 │   ├── package.json / package-lock.json
 │   └── .env.example
 ├── scripts/
 │   ├── bootstrap-dev.mjs / .test.mjs      first-run database, roles, env, migrate, seed
 │   ├── provision-db-roles.mjs / .test.mjs role provisioning and drift checks
+│   ├── provision-operational-health-schema.mjs / .test.mjs  explicit DBA namespace prerequisite
+│   ├── run-with-operational-health-launch.mjs / .test.mjs  per-spawn launch supervisor
+│   ├── run-operational-health-tests.mjs / .test.mjs  real composition and browser verification
 │   ├── adopt-db-objects.mjs / .test.mjs   bounded previous-owner transfer
 │   └── run-backend-tests.mjs / .test.mjs  disposable PostgreSQL cluster launcher
 ├── docs/                     operational documentation (ships)
@@ -76,6 +81,7 @@ dotnet build -c Release
 # Repository root
 node scripts/bootstrap-dev.mjs
 node scripts/run-backend-tests.mjs
+node scripts/run-operational-health-tests.mjs
 
 # Frontend (from frontend/)
 npm ci
@@ -108,6 +114,7 @@ stops serving traffic.
 | ------ | -------------------------------------------------- | -------------------------------------------------------------------------------- |
 | GET    | `/health`                                          | Liveness; origin-checked, no secret required                                     |
 | GET    | `/v1/me`                                           | Current account from the presented session                                       |
+| GET    | `/v1/admin/operational-health`                     | Read-only operational snapshot for a live administrator session                  |
 | POST   | `/v1/login`                                        | Password sign-in; returns session token + expiry                                 |
 | POST   | `/v1/logout`                                       | Revokes the presented session (idempotent)                                       |
 | POST   | `/v1/register`                                     | Takes `{email}`; sends next steps and returns the same `202 {"status":"accepted"}` for new, pending, and verified accounts |
@@ -255,6 +262,162 @@ recorded amounts.
 the last displayed month for older consumers. The existing chart period
 amounts, totals, and transaction descriptors still cover their original
 displayed ranges.
+
+## Operational-health telemetry
+
+Telemetry is optional and disabled unless `ARGUS_OPERATIONAL_HEALTH_ENABLED=true`.
+A missing, invalid or incompatible telemetry configuration disables only that
+path; normal customer startup, routes and finance behaviour are unchanged.
+
+The account panel at `/admin` links to `/admin/operational-health`. Its shell
+checks `/v1/me` but contains no telemetry. The page reads same-origin
+`GET /admin/operational-health/data` on entry, on filter changes and every
+15 seconds while visible. Every replacement read, including an automatic poll,
+hides the previous report and shows a data-free loading state. Filter controls
+keep focus and expanded intervals reopen on success. Denial, failure and session
+changes clear the report. The server-only client supplies application proof
+and the current session to `GET /v1/admin/operational-health`. Both responses
+are private and uncached. The backend checks live session validity and current
+administrator permission before querying telemetry and again before returning
+it. Passive polls never refresh session activity. Denial (401/403), invalid
+choices (400 after admission), and unavailable authority or storage (503)
+return no observations. An incompatible version or a different deployment
+also makes the view unavailable; there is no last-known fallback. A system
+failure may include the acting customer's opaque reference for support
+correlation; aggregate operation rows do not. Email addresses, customer
+content and financial values never enter telemetry.
+
+`window` selects `15m`, `1h` (default), `24h` or `7d`. The UTC start is
+inclusive and the end exclusive. Optional `service`, `operation` and `category`
+choices narrow only recent system failures. Pages contain at most 25 rows,
+newest first. Pass `next_cursor` as `cursor` with unchanged filters and window
+to keep the end fixed; current seven-day retention still applies. Rates and
+nearest-rank p95 use observed completed operations, not cancellations or
+unknown completions. The view shows sealed intervals, collection gaps and
+individual application and database probes separately.
+
+Installation is deliberately ordered and uses two different authorities:
+
+1. After ordinary database/role provisioning, a database administrator runs
+   `node scripts/provision-operational-health-schema.mjs` against an explicitly
+   named database. It creates only the empty `argus_operational_health`
+   namespace and assigns it to the existing no-login `argus_owner`; it makes no
+   grants and does not change existing roles.
+2. The existing maintenance child, logged in as `argus_migrator` and assuming
+   `argus_owner`, runs `dotnet run -- operational-health install`. It installs
+   the versioned tables and functions inside that namespace and gives
+   `argus_runtime` only schema usage, telemetry reads and proof-checked function
+   execution. It never creates the namespace and never grants database `CREATE`.
+   Re-run this explicit installer before enabling producers against a schema
+   installed by the earlier storage-only implementation.
+3. Before each serving process spawn, the launch supervisor runs
+   `dotnet run -- operational-health reserve-launch <service> <instance>`. The
+   command prints one one-boot proof plus its generation and epoch on stdout;
+   that proof travels privately to the process and is never logged or committed.
+   The process activates it once; a superseded or late start writes nothing.
+
+For an opt-in production-build local or test launch, build the backend assembly
+and the frontend before supplying any launch proof. Then run
+`node scripts/run-with-operational-health-launch.mjs <backend|frontend> <instance> <port> [prebuilt-backend-assembly]`
+from the repository root with separately supplied server settings. The
+supervisor alone reads `ARGUS_OPERATIONAL_HEALTH_MAINTENANCE_DATABASE_URL`;
+the backend still uses its ordinary restricted `ARGUS_DATABASE_URL`. Each
+serving process receives only its own `ARGUS_OPERATIONAL_HEALTH_LAUNCH_PROOF`,
+`ARGUS_OPERATIONAL_HEALTH_LAUNCH_GENERATION` and
+`ARGUS_OPERATIONAL_HEALTH_LAUNCH_EPOCH`. A refused reservation starts the
+server without producer authority. The production-build supervisor invocation
+remains unchanged.
+
+For manual local development, complete the explicit namespace, installation
+and inventory setup first, then run `ARGUS_OPERATIONAL_HEALTH_DEV_LAUNCH=true
+dotnet run` in `backend/` and `ARGUS_OPERATIONAL_HEALTH_DEV_LAUNCH=true npm
+run dev` in `frontend/`. Start the backend first so its `dotnet run` builds the
+Debug assembly used by the frontend supervisor. Each development process uses
+the same one-boot reservation contract; the maintenance URL stays in the
+supervisor, and grant issuance requires the runtime and maintenance URLs to
+identify the same loopback database and the deployment references to agree.
+The development path never provisions or installs telemetry objects or changes
+inventory. Without the launch-only setting, `npm run dev` keeps telemetry off
+and unflagged `dotnet run` retains its existing behavior.
+
+Set `ARGUS_OPERATIONAL_HEALTH_DEPLOYMENT` and assign a unique
+`ARGUS_OPERATIONAL_HEALTH_INSTANCE` to each serving process. The frontend
+sends batches only to `ARGUS_OPERATIONAL_HEALTH_COLLECTOR_ORIGIN`, using its
+own `ARGUS_OPERATIONAL_HEALTH_CREDENTIAL`. The backend's server-only
+`ARGUS_OPERATIONAL_HEALTH_FRONTEND_CREDENTIALS` maps credentials to frontend
+instances. Before activation, the collector checks that the frontend's
+configured deployment and instance match the collector deployment and the
+instance derived from the credential. That check cannot select a different
+storage scope. Use HTTPS off loopback. `ARGUS_OPERATIONAL_HEALTH_PING_ORIGIN`
+targets the process's own loopback listener; an absent or invalid target is
+not evidence of health. The backend independently checks its runtime
+database with a bounded, non-pooled `SELECT 1`.
+
+`operational-health apply-inventory`, `operational-health reap` and
+`operational-health resume-clock` require the same migrator/owner proof. Runtime
+writers can append only through the active launch tuple; they cannot change
+ownership or inventory, clear an incident or lower the clock fence, and cannot
+read launch or guard verifiers. Guarded calls may advance the fence and latch an
+incident; the runtime status view exposes only the deployment reference and
+schema version, not verifiers. The collector endpoints are private, instance-authenticated and
+never use the application or session secret:
+
+| Method | Path                                      | Purpose                                      |
+| ------ | ----------------------------------------- | -------------------------------------------- |
+| POST   | `/internal/operational-health/starts`     | Activate one frontend launch proof           |
+| POST   | `/internal/operational-health/batches`    | Append one bounded frontend coverage slice   |
+| GET    | `/internal/operational-health/ping`       | Check the serving process without downstream I/O |
+
+Customer observations use fixed labels: backend routes declare them in endpoint
+metadata, and frontend actions, page data loads and server-only calls declare
+them at their owning boundary. These are separate measurements, not counts of
+unique customer actions. The frontend generates a fresh correlation reference
+per backend call, and the backend accepts it only after checking application
+trust. Static rendering, preflights, unmatched routes and telemetry routes do
+not count as customer operations. The existing public `/health` check is
+also excluded; the billing webhook has only a backend observation.
+Unattributed framework errors remain durationless diagnostics; probes and
+import milestones do not count as operation traffic. Statement inspection,
+preparation, the first acknowledged commit and a proven receipt replay
+are separate observations.
+
+Each report reads one consistent snapshot and checks the deployment, schema
+version and clock incident state again before returning data. The clock guard
+waits for its locks before sampling PostgreSQL UTC between two host UTC and
+monotonic readings. A detected discontinuity records an incident without
+advancing the last verified time (the fence). Reads and destructive cleanup
+pause until an operator corroborates UTC and runs
+`operational-health resume-clock`. Recovery never lowers the fence or
+rewrites observation times. See `docs/tls-deployment-contract.md` for the
+deployment inputs and private-ingress requirements.
+
+### Real-composition verification surface
+
+`node scripts/run-operational-health-tests.mjs` starts a fresh PostgreSQL 16
+container and verifies its per-run cluster name and system identifier before
+any write. It then creates three verified databases, provisions the ordinary
+roles and migrations, runs the explicit DBA namespace and restricted
+telemetry install, seeds the local accounts, applies one inventory generation
+to each deployment, starts two frontend and two backend processes in the
+primary deployment plus one of each in an isolated deployment, and uses a
+separate clock/retention deployment with a grantless read-only backend so
+retention and incident checks are not mixed with live history. Every process
+is launched by `run-with-operational-health-launch.mjs` from an isolated app
+root with no `.env` file. Each producer receives its own one-boot grant;
+the clock reader receives neither a maintenance URL nor a grant. A loopback
+router serves both primary frontends at one canonical origin. The runner checks direct
+authorization and origin refusals, authenticated out-of-roster coverage, and
+runs `frontend/playwright.operational-health.config.ts` for the browser
+timeline, keyboard, focus, refresh and cross-window checks.
+
+The runner builds nothing. Prepare the backend Release assembly and the
+frontend production build first (`dotnet build -c Release` in `backend/` and
+`npm run build` in `frontend/`), and make local Linux Docker with host
+networking, readable `/proc`, Node.js 26 and Chromium available. The runner
+checks each child’s published database target and listener ownership, refuses
+outbound mail at a loopback proxy and retains only a structured report.
+It removes its containers, processes and temporary app roots on success,
+failure and interrupt. Unverified cleanup makes the run fail.
 
 ## CI
 

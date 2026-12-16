@@ -1,0 +1,86 @@
+import type { Snapshot } from "@/app/admin/operational-health/contract";
+
+const from = "2026-12-14T11:00:00+00:00";
+const to = "2026-12-14T12:00:00+00:00";
+const recent = "2026-12-14T11:59:00+00:00";
+export const sample: Snapshot = {
+  version: 1,
+  deployment: "deployment-one",
+  as_of: to,
+  from,
+  to,
+  window: "1h",
+  membership: "known",
+  sources: [
+    {
+      service: "backend",
+      instance: "backend-a",
+      roster: "expected",
+      collection: "reported",
+      last_observed: recent,
+      http: { outcome: "success", duration_ms: 12, observed_at: recent },
+      database: { outcome: "system_failure", duration_ms: 20, observed_at: from },
+      intervals: [
+        { start: from, end: recent, kind: "covered" },
+        { start: recent, end: to, kind: "unsealed" },
+      ],
+    },
+    {
+      service: "frontend",
+      instance: "frontend-b",
+      roster: "missing",
+      collection: "unknown",
+      last_observed: null,
+      http: null,
+      database: null,
+      intervals: [{ start: from, end: to, kind: "no_history" }],
+    },
+  ],
+  metrics: [
+    {
+      service: "backend",
+      instance: null,
+      operation: "imports.commit",
+      boundary: "backend_rest",
+      first_observed: recent,
+      last_observed: recent,
+      total: 2,
+      completed: 2,
+      samples: 2,
+      failures: 1,
+      failure_rate: 0.5,
+      p95_ms: 18,
+      cancelled: 0,
+      unknown: 0,
+      access: 0,
+      lifecycle: 0,
+      rate_limit: 0,
+      validation: 0,
+    },
+  ],
+  imports: {
+    inspected: 8,
+    prepared: 7,
+    first_commits: 1,
+    replays: 1,
+    rejections: 2,
+    failures: 0,
+    unconfirmed: 0,
+  },
+  failures: [
+    {
+      observed_at: recent,
+      service: "backend",
+      instance: "backend-a",
+      operation: "imports.commit",
+      boundary: "backend_rest",
+      category: "post_commit_response",
+      status: 500,
+      outcome: "system_failure",
+      duration_ms: 18,
+      correlation_ref: "a".repeat(32),
+      customer_ref: "11111111-1111-4111-8111-111111111111",
+    },
+  ],
+  next_cursor: null,
+};
