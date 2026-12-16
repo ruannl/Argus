@@ -51,6 +51,8 @@ public sealed class FinanceGuard(AppSettings settings, Store store, RateLimiter 
             return (null, Errors.RateLimited());
         }
 
+        OperationalHealthCustomer.Set(context, customerId.Value);
+
         return (new FinanceAuthority(customerId.Value, sessionHash), null);
     }
 

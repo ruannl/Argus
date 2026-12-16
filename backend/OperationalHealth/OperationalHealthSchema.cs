@@ -154,8 +154,14 @@ public static class OperationalHealthSchema
                 duration_ms integer CHECK (duration_ms IS NULL OR duration_ms >= 0),
                 failure_category text,
                 correlation_ref text,
-                observed_at timestamptz NOT NULL
+                observed_at timestamptz NOT NULL,
+                customer_ref uuid
             );
+
+            -- Additive migration for schemas installed before customer references
+            -- became available on failure records. Aggregate operation rows never
+            -- carry this value.
+            ALTER TABLE __SCHEMA__.observation ADD COLUMN IF NOT EXISTS customer_ref uuid;
 
             CREATE TABLE IF NOT EXISTS __SCHEMA__.producer_clock (
                 service text NOT NULL,
@@ -579,7 +585,7 @@ public static class OperationalHealthSchema
                       FROM jsonb_to_recordset(p_observations) AS x(
                           boundary text, operation text, outcome text, status integer,
                           duration_ms integer, failure_category text, correlation_ref text,
-                          observed_at timestamptz)
+                          customer_ref uuid, observed_at timestamptz)
                      WHERE x.boundary IS NULL
                         OR x.boundary NOT IN ('frontend_operation', 'frontend_call', 'backend_rest',
                                                'http_probe', 'database_probe', 'import_milestone', 'frontend_diagnostic')
@@ -587,6 +593,7 @@ public static class OperationalHealthSchema
                         OR x.outcome NOT IN ('success', 'expected_refusal', 'system_failure',
                                              'cancelled', 'unknown_completion')
                         OR x.operation IS NULL OR length(x.operation) = 0
+                        OR (x.customer_ref IS NOT NULL AND x.outcome IS DISTINCT FROM 'system_failure')
                         OR x.observed_at IS NULL
                         OR x.observed_at < p_slice_start
                         OR x.observed_at >= p_slice_end
@@ -659,13 +666,14 @@ public static class OperationalHealthSchema
 
                 INSERT INTO __SCHEMA__.observation
                     (slice_id, service, instance_ref, boundary, operation, outcome, status,
-                     duration_ms, failure_category, correlation_ref, observed_at)
+                     duration_ms, failure_category, correlation_ref, customer_ref, observed_at)
                 SELECT v_slice_id, p_service, p_instance, x.boundary, x.operation, x.outcome,
-                       x.status, x.duration_ms, x.failure_category, x.correlation_ref, x.observed_at
+                       x.status, x.duration_ms, x.failure_category, x.correlation_ref, x.customer_ref,
+                       x.observed_at
                   FROM jsonb_to_recordset(p_observations) AS x(
                       boundary text, operation text, outcome text, status integer,
                       duration_ms integer, failure_category text, correlation_ref text,
-                      observed_at timestamptz)
+                      customer_ref uuid, observed_at timestamptz)
                  WHERE NOT v_regression;
 
                 UPDATE __SCHEMA__.producer_clock

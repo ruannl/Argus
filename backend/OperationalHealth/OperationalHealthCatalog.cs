@@ -12,7 +12,8 @@ internal static class OperationalHealthCatalog
     // Never learn the expected shape from the installation being checked.
     private const string Checkpoint = "5601bd866bf5e1a06a6cf14db447bd20dd0c901a58b409c28ca8be8d9cbf1920";
     private const string PhaseOne = "d224c3e8ac2f800a69058c9fae1f101db119a1fb55ed8f9b2e2364f301837789";
-    private const string VersionOne = "fe4547d643111e4861c8ee6de0fb0785cb636eb6da4634308b651655c0f16fc5";
+    private const string VersionOne = "9398ca2dd0500e81f1cf1d10e7122aed3e481250faf44f1d2e896664bfdbd341";
+    private const string LegacyVersionOne = "fe4547d643111e4861c8ee6de0fb0785cb636eb6da4634308b651655c0f16fc5";
 
     public static async Task<bool> InspectAsync(ArgusDbContext context,
                                                 string schema,
@@ -32,7 +33,7 @@ internal static class OperationalHealthCatalog
         }
 
         string digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(catalog)));
-        if (digest != VersionOne && !(preflight && digest is Checkpoint or PhaseOne))
+        if (digest != VersionOne && !(preflight && digest is Checkpoint or PhaseOne or LegacyVersionOne))
         {
             throw new InvalidOperationException($"incompatible telemetry catalog ({digest})");
         }

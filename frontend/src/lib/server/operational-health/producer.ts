@@ -17,6 +17,10 @@ import {
 const INTERNAL = "/internal/operational-health";
 const SLICE_MS = 10_000;
 const PROBE_MS = 20_000;
+// Matches the backend clock guard disagreement allowance (2 seconds) plus a
+// small dispatch margin. Slice boundaries stay behind host wall time so a
+// producer clock lead cannot put a just-sealed end ahead of PostgreSQL.
+const SEAL_MARGIN_MS = 2_250;
 const MAX_SAMPLES = 500; // A slice of maximum-length allowed values fits the 256 KiB collector limit.
 const MAX_REPLY = 512;
 const LOOPBACK = new Set(["127.0.0.1", "[::1]"]);
@@ -195,11 +199,13 @@ export function startProducer(env = process.env): void {
         }
         active = true;
         start = Date.now();
-        monotonic = performance.now();
-        lastTick = monotonic;
+        const beganNow = performance.now();
+        // Only the first slice has an unshifted start boundary.
+        monotonic = beganNow + SEAL_MARGIN_MS;
+        lastTick = beganNow;
         queue.beginCoverage(); // Discard even equal-millisecond pre-acknowledgement events.
       } else {
-        const end = Date.now();
+        const end = Date.now() - SEAL_MARGIN_MS;
         const now = performance.now();
         lastTick = now;
         const slice = queue.seal(start, end);

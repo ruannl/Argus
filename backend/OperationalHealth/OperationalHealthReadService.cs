@@ -308,7 +308,7 @@ public sealed partial class OperationalHealthStore
                                       ORDER BY observed_at DESC, observation_id DESC), '[]')::text
               FROM (
                 SELECT observation_id, observed_at, service, instance_ref AS instance, boundary, operation,
-                       outcome, status, duration_ms, failure_category AS category, correlation_ref
+                       outcome, status, duration_ms, failure_category AS category, correlation_ref, customer_ref
                   FROM {{_schema}}.observation
                  WHERE outcome = 'system_failure' AND observed_at >= {0} AND observed_at < {1}
                    AND ({2} = '' OR service = {2}) AND ({3} = '' OR operation = {3}) AND ({4} = '' OR failure_category = {4})

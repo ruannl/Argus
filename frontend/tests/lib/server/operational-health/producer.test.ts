@@ -34,6 +34,7 @@ function sample(at: number): Observation {
     duration_ms: 3,
     failure_category: null,
     correlation_ref: null,
+    customer_ref: null,
   };
 }
 
@@ -156,6 +157,47 @@ it.each(["peer", "absent"])(
       ]);
   },
 );
+
+it("keeps seals behind host wall time with contiguous slices and original event timestamps", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-15T10:00:00.000Z"));
+  vi.stubGlobal("argusOperationalHealth", undefined);
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ status: "active" }))
+    .mockImplementationOnce((url: URL, init: RequestInit) =>
+      Promise.resolve(GET(new Request(url, init))),
+    )
+    .mockResolvedValueOnce(Response.json({ status: "accepted" }))
+    .mockResolvedValueOnce(Response.json({ status: "accepted" }))
+    .mockImplementationOnce((url: URL, init: RequestInit) =>
+      Promise.resolve(GET(new Request(url, init))),
+    );
+  vi.stubGlobal("fetch", fetch);
+  startProducer(configuration);
+  await vi.advanceTimersByTimeAsync(0);
+  const observedAt = Date.now();
+  operationalObservations()?.record(sample(observedAt));
+  await vi.advanceTimersByTimeAsync(10_000);
+  const batches = () =>
+    fetch.mock.calls
+      .filter(([url]) => String(url).endsWith("/batches"))
+      .map(([, init]) => JSON.parse(init.body));
+  const first = batches()[0];
+  const saved = first.observations.find(
+    (entry: { operation: string }) => entry.operation === "page.home.data",
+  );
+  expect(saved?.observed_at).toBe(new Date(observedAt).toISOString());
+  expect(first.observations[0]).toMatchObject({ boundary: "http_probe", outcome: "success" });
+  expect(Date.parse(first.end)).toBe(Date.now() - 2_250);
+  expect(first.disposition).toBe("partial");
+  await vi.advanceTimersByTimeAsync(10_000);
+  const second = batches()[1];
+  expect(Date.parse(second.start)).toBe(Date.parse(first.end));
+  expect(Date.parse(second.end) - Date.parse(second.start)).toBe(10_000);
+  expect(second.disposition).toBe("complete");
+  expect(second.observations).toEqual([]);
+});
 
 it("keeps reserved loss state when the queue fills and during a skipped interval", () => {
   const queue = new ProducerQueue();

@@ -583,6 +583,116 @@ export function startHoldingProxy(targetUrl, holdPath, options = {}) {
   };
 }
 
+export function startFaultProxy(targetUrl) {
+  const target = new URL(targetUrl);
+  let armed = null;
+  const state = { armed: null, dropped: 0, lastBackendStatus: null };
+  const matches = (request, pathname) => {
+    if (!armed) return false;
+    if (armed.method && request.method !== armed.method) return false;
+    if (armed.path && pathname !== armed.path) return false;
+    if (armed.pathSuffix && !pathname.endsWith(armed.pathSuffix)) return false;
+    return true;
+  };
+  const consume = () => {
+    if (armed?.oneShot) {
+      armed = null;
+      state.armed = null;
+    }
+  };
+  const forward = (request, response, onReply) => {
+    const headers = { ...request.headers, host: target.host };
+    const upstream = http.request(
+      {
+        host: target.hostname,
+        port: target.port || "80",
+        method: request.method,
+        path: request.url,
+        headers,
+        agent: false,
+      },
+      (reply) => {
+        if (onReply) {
+          onReply(reply);
+          return;
+        }
+        response.writeHead(reply.statusCode ?? 502, reply.headers);
+        reply.pipe(response);
+      },
+    );
+    upstream.once("error", () => {
+      if (!response.destroyed) {
+        if (!response.headersSent) response.writeHead(502);
+        response.end();
+      }
+    });
+    request.pipe(upstream);
+  };
+  const server = http.createServer((request, response) => {
+    response.on("error", () => undefined);
+    request.on("error", () => undefined);
+    const pathname = new URL(request.url ?? "/", "http://backend.invalid").pathname;
+    if (armed && matches(request, pathname)) {
+      const active = armed;
+      if (active.mode === "malformed-success") {
+        consume();
+        request.resume();
+        const payload = active.body ?? "";
+        response.writeHead(active.status ?? 200, {
+          "content-type": "application/json",
+          "content-length": String(Buffer.byteLength(payload)),
+          "cache-control": "no-store",
+        });
+        response.end(payload);
+        return;
+      }
+      if (active.mode === "drop-before-forward") {
+        consume();
+        state.dropped++;
+        request.resume();
+        request.socket.destroy();
+        response.destroy();
+        return;
+      }
+      if (active.mode === "drop-response-after-forward") {
+        forward(request, response, (reply) => {
+          consume();
+          state.dropped++;
+          state.lastBackendStatus = reply.statusCode ?? 0;
+          reply.resume();
+          request.socket.destroy();
+          response.destroy();
+        });
+        return;
+      }
+    }
+    forward(request, response);
+  });
+  server.on("clientError", () => undefined);
+  return {
+    server,
+    state,
+    arm(mode, options = {}) {
+      if (!mode || mode === "passthrough") {
+        armed = null;
+        state.armed = null;
+        return;
+      }
+      armed = {
+        mode,
+        method: options.method,
+        path: options.path,
+        pathSuffix: options.pathSuffix,
+        status: options.status,
+        body: options.body,
+        oneShot: options.oneShot === true,
+      };
+      state.armed = mode;
+    },
+    close: () => closeServer(server),
+  };
+}
+
 export function disruptedInterval(snapshot, service, instance, start, end, restart = false) {
   const source = snapshot?.sources?.find((s) => s.service === service && s.instance === instance);
   if (!source || !(Date.parse(source.last_observed) > end)) return null;
@@ -693,6 +803,7 @@ export async function runOperationalHealthComposition(options = {}) {
   const sensitive = new Set();
   const leaks = (text) => [...secrets, ...sensitive].some((value) => text.includes(value));
   let htmlInspected = false;
+  let privacyCustomerReference = "";
   let batchLeak = false;
   const sampledPages = new Set();
 
@@ -728,8 +839,15 @@ export async function runOperationalHealthComposition(options = {}) {
       "frontend-rotate": rememberSecret(hex(32)),
       "frontend-restart": rememberSecret(hex(32)),
     },
-    isolated: { "iso-frontend-1": rememberSecret(hex(32)) },
-    clock: { "frontend-retention": rememberSecret(hex(32)) },
+    isolated: {
+      "iso-frontend-1": rememberSecret(hex(32)),
+      "iso-frontend-probe-peer": rememberSecret(hex(32)),
+      "iso-frontend-probe-missing": rememberSecret(hex(32)),
+    },
+    clock: {
+      "frontend-retention": rememberSecret(hex(32)),
+      "frontend-cursor": rememberSecret(hex(32)),
+    },
   };
   const credentialRegistry = {
     primary: JSON.stringify(credentials.primary),
@@ -887,12 +1005,13 @@ export async function runOperationalHealthComposition(options = {}) {
               ARGUS_OPERATIONAL_HEALTH_FRONTEND_CREDENTIALS: deploymentConfig.registry,
             }
             : {
-              ARGUS_BACKEND_URL: deploymentConfig.backendUrl,
+              ARGUS_BACKEND_URL: options.backendUrl ?? deploymentConfig.backendUrl,
               ARGUS_API_SECRET: deploymentConfig.apiSecret,
               ARGUS_FRONTEND_URL: deploymentConfig.origin,
               ARGUS_AUTH_SECRET: deploymentConfig.authSecret,
               ARGUS_OPERATIONAL_HEALTH_COLLECTOR_ORIGIN: options.collectorOrigin ?? deploymentConfig.collectorOrigin,
               ARGUS_OPERATIONAL_HEALTH_CREDENTIAL: options.credential ?? deploymentConfig.credentials[instance],
+              ...(options.pingOrigin ? { ARGUS_OH_TEST_PING_ORIGIN: options.pingOrigin } : {}),
             }),
         },
       },
@@ -1008,6 +1127,7 @@ export async function runOperationalHealthComposition(options = {}) {
   const extraServers = new Set();
   let controlServer = null;
   let controlPort = null;
+  let faultProxy = null;
 
   async function reserveGrant(description, deployment, instance) {
     const raw = await maintenance(`${description} ${deployment} ${instance}`,
@@ -1028,7 +1148,9 @@ export async function runOperationalHealthComposition(options = {}) {
   }
 
   function databaseConfigFor(deployment) {
-    return deployment === isolatedDeployment ? deploymentConfigs.isolated : deploymentConfigs.primary;
+    if (deployment === isolatedDeployment) return deploymentConfigs.isolated;
+    if (deployment === clockDeployment) return deploymentConfigs.clock;
+    return deploymentConfigs.primary;
   }
 
   async function collectorPost(config, path, credential, assignment, body) {
@@ -1141,8 +1263,14 @@ export async function runOperationalHealthComposition(options = {}) {
         }
         try {
           if (request.method === "POST" && request.url === "/inspect-html") {
+            // The opaque customer reference is deliberately visible in failure
+            // diagnostics. Replace it before checking that no other sensitive
+            // value reached the rendered HTML.
+            const inspectedHtml = privacyCustomerReference
+              ? body.html.replaceAll(privacyCustomerReference, "[customer-reference]")
+              : body.html;
             htmlInspected = typeof body.html === "string" && body.html.includes(deploymentConfigs.primary.deployment)
-              && body.html.includes("Observed operations") && !leaks(body.html);
+              && body.html.includes("Observed operations") && !leaks(inspectedHtml);
             send(htmlInspected ? 200 : 503, { ok: htmlInspected });
             return;
           }
@@ -1190,6 +1318,27 @@ export async function runOperationalHealthComposition(options = {}) {
             send(result.ok ? 200 : 503, { ok: result.ok });
             return;
           }
+          if (request.method === "POST" && request.url === "/fault/arm") {
+            if (!faultProxy) {
+              send(503, { error: "unavailable" });
+              return;
+            }
+            const mode = typeof body.mode === "string" ? body.mode : "";
+            if (!["passthrough", "malformed-success", "drop-before-forward", "drop-response-after-forward"].includes(mode)) {
+              send(400, { error: "invalid_request" });
+              return;
+            }
+            faultProxy.arm(mode, {
+              method: typeof body.method === "string" ? body.method : undefined,
+              path: typeof body.path === "string" ? body.path : undefined,
+              pathSuffix: typeof body.pathSuffix === "string" ? body.pathSuffix : undefined,
+              status: Number.isInteger(body.status) ? body.status : undefined,
+              body: typeof body.body === "string" ? body.body : undefined,
+              oneShot: body.oneShot === true,
+            });
+            send(200, { ok: true });
+            return;
+          }
           if (request.method === "POST" && request.url === "/start-source") {
             const config = deploymentConfigs.primary;
             const key = `${config.deployment}:${body.service}:${body.instance}`;
@@ -1212,13 +1361,14 @@ export async function runOperationalHealthComposition(options = {}) {
     return controlPort;
   }
 
-  async function runPlaywright(config, inspectHtml = false) {
+  async function runPlaywright(config, inspectHtml = false, options = {}) {
     const executable = path.join(root, "frontend", "node_modules", ".bin", "playwright");
     const output = path.join(isolatedRoot, "playwright");
     const playwrightArguments = ["test", "--config", "playwright.operational-health.config.ts"];
-    if (inspectHtml) playwrightArguments.push("--grep", "inspect rendered admin");
+    if (options.grep) playwrightArguments.push("--grep", options.grep);
+    else if (inspectHtml) playwrightArguments.push("--grep", "inspect rendered admin");
     else if (env.ARGUS_OH_E2E_GREP) playwrightArguments.push("--grep", env.ARGUS_OH_E2E_GREP);
-    else playwrightArguments.push("--grep-invert", "inspect rendered admin");
+    else playwrightArguments.push("--grep-invert", "inspect rendered admin|\\[fault\\]");
     const child = spawn(executable, playwrightArguments, {
       detached: true,
       cwd: path.join(root, "frontend"),
@@ -1235,6 +1385,8 @@ export async function runOperationalHealthComposition(options = {}) {
         ARGUS_OH_E2E_DEPLOYMENT: config.deployment,
         ARGUS_OH_FORCE_FAILURE: env.ARGUS_OH_FORCE_FAILURE === "1" ? "1" : "",
         ...(env.ARGUS_OH_E2E_GREP ? { ARGUS_OH_E2E_GREP: env.ARGUS_OH_E2E_GREP } : {}),
+        ...(options.faultUrl ? { ARGUS_OH_E2E_FAULT_URL: options.faultUrl } : {}),
+        ...(options.reviewPath ? { ARGUS_OH_E2E_FAULT_REVIEW_PATH: options.reviewPath } : {}),
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -1262,7 +1414,7 @@ export async function runOperationalHealthComposition(options = {}) {
     if (existsSync(output) && readdirSync(output, { recursive: true }).some((file) =>
       file.endsWith("error-context.md") || /\.(zip|png|webm)$/.test(file))) failStage("unsafe browser artifact");
     if (status !== 0) {
-      const lines = [...`${stdout}${stderr}`.matchAll(/operational-health\.spec\.ts:(\d+):\d+/g)];
+      const lines = [...`${stdout}${stderr}`.matchAll(/(?:operational-health|faults)\.spec\.ts:(\d+):\d+/g)];
       report.browser_failure_lines = [...new Set(lines.map((match) => Number(match[1])))];
       failStage("browser verification failed");
     }
@@ -1270,6 +1422,7 @@ export async function runOperationalHealthComposition(options = {}) {
       if (!htmlInspected) failStage("admin HTML missing");
       return;
     }
+    if (options.skipTimeline) return {};
     const timing = stdout.match(/operational_health_timeline \{"visibility_ms":(\d+),"staleness_checked_before_ms":(\d+),"staleness_checked_after_ms":(\d+)\}/);
     if (!timing || env.ARGUS_OH_E2E_GREP) failStage("incomplete browser timeline");
     return { visibility_ms: Number(timing[1]), before_ms: Number(timing[2]), after_ms: Number(timing[3]) };
@@ -1673,6 +1826,66 @@ export async function runOperationalHealthComposition(options = {}) {
       hostileHost: 400,
     };
     record("direct authorization metadata", report.scenarios.directAuthorization);
+
+    record("frontend probe peer and missing target");
+    const missingTargetPort = await freePort();
+    const probePeerKey = `${isolatedDeployment}:frontend:iso-frontend-probe-peer`;
+    const probeMissingKey = `${isolatedDeployment}:frontend:iso-frontend-probe-missing`;
+    await startServing(isolatedDeployment, "frontend", "iso-frontend-probe-peer", await freePort(), isolated, {
+      pingOrigin: `http://127.0.0.1:${isolatedFrontendPort}`,
+      recordKey: probePeerKey,
+    });
+    await startServing(isolatedDeployment, "frontend", "iso-frontend-probe-missing", await freePort(), isolated, {
+      pingOrigin: `http://127.0.0.1:${missingTargetPort}`,
+      recordKey: probeMissingKey,
+    });
+    await waitUntil("frontend peer and missing probe failures", async () => {
+      const rows = await ownerScalar(isolated.database, `
+        SELECT coalesce(string_agg(instance_ref || ':' || outcome || ':' || coalesce(failure_category, ''), ',' ORDER BY instance_ref), '')
+        FROM argus_operational_health.observation
+        WHERE service = 'frontend' AND boundary = 'http_probe' AND operation = 'health.http'
+          AND instance_ref IN ('iso-frontend-probe-peer', 'iso-frontend-probe-missing')`);
+      return rows.includes("iso-frontend-probe-peer:system_failure:probe_failed") &&
+        rows.includes("iso-frontend-probe-missing:system_failure:probe_failed") ? rows : false;
+    }, 90_000, 1000);
+    const probeEvidence = await ownerScalar(isolated.database, `
+      SELECT
+        (SELECT count(*) FROM argus_operational_health.observation
+          WHERE service = 'frontend' AND instance_ref = 'iso-frontend-probe-peer'
+            AND boundary = 'http_probe' AND outcome = 'system_failure' AND failure_category = 'probe_failed')
+        || '|' ||
+        (SELECT count(*) FROM argus_operational_health.observation
+          WHERE service = 'frontend' AND instance_ref = 'iso-frontend-probe-peer'
+            AND boundary = 'http_probe' AND outcome = 'success')
+        || '|' ||
+        (SELECT count(*) FROM argus_operational_health.observation
+          WHERE service = 'frontend' AND instance_ref = 'iso-frontend-probe-missing'
+            AND boundary = 'http_probe' AND outcome = 'system_failure' AND failure_category = 'probe_failed')
+        || '|' ||
+        (SELECT count(*) FROM argus_operational_health.observation
+          WHERE service = 'frontend' AND instance_ref = 'iso-frontend-probe-missing'
+            AND boundary = 'http_probe' AND outcome = 'success')
+        || '|' ||
+        (SELECT count(*) FROM argus_operational_health.observation
+          WHERE service = 'frontend' AND instance_ref = 'iso-frontend-1'
+            AND boundary = 'http_probe' AND outcome = 'success')`);
+    const [peerFailures, peerSuccesses, missingFailures, missingSuccesses, listenerSuccesses] =
+      probeEvidence.split("|").map(Number);
+    if (peerFailures < 1 || peerSuccesses !== 0 || missingFailures < 1 || missingSuccesses !== 0 ||
+        listenerSuccesses < 1) {
+      failStage("frontend peer or missing target probe was counted as success");
+    }
+    await stopServing(probePeerKey);
+    await stopServing(probeMissingKey);
+    report.scenarios.probes = {
+      ok: true,
+      peer_failed: peerFailures,
+      peer_successes: peerSuccesses,
+      missing_failed: missingFailures,
+      missing_successes: missingSuccesses,
+      live_peer_listener_successes: listenerSuccesses,
+    };
+    record("frontend probe metadata", report.scenarios.probes);
 
     record("authenticated out-of-roster traffic");
     const extraInstance = "frontend-extra";
@@ -2271,7 +2484,7 @@ export async function runOperationalHealthComposition(options = {}) {
       body: JSON.stringify({ display_name: sentinelAccount, institution: sentinelInstitution }),
     });
     if (privacyAccount.status !== 201 || !privacyAccount.json?.id) failStage("privacy account failed");
-    sensitive.add(privacyAccount.json.id);
+    privacyCustomerReference = privacyAccount.json.id;
     const statement = multipartBody([
       ["options", JSON.stringify({ ...JSON.parse(outageImportOptions), financial_account_id: privacyAccount.json.id })],
     ], {
@@ -2319,7 +2532,7 @@ export async function runOperationalHealthComposition(options = {}) {
     }, 45_000, 1000);
     const telemetryRows = await ownerScalar(primary.database, `
       SELECT row FROM (
-        SELECT row_to_json(t)::text AS row FROM argus_operational_health.observation t
+        SELECT (to_jsonb(t) - 'customer_ref')::text AS row FROM argus_operational_health.observation t
         UNION ALL SELECT row_to_json(t)::text FROM argus_operational_health.coverage_slice t
         UNION ALL SELECT row_to_json(t)::text FROM argus_operational_health.source_state t
         UNION ALL SELECT row_to_json(t)::text FROM argus_operational_health.producer_clock t
@@ -2336,11 +2549,28 @@ export async function runOperationalHealthComposition(options = {}) {
     if (leaks(telemetryRows) || batchLeak || telemetryRows.length >= 8 * 1024 * 1024) {
       failStage("a privacy sentinel reached persisted telemetry");
     }
+    const customerReferenceRows = await ownerScalar(primary.database, `
+      SELECT count(*) FROM argus_operational_health.observation
+       WHERE customer_ref = '${privacyAccount.json.id}' AND outcome = 'system_failure'`);
+    const misusedCustomerReferences = await ownerScalar(primary.database, `
+      SELECT count(*) FROM argus_operational_health.observation
+       WHERE customer_ref IS NOT NULL AND outcome <> 'system_failure'`);
+    if (customerReferenceRows === "0" || misusedCustomerReferences !== "0") {
+      failStage("customer references were not confined to system failures");
+    }
     const privacySnapshot = await adminSnapshot(primary, adminToken2, "window=1h");
-    const privacyPayload = JSON.stringify(privacySnapshot.json);
-    if (privacySnapshot.status !== 200 || leaks(privacyPayload)) {
+    if (privacySnapshot.status !== 200 || privacySnapshot.json == null) {
+      failStage("privacy admin snapshot failed");
+    }
+    const payloadWithoutCustomerReferences = JSON.parse(
+      JSON.stringify(privacySnapshot.json, (key, value) => key === "customer_ref" ? undefined : value),
+    );
+    if (leaks(JSON.stringify(payloadWithoutCustomerReferences))) {
       failStage("a privacy sentinel reached the admin payload");
     }
+    const referencedFailure = privacySnapshot.json.failures.find((item) =>
+      item.customer_ref === privacyAccount.json.id && item.operation === "accounts.create" && item.status === 500);
+    if (!referencedFailure) failStage("admin payload lacked the expected opaque customer reference");
     await runPlaywright(primary, true);
     let privacyLogLeak = false;
     for (const entry of logs.values()) {
@@ -2414,9 +2644,202 @@ export async function runOperationalHealthComposition(options = {}) {
       rmSync(devRootPath, { recursive: true, force: true });
     }
 
+    record("live render and import faults");
+    const faultProxyPort = await freePort();
+    faultProxy = startFaultProxy(isolated.backendUrl);
+    await listen(faultProxy.server, faultProxyPort);
+    extraServers.add(faultProxy.server);
+    await stopServing(`${isolatedDeployment}:frontend:iso-frontend-1`);
+    await startServing(isolatedDeployment, "frontend", "iso-frontend-1", isolated.frontendPorts[0], isolated, {
+      backendUrl: `http://127.0.0.1:${faultProxyPort}`,
+    });
+    await waitUntil("isolated producer confirmed epoch for faults", async () => {
+      const value = await ownerScalar(isolated.database, `
+        SELECT count(*) FROM argus_operational_health.coverage_slice c
+          JOIN argus_operational_health.source_state s USING (service, instance_ref)
+         WHERE c.service = 'frontend' AND c.instance_ref = 'iso-frontend-1'
+           AND c.epoch = s.active_epoch`);
+      return Number(value) > 0;
+    }, 60_000, 1000);
+    const faultToken = await login(isolated, "dev@example.test", seedAdminPassword);
+    const faultAccount = await httpJson(
+      `http://127.0.0.1:${isolated.backendPorts[0]}/v1/finance/accounts`,
+      {
+        method: "POST",
+        headers: backendHeaders(isolated, faultToken),
+        body: JSON.stringify({ display_name: "Fault import account", institution: "Test" }),
+      },
+    );
+    if (faultAccount.status !== 201 || typeof faultAccount.json?.id !== "string") {
+      failStage(`could not create the fault import account (${faultAccount.status})`);
+    }
+    const faultOptions = JSON.stringify({
+      financial_account_id: faultAccount.json.id,
+      source_kind: "generic_csv",
+      parser_config: outageParserConfig,
+      start_date: "2025-01-01",
+      end_date: "2025-01-31",
+      currency: "ZAR",
+      confirm_zar: true,
+    });
+    const faultMultipart = multipartBody([["options", faultOptions]], {
+      name: "file",
+      filename: "fault-statement.csv",
+      content: "Date,Description,Amount,ID\n2025-01-03,Fault shop,-12.34,F1\n",
+    });
+    const faultPrepare = await httpJson(
+      `http://127.0.0.1:${isolated.backendPorts[0]}/v1/finance/imports/reviews`,
+      {
+        method: "POST",
+        headers: { ...backendHeaders(isolated, faultToken), "content-type": faultMultipart.contentType },
+        body: faultMultipart.body,
+        timeoutMs: 30_000,
+      },
+    );
+    if (faultPrepare.status !== 201 || typeof faultPrepare.json?.summary?.id !== "string") {
+      failStage(`fault import preparation failed (${faultPrepare.status})`);
+    }
+    const faultReviewPath = `/imports/review/${faultPrepare.json.summary.id}`;
+    const faultBaseline = await ownerScalar(isolated.database,
+      "SELECT coalesce(max(observation_id), 0) FROM argus_operational_health.observation");
+    await runPlaywright(isolated, false, {
+      grep: "\\[fault\\]",
+      skipTimeline: true,
+      faultUrl: isolated.origin,
+      reviewPath: faultReviewPath,
+    });
+    const faultFields = await waitUntil("live fault observations flushed", async () => {
+      const row = await ownerScalar(isolated.database, `
+        SELECT
+          (SELECT count(*) FROM argus_operational_health.observation WHERE observation_id > ${faultBaseline}
+            AND service = 'frontend' AND boundary = 'frontend_operation' AND operation = 'page.salary_cycles.data'
+            AND outcome = 'system_failure' AND failure_category = 'runtime' AND duration_ms IS NOT NULL)
+          || '|' ||
+          (SELECT count(*) FROM argus_operational_health.observation WHERE observation_id > ${faultBaseline}
+            AND service = 'frontend' AND boundary = 'frontend_diagnostic'
+            AND operation = 'framework.render.salary_cycles' AND outcome = 'system_failure'
+            AND duration_ms IS NULL AND status IS NULL AND correlation_ref IS NULL)
+          || '|' ||
+          (SELECT count(*) FROM argus_operational_health.observation WHERE observation_id > ${faultBaseline}
+            AND service = 'frontend' AND boundary = 'frontend_diagnostic'
+            AND operation = 'framework.render.imports' AND outcome = 'system_failure'
+            AND duration_ms IS NULL AND status IS NULL AND correlation_ref IS NULL)
+          || '|' ||
+          (SELECT count(*) FROM argus_operational_health.observation WHERE observation_id > ${faultBaseline}
+            AND service = 'frontend' AND boundary = 'frontend_operation' AND operation = 'page.imports.data'
+            AND outcome = 'system_failure')
+          || '|' ||
+          (SELECT count(*) FROM argus_operational_health.observation WHERE observation_id > ${faultBaseline}
+            AND service = 'frontend' AND boundary = 'frontend_call' AND operation = 'imports.commit'
+            AND outcome = 'system_failure' AND failure_category = 'transport' AND status IS NULL
+            AND correlation_ref ~ '^[0-9a-f]{32}$')
+          || '|' ||
+          (SELECT count(*) FROM argus_operational_health.observation WHERE observation_id > ${faultBaseline}
+            AND service = 'frontend' AND boundary = 'frontend_call' AND operation = 'imports.commit'
+            AND outcome = 'success' AND status = 200 AND correlation_ref ~ '^[0-9a-f]{32}$')
+          || '|' ||
+          (SELECT count(*) FROM argus_operational_health.observation o
+            WHERE o.observation_id > ${faultBaseline} AND o.service = 'backend'
+              AND o.instance_ref = 'iso-backend-1' AND o.boundary = 'backend_rest'
+              AND o.operation = 'imports.commit' AND o.outcome = 'success' AND o.status = 201
+              AND EXISTS (SELECT 1 FROM argus_operational_health.observation f
+                WHERE f.observation_id > ${faultBaseline} AND f.service = 'frontend'
+                  AND f.boundary = 'frontend_call' AND f.operation = 'imports.commit'
+                  AND f.outcome = 'system_failure' AND f.failure_category = 'transport'
+                  AND f.correlation_ref = o.correlation_ref))
+          || '|' ||
+          (SELECT count(*) FROM argus_operational_health.observation o
+            WHERE o.observation_id > ${faultBaseline} AND o.service = 'backend'
+              AND o.instance_ref = 'iso-backend-1' AND o.boundary = 'backend_rest'
+              AND o.operation = 'imports.commit' AND o.outcome = 'success' AND o.status = 200
+              AND EXISTS (SELECT 1 FROM argus_operational_health.observation f
+                WHERE f.observation_id > ${faultBaseline} AND f.service = 'frontend'
+                  AND f.boundary = 'frontend_call' AND f.operation = 'imports.commit'
+                  AND f.outcome = 'success' AND f.status = 200 AND f.correlation_ref = o.correlation_ref))
+          || '|' ||
+          (SELECT count(*) FROM argus_operational_health.observation WHERE observation_id > ${faultBaseline}
+            AND service = 'backend' AND instance_ref = 'iso-backend-1' AND boundary = 'import_milestone'
+            AND operation = 'imports.first_commit' AND outcome = 'success')
+          || '|' ||
+          (SELECT count(*) FROM argus_operational_health.observation WHERE observation_id > ${faultBaseline}
+            AND service = 'backend' AND instance_ref = 'iso-backend-1' AND boundary = 'import_milestone'
+            AND operation = 'imports.receipt_replay' AND outcome = 'success')
+          || '|' ||
+          (SELECT count(*) FROM argus_operational_health.observation WHERE observation_id > ${faultBaseline}
+            AND service = 'frontend' AND boundary = 'frontend_call' AND operation = 'imports.list_history'
+            AND outcome = 'system_failure' AND failure_category = 'transport'
+            AND correlation_ref ~ '^[0-9a-f]{32}$')
+          || '|' ||
+          (SELECT count(*) FROM argus_operational_health.observation f
+            WHERE f.observation_id > ${faultBaseline} AND f.service = 'frontend'
+              AND f.boundary = 'frontend_call' AND f.operation = 'imports.list_history'
+              AND f.outcome = 'system_failure' AND f.failure_category = 'transport'
+              AND EXISTS (SELECT 1 FROM argus_operational_health.observation b
+                WHERE b.observation_id > ${faultBaseline} AND b.service = 'backend'
+                  AND b.correlation_ref = f.correlation_ref))`);
+      const fields = row.split("|").map(Number);
+      return fields[0] >= 1 && fields[1] >= 1 && fields[2] >= 1 && fields[3] === 1 &&
+        fields[4] >= 1 && fields[5] >= 1 && fields[6] === 1 && fields[7] === 1 &&
+        fields[8] === 1 && fields[9] === 1 && fields[10] >= 1 && fields[11] === 0 ? fields : false;
+    }, 90_000, 1000);
+    const faultSnapshot = await adminSnapshot(isolated, faultToken, "window=1h");
+    if (faultSnapshot.status !== 200) failStage("fault admin snapshot failed");
+    const faultMetrics = faultSnapshot.json?.metrics ?? [];
+    const faultFailures = faultSnapshot.json?.failures ?? [];
+    const salaryMetric = faultMetrics.find((metric) =>
+      metric.service === "frontend" && metric.boundary === "frontend_operation" &&
+      metric.operation === "page.salary_cycles.data" && metric.instance === "iso-frontend-1");
+    const importsMetric = faultMetrics.find((metric) =>
+      metric.service === "frontend" && metric.boundary === "frontend_operation" &&
+      metric.operation === "page.imports.data" && metric.instance === "iso-frontend-1");
+    const owningFailure = faultFailures.find((failure) =>
+      failure.boundary === "frontend_operation" && failure.operation === "page.salary_cycles.data" &&
+      typeof failure.duration_ms === "number");
+    const salaryDiagnostic = faultFailures.find((failure) =>
+      failure.boundary === "frontend_diagnostic" && failure.operation === "framework.render.salary_cycles" &&
+      failure.duration_ms === null && failure.status === null);
+    const importsDiagnostic = faultFailures.find((failure) =>
+      failure.boundary === "frontend_diagnostic" && failure.operation === "framework.render.imports" &&
+      failure.duration_ms === null && failure.status === null);
+    const diagnosticMetrics = faultMetrics.filter((metric) => metric.boundary === "frontend_diagnostic");
+    if (!salaryMetric || salaryMetric.total !== 1 || salaryMetric.failures !== 1 ||
+        salaryMetric.completed !== 1 || salaryMetric.samples !== 1 || salaryMetric.p95_ms === null ||
+        !importsMetric || importsMetric.total !== 2 || importsMetric.failures !== 1 ||
+        importsMetric.successes !== 1 ||
+        !owningFailure || !salaryDiagnostic || !importsDiagnostic ||
+        diagnosticMetrics.length !== 0 ||
+        faultSnapshot.json?.imports?.first_commits !== 1 || faultSnapshot.json?.imports?.replays !== 1) {
+      failStage("live fault observations, diagnostics or summaries did not agree");
+    }
+    report.scenarios.liveFaults = {
+      ok: true,
+      owning_failure_rows: faultFields[0],
+      owning_duration_present: true,
+      salary_diagnostic_rows: faultFields[1],
+      unrelated_diagnostic_rows: faultFields[2],
+      imports_failure_rows: faultFields[3],
+      commit_call_failures: faultFields[4],
+      commit_call_successes: faultFields[5],
+      commit_rest_first_commits: faultFields[6],
+      commit_rest_replays: faultFields[7],
+      first_commit_milestones: faultFields[8],
+      receipt_replay_milestones: faultFields[9],
+      dropped_history_calls: faultFields[10],
+      dropped_history_backend_results: faultFields[11],
+      operation_metric_total: salaryMetric.total,
+      operation_metric_failures: salaryMetric.failures,
+      imports_summary_first_commits: faultSnapshot.json.imports.first_commits,
+      imports_summary_replays: faultSnapshot.json.imports.replays,
+      diagnostics_excluded_from_metrics: diagnosticMetrics.length === 0,
+    };
+    record("live fault metadata", report.scenarios.liveFaults);
+
     record("clock, retention and recovery");
     const clockConfig = deploymentConfigs.clock;
     const clockReaderKey = `${clockDeployment}:backend:backend-reader`;
+    // PostgreSQL stays 1200 ms behind host UTC: allowed by the 2-second guard
+    // tolerance, but enough to put a just-sealed host end ahead of the database.
+    await setDatabaseLive(clockConfig.database, -1200);
     await startServing(clockDeployment, "backend", "backend-reader", clockConfig.backendPorts[0], clockConfig, {
       omitMaintenance: true,
       recordKey: clockReaderKey,
@@ -2426,6 +2849,133 @@ export async function runOperationalHealthComposition(options = {}) {
       const response = await clockRead(clockConfig, clockToken, "window=1h");
       return response.status === 200;
     }, 30_000, 1000);
+    record("controlled producer UTC lead");
+    const leadKey = `${clockDeployment}:backend:backend-lead`;
+    await startServing(clockDeployment, "backend", "backend-lead", await freePort(), clockConfig, {
+      recordKey: leadKey,
+    });
+    await waitUntil("live producer slice under UTC lead", async () => {
+      const count = await ownerScalar(clockConfig.database,
+        "SELECT count(*) FROM argus_operational_health.coverage_slice " +
+        "WHERE service = 'backend' AND instance_ref = 'backend-lead'");
+      return Number(count) >= 1;
+    }, 60_000, 1000);
+    const leadSliceState = await ownerScalar(clockConfig.database, `
+      SELECT count(*) || '|' ||
+             coalesce(min(extract(epoch FROM (received_at - slice_end)) * 1000)::bigint, 0) || '|' ||
+             coalesce(max(extract(epoch FROM (received_at - slice_end)) * 1000)::bigint, 0)
+        FROM argus_operational_health.coverage_slice
+       WHERE service = 'backend' AND instance_ref = 'backend-lead'`);
+    const [leadSlices, leadMinMarginMs, leadMaxMarginMs] = leadSliceState.split("|").map(Number);
+    if (leadSlices < 1 || leadMinMarginMs < 2000) {
+      failStage("live producer did not seal behind wall time under the UTC lead");
+    }
+    const cursorGrant = await reserveGrant("reserve clock lead", clockDeployment, "frontend-cursor");
+    let cursorActivation = await activateRaw(clockConfig, "frontend-cursor", cursorGrant);
+    for (let attempt = 0; attempt < 3 && cursorActivation.status === 503 &&
+      cursorActivation.json?.reason === "qualifying"; attempt++) {
+      await sleep(1100);
+      cursorActivation = await activateRaw(clockConfig, "frontend-cursor", cursorGrant);
+    }
+    if (cursorActivation.status !== 200 || cursorActivation.json?.status !== "active") {
+      failStage(`clock lead cursor activation failed (${cursorActivation.status})`);
+    }
+    const cursorStartMs = Number(await ownerScalar(clockConfig.database, `
+      SELECT ceil(extract(epoch FROM active_since) * 1000)::bigint
+        FROM argus_operational_health.source_state
+       WHERE service = 'frontend' AND instance_ref = 'frontend-cursor'`));
+    await sleep(900);
+    const firstEndMs = cursorStartMs + 500;
+    const firstObservedIso = new Date(cursorStartMs + 250).toISOString();
+    const leadObservation = (observedAt, operation = "page.home.data") => ({
+      boundary: "frontend_operation",
+      operation,
+      outcome: "success",
+      status: 200,
+      duration_ms: 4,
+      failure_category: null,
+      correlation_ref: null,
+      observed_at: observedAt,
+    });
+    const firstSlice = await batchRaw(clockConfig, "frontend-cursor", cursorGrant, 1,
+      [leadObservation(firstObservedIso)], {
+        start: new Date(cursorStartMs), end: new Date(firstEndMs),
+      });
+    if (firstSlice.status !== 200 || firstSlice.json?.status !== "accepted") {
+      failStage(`initial clock-lead slice was not accepted (${firstSlice.status})`);
+    }
+    const refusalStartMs = firstEndMs;
+    const refusalEndMs = Date.now();
+    const refusedSlice = await batchRaw(clockConfig, "frontend-cursor", cursorGrant, 2,
+      [leadObservation(new Date(refusalEndMs - 500).toISOString())], {
+        start: new Date(refusalStartMs), end: new Date(refusalEndMs),
+      });
+    if (refusedSlice.status !== 409 || refusedSlice.json?.status !== "rejected" ||
+        refusedSlice.json?.reason !== "outside_retention") {
+      failStage(`clock-lead ahead slice was not refused as outside retention (${refusedSlice.status}/${refusedSlice.json?.reason ?? "invalid"})`);
+    }
+    const leadPreRecovery = await clockRead(clockConfig, clockToken, "window=1h");
+    const recoveryStarted = Date.now();
+    await setDatabaseLive(clockConfig.database);
+    await sleep(50);
+    const recoveryEndMs = Date.now();
+    const recoveryObservedIso = new Date(refusalEndMs).toISOString();
+    const recoverySlice = await batchRaw(clockConfig, "frontend-cursor", cursorGrant, 3,
+      [leadObservation(recoveryObservedIso)], {
+        start: new Date(refusalEndMs), end: new Date(recoveryEndMs),
+      });
+    if (recoverySlice.status !== 200 || recoverySlice.json?.status !== "accepted") {
+      failStage(`clock-lead recovery slice was not accepted (${recoverySlice.status}/${recoverySlice.json?.reason ?? "invalid"})`);
+    }
+    const leadRecoveryMs = Date.now() - recoveryStarted;
+    const leadRecovered = await clockRead(clockConfig, clockToken, "window=1h");
+    const cursorSource = (leadRecovered.json?.sources ?? []).find(
+      (source) => source.service === "frontend" && source.instance === "frontend-cursor",
+    );
+    const leadGap = cursorSource?.intervals.find((interval) =>
+      /(^|_)gap$/.test(interval.kind) &&
+      Date.parse(interval.start) <= firstEndMs && Date.parse(interval.end) >= refusalEndMs);
+    const leadPreserved = await ownerScalar(clockConfig.database, `
+      SELECT
+        (SELECT count(*) FROM argus_operational_health.observation
+          WHERE instance_ref = 'frontend-cursor' AND observed_at = '${firstObservedIso}'::timestamptz)
+        || '|' ||
+        (SELECT count(*) FROM argus_operational_health.observation
+          WHERE instance_ref = 'frontend-cursor' AND observed_at = '${recoveryObservedIso}'::timestamptz)
+        || '|' ||
+        (SELECT count(*) FROM argus_operational_health.coverage_slice
+          WHERE instance_ref = 'frontend-cursor' AND slice_start = '${new Date(cursorStartMs).toISOString()}'::timestamptz
+            AND slice_end = '${new Date(firstEndMs).toISOString()}'::timestamptz)`);
+    const [firstPreserved, recoveryPreserved, firstSlicePreserved] = leadPreserved.split("|").map(Number);
+    if (leadPreRecovery.status !== 200 || leadRecovered.status !== 200 || !leadGap ||
+        firstPreserved !== 1 || recoveryPreserved !== 1 || firstSlicePreserved !== 1 ||
+        leadRecoveryMs > 5000) {
+      failStage("controlled UTC lead did not preserve the refusal, gap or original timestamps");
+    }
+    await stopServing(leadKey);
+    record("controlled clock-lead metadata", {
+      lead_ms: 1200,
+      live_slices: leadSlices,
+      live_min_dispatch_margin_ms: leadMinMarginMs,
+      live_max_dispatch_margin_ms: leadMaxMarginMs,
+      refusal_status: refusedSlice.status,
+      refusal_reason: refusedSlice.json.reason,
+      gap: leadGap ? { start: leadGap.start, end: leadGap.end, kind: leadGap.kind } : null,
+      original_timestamps_preserved: true,
+      recovery_ms: leadRecoveryMs,
+    });
+    report.scenarios.lead = {
+      ok: true,
+      lead_ms: 1200,
+      live_slices: leadSlices,
+      live_min_dispatch_margin_ms: leadMinMarginMs,
+      live_max_dispatch_margin_ms: leadMaxMarginMs,
+      refusal_status: refusedSlice.status,
+      refusal_reason: refusedSlice.json.reason,
+      gap_recorded: Boolean(leadGap),
+      original_timestamps_preserved: true,
+      recovery_ms: leadRecoveryMs,
+    };
     const tMs = Math.ceil((Date.now() + 500) / 1000) * 1000;
     const boundaryMs = tMs - 7 * 86_400_000;
     await setDatabaseUtc(clockConfig.database, microTimestamp(tMs));
@@ -2523,6 +3073,25 @@ export async function runOperationalHealthComposition(options = {}) {
     const rowsAfterReap = await ownerScalar(clockConfig.database,
       "SELECT count(*) FROM argus_operational_health.observation WHERE instance_ref = 'frontend-retention'");
     if (Number(rowsAfterReap) !== 1) failStage("guarded reaping did not remove only expired rows");
+    const sustainedGuardCount = 5000;
+    const sustainedGuardPrefix = reference("short-lived");
+    const guardCreationStarted = Date.now();
+    await ownerExecute(clockConfig.database, `
+      DO $guards$
+      DECLARE i integer;
+      BEGIN
+        FOR i IN 1..${sustainedGuardCount} LOOP
+          PERFORM argus_operational_health.oh_sample_clock('${clockDeployment}', NULL, NULL, clock_timestamp(), 0);
+          PERFORM argus_operational_health.oh_clock_check('${clockDeployment}', '${sustainedGuardPrefix}-' || i, clock_timestamp(), 0);
+        END LOOP;
+      END
+      $guards$;`);
+    const guardCreationMs = Date.now() - guardCreationStarted;
+    const guardsBeforeRecovery = Number(await ownerScalar(clockConfig.database,
+      "SELECT count(*) FROM argus_operational_health.clock_guard"));
+    if (guardsBeforeRecovery < sustainedGuardCount) {
+      failStage("sustained short-lived clock guards were not created");
+    }
     const fenceBeforeForward = await ownerScalar(clockConfig.database,
       "SELECT to_char(fence AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM argus_operational_health.clock_state");
     await setDatabaseLive(clockConfig.database, 8 * 86_400_000);
@@ -2553,12 +3122,49 @@ export async function runOperationalHealthComposition(options = {}) {
       failStage("the forward clock incident deleted retained rows");
     }
     await setDatabaseLive(clockConfig.database);
+    const survivor = { active: true, reads: 0, maxMs: 0, firstSuccess: null };
+    const survivorReadLoop = async () => {
+      while (survivor.active) {
+        const started = Date.now();
+        try {
+          const response = await clockRead(clockConfig, clockToken, "window=7d");
+          const elapsed = Date.now() - started;
+          survivor.reads++;
+          survivor.maxMs = Math.max(survivor.maxMs, elapsed);
+          if (response.status === 200 && survivor.firstSuccess === null) {
+            survivor.firstSuccess = { response, at: Date.now() };
+          }
+        } catch {
+          survivor.reads++;
+        }
+        await sleep(50);
+      }
+    };
+    const survivorPollers = [survivorReadLoop(), survivorReadLoop()];
+    const forwardRecoveryStarted = Date.now();
     await maintenance("resume clock forward", ["operational-health", "resume-clock"],
       { database: clockConfig.database, deployment: clockDeployment });
-    const forwardRecovered = await waitUntil("forward clock recovery", async () => {
-      const response = await clockRead(clockConfig, clockToken, "window=7d");
-      return response.status === 200 ? response : false;
-    }, 90_000, 1000);
+    const resumeReturnedAt = Date.now();
+    const forwardRecoveryMs = resumeReturnedAt - forwardRecoveryStarted;
+    while (survivor.firstSuccess === null && Date.now() - forwardRecoveryStarted < 60_000) {
+      await sleep(50);
+    }
+    survivor.active = false;
+    await Promise.all(survivorPollers);
+    if (survivor.firstSuccess === null) {
+      failStage("surviving process did not requalify after restricted clock recovery");
+    }
+    const requalificationMs = survivor.firstSuccess.at - resumeReturnedAt;
+    const guardsAfterRecovery = Number(await ownerScalar(clockConfig.database,
+      "SELECT count(*) FROM argus_operational_health.clock_guard"));
+    const shortLivedRemaining = Number(await ownerScalar(clockConfig.database,
+      `SELECT count(*) FROM argus_operational_health.clock_guard WHERE guard_id LIKE '${sustainedGuardPrefix}-%'`));
+    const supportedBudgetMs = 5000;
+    if (shortLivedRemaining !== 0 || forwardRecoveryMs > supportedBudgetMs ||
+        requalificationMs > supportedBudgetMs || survivor.maxMs > supportedBudgetMs) {
+      failStage("restricted clock recovery exceeded the supported budget");
+    }
+    const forwardRecovered = survivor.firstSuccess.response;
     if (forwardRecovered.status !== 200) failStage("forward clock recovery did not resume reads");
     const forwardMetric = (forwardRecovered.json?.metrics ?? []).find(
       (metric) => metric.service === "frontend" && metric.instance === "frontend-retention" &&
@@ -2582,6 +3188,16 @@ export async function runOperationalHealthComposition(options = {}) {
       forward_rows_retained: Number(forwardRowsDuringIncident),
       forward_recovered: forwardRecovered.status,
       forward_times_preserved: true,
+      sustained_guards_created: sustainedGuardCount,
+      guard_creation_ms: guardCreationMs,
+      guards_before_recovery: guardsBeforeRecovery,
+      guards_after_recovery: guardsAfterRecovery,
+      short_lived_guards_remaining: shortLivedRemaining,
+      recovery_ms: forwardRecoveryMs,
+      survivor_max_read_ms: survivor.maxMs,
+      survivor_reads_during_recovery: survivor.reads,
+      requalification_ms: requalificationMs,
+      supported_budget_ms: supportedBudgetMs,
     };
     record("clock metadata", report.scenarios.clock);
 
@@ -2704,12 +3320,14 @@ if (invoked && process.argv[2] === "--isolated-launch") {
   const stop = new AbortController();
   process.once("SIGTERM", () => stop.abort());
   const proxy = `http://127.0.0.1:${port}`;
+  const testPingOrigin = process.env.ARGUS_OH_TEST_PING_ORIGIN;
   process.exitCode = await supervise(args, process.env, stop.signal, {
-    start: (command, argv, options) => spawn(command, argv, {
-      ...options,
-      env: { ...options.env, HTTPS_PROXY: proxy, HTTP_PROXY: proxy, ALL_PROXY: proxy,
-        NO_PROXY: "127.0.0.1,localhost", NEXT_TELEMETRY_DISABLED: "1" },
-    }),
+    start: (command, argv, options) => {
+      const runtimeEnv = { ...options.env, HTTPS_PROXY: proxy, HTTP_PROXY: proxy, ALL_PROXY: proxy,
+        NO_PROXY: "127.0.0.1,localhost", NEXT_TELEMETRY_DISABLED: "1" };
+      if (testPingOrigin) runtimeEnv.ARGUS_OPERATIONAL_HEALTH_PING_ORIGIN = testPingOrigin;
+      return spawn(command, argv, { ...options, env: runtimeEnv });
+    },
   });
 } else if (invoked) {
   const stop = new AbortController();

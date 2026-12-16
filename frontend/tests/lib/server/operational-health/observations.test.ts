@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   frameworkDiagnostic,
   installObservations,
+  markCustomer,
   markOperation,
   observeCall,
   observeOperation,
@@ -65,6 +66,25 @@ it.each([false, true])(
     expect(JSON.stringify(events)).not.toMatch(/private-runtime|private-id|secret-query/);
   },
 );
+
+it("attaches the authenticated customer reference only to failure observations", async () => {
+  const { events } = observationSink();
+  const customerId = "11111111-1111-4111-8111-111111111111";
+
+  await observeOperation("page.home.data", async () => {
+    markCustomer(customerId);
+    return { ok: false, kind: "unavailable" };
+  });
+  await observeOperation("page.home.data", async () => {
+    markCustomer(customerId);
+    return { ok: true };
+  });
+
+  expect(events).toMatchObject([
+    { outcome: "system_failure", customer_ref: customerId },
+    { outcome: "success", customer_ref: null },
+  ]);
+});
 
 it("does not assign a framework notification to a recent or concurrent owning scope", async () => {
   const { events } = observationSink();

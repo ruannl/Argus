@@ -29,6 +29,7 @@ export type Observation = {
   duration_ms: number | null;
   failure_category: Category | null;
   correlation_ref: string | null;
+  customer_ref: string | null;
 };
 
 export type Observations = {
@@ -37,9 +38,12 @@ export type Observations = {
   interrupt: () => void;
 };
 
+type CustomerContext = { customerId: string | null };
+
 const processState = globalThis as typeof globalThis & {
   argusOperationalHealth?: Observations;
   argusOperationOwner?: AsyncLocalStorage<Attempt>;
+  argusOperationCustomer?: AsyncLocalStorage<CustomerContext>;
 };
 
 export function installObservations(sink: Observations): boolean {
@@ -54,6 +58,7 @@ export function operationalObservations(): Observations | undefined {
 
 type Disposition = { outcome: Outcome; status?: number; category?: Category };
 const owner = (processState.argusOperationOwner ??= new AsyncLocalStorage<Attempt>());
+const customer = (processState.argusOperationCustomer ??= new AsyncLocalStorage<CustomerContext>());
 
 function statusResult(status: number): Disposition {
   if (status >= 500) return { outcome: "system_failure", status, category: "upstream" };
@@ -198,6 +203,8 @@ function record(
       status: observed.status ?? null,
       failure_category: observed.category ?? null,
       correlation_ref: correlation,
+      customer_ref:
+        observed.outcome === "system_failure" ? (customer.getStore()?.customerId ?? null) : null,
       duration_ms:
         began === null
           ? null
@@ -219,22 +226,35 @@ export async function observeOperation<T>(operation: string, run: Run<T>): Promi
   const sink = operationalObservations();
   if (!sink) return run();
   const attempt = new Attempt(sink, "frontend_operation", operation);
-  return owner.run(attempt, async () => {
-    let result: Disposition = { outcome: "unknown_completion" };
-    try {
-      const value = await run();
-      result = handled(value);
-      return value;
-    } catch (error) {
-      if (isRedirectError(error)) result = { outcome: "success" };
-      else if (isHTTPAccessFallbackError(error))
-        result = { outcome: "expected_refusal", category: "access" };
-      else attempt.failed = true;
-      throw error;
-    } finally {
-      attempt.finish(result);
-    }
-  });
+  return customer.run({ customerId: null }, () =>
+    owner.run(attempt, async () => {
+      let result: Disposition = { outcome: "unknown_completion" };
+      try {
+        const value = await run();
+        result = handled(value);
+        return value;
+      } catch (error) {
+        if (isRedirectError(error)) result = { outcome: "success" };
+        else if (isHTTPAccessFallbackError(error))
+          result = { outcome: "expected_refusal", category: "access" };
+        else attempt.failed = true;
+        throw error;
+      } finally {
+        attempt.finish(result);
+      }
+    }),
+  );
+}
+
+/** Records the opaque authenticated customer for failure observations in this operation. */
+export function markCustomer(customerId: string): void {
+  const context = customer.getStore();
+  if (
+    context !== undefined &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(customerId)
+  ) {
+    context.customerId = customerId;
+  }
 }
 
 export function markOperation(disposition: Disposition): void {

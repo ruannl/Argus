@@ -65,16 +65,21 @@ internal sealed class OperationalHealthHostedService(OperationalHealthSettings s
         // Acknowledgement starts the coverage floor. Buffered earlier attempts
         // are never presented as covered time, even at equal clock precision.
         DateTimeOffset start = observations.BeginCoverage();
-        long previousTick = clock.MonotonicMs;
-        long nextProbe = previousTick + 20_000;
-        long nextReap = previousTick + 60_000;
+        long startedTick = clock.MonotonicMs;
+        long marginMs = (long)OperationalHealthNames.ProducerSealMargin.TotalMilliseconds;
+        // Compensate only the first slice's shorter wall window while its end
+        // is held behind host wall time for the clock guard allowance.
+        long previousTick = startedTick + marginMs;
+        long nextProbe = startedTick + 20_000;
+        long nextReap = startedTick + 60_000;
         long sequence = 0;
         using PeriodicTimer timer = new(_cadence);
         await probes.RunAsync(observations, stoppingToken);
 
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            (DateTimeOffset end, OperationalObservation[] accepted, string disposition) = observations.Seal(start);
+            DateTimeOffset end = observations.UtcNow - OperationalHealthNames.ProducerSealMargin;
+            (DateTimeOffset _, OperationalObservation[] accepted, string disposition) = observations.SealUntil(start, end);
             long tick = clock.MonotonicMs;
             if (end <= start || end - start > TimeSpan.FromMinutes(5) ||
                 Math.Abs((end - start).TotalMilliseconds - (tick - previousTick)) > OperationalHealthNames.ClockDisagreementTolerance.TotalMilliseconds)

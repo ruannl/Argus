@@ -42,6 +42,11 @@ public static class OperationalHealthNames
     public static readonly TimeSpan LaunchGrantLifetime = TimeSpan.FromMinutes(2);
     public static readonly TimeSpan ClockDisagreementTolerance = TimeSpan.FromSeconds(2);
     public static readonly TimeSpan ClockQualification = TimeSpan.FromSeconds(1);
+    // A producer host clock may lead PostgreSQL by just under the allowed
+    // disagreement tolerance. Seal slightly behind wall time so a just-sealed
+    // end stays admissible without rewriting observation timestamps or allowing
+    // future slice admission.
+    public static readonly TimeSpan ProducerSealMargin = TimeSpan.FromMilliseconds(2_250);
 
     private const string IdentifierPattern = @"\A[a-z][a-z0-9_]*\z";
 

@@ -79,6 +79,7 @@ export const sample: Snapshot = {
       outcome: "system_failure",
       duration_ms: 18,
       correlation_ref: "a".repeat(32),
+      customer_ref: "11111111-1111-4111-8111-111111111111",
     },
   ],
   next_cursor: null,

@@ -3,6 +3,7 @@ using argus.Server.Billing;
 using argus.Server.Configuration;
 using argus.Server.Data;
 using argus.Server.Mail;
+using argus.Server.OperationalHealth;
 using argus.Server.Security;
 
 namespace argus.Server.Http;
@@ -79,6 +80,10 @@ public sealed class AccountApi(AppSettings settings,
         }
 
         var customer = await store.FindCustomerByIdAsync(customerId.Value, cancellationToken);
+        if (customer is not null)
+        {
+            OperationalHealthCustomer.Set(context, customerId.Value);
+        }
 
         return customer is null ? Errors.Unauthorized() : Results.Json(AccountResponse.From(customer));
     }
@@ -188,6 +193,7 @@ public sealed class AccountApi(AppSettings settings,
             return Errors.InvalidCredentials();
         }
         var (token, expiresAt) = issued.Value;
+        OperationalHealthCustomer.Set(context, customer.Id);
         _audit.LogInformation("audit.login_success customer_id={CustomerId}", customer.Id);
 
         return Results.Json(new LoginResponse(token, Timestamps.Format(expiresAt)), statusCode: 200);
@@ -209,6 +215,7 @@ public sealed class AccountApi(AppSettings settings,
         var customerId = await store.RevokeSessionAsync(Tokens.HashToken(rawToken), cancellationToken);
         if (customerId is { } id)
         {
+            OperationalHealthCustomer.Set(context, id);
             _audit.LogInformation("audit.logout customer_id={CustomerId}", id);
         }
 
@@ -402,6 +409,7 @@ public sealed class AccountApi(AppSettings settings,
             return Errors.InvalidToken();
         }
 
+        OperationalHealthCustomer.Set(context, customerId.Value);
         _audit.LogInformation("audit.password_reset_consumed customer_id={CustomerId}", customerId.Value);
 
         return Results.Json(new { status = "reset" });
@@ -456,6 +464,7 @@ public sealed class AccountApi(AppSettings settings,
             return Errors.InvalidToken();
         }
 
+        OperationalHealthCustomer.Set(context, customerId.Value);
         _audit.LogInformation("audit.verify customer_id={CustomerId}", customerId.Value);
 
         return Results.Json(new { status = "verified" });

@@ -219,6 +219,7 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
         await OperationalHealthRest.ObserveAsync(request, _ => Task.CompletedTask, AppSettings.Load(), sink);
         OperationalObservation backendSample = Assert.Single(sink.Queue.Drain(2));
         DateTimeOffset end = Clock.UtcNow;
+        Guid customerRef = Guid.NewGuid();
         JsonSerializerOptions json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
         string backendJson = JsonSerializer.Serialize(new[] { backendSample }, json);
         BatchOutcome backendBatch = await RuntimeStore.AppendBatchAsync("backend", "backend-1", backend.Epoch, backend.Proof, 1,
@@ -238,13 +239,72 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
             observations = new OperationalObservation[]
             {
                 new("frontend_call", "account.current", "success", 200, 12, null, received, referenceTime),
-                new("frontend_call", "account.current", "system_failure", null, 12, "transport", lost, referenceTime),
+                new("frontend_call", "account.current", "system_failure", null, 12, "transport", lost, referenceTime, customerRef),
             },
         }, json);
         Assert.Equal(200, (await ExecuteAsync(Collector(), frontendJson, Credential, start: false)).Status);
         Assert.Equal(2L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation WHERE operation = 'account.current' AND correlation_ref = '{received}' AND boundary IN ('frontend_call', 'backend_rest')"));
         Assert.Equal(0L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation WHERE correlation_ref = '{lost}' AND boundary = 'backend_rest'"));
-        Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation WHERE correlation_ref = '{lost}' AND boundary = 'frontend_call' AND failure_category = 'transport'"));
+        Assert.Equal(1L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation WHERE correlation_ref = '{lost}' AND boundary = 'frontend_call' AND failure_category = 'transport' AND customer_ref = '{customerRef}'"));
+        Assert.Equal(0L, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation WHERE customer_ref IS NOT NULL AND outcome <> 'system_failure'"));
+    }
+
+    [Fact]
+    public async Task FrontendOperationAcceptsCallFailureCategoriesWithoutInventingBackendResults()
+    {
+        await QualifyClockAsync();
+        LaunchGrant grant = await MaintenanceStore.ReserveLaunchAsync(
+            OperationalHealthNames.ServiceFrontend,
+            "frontend-1",
+            OperationalHealthNames.LaunchGrantLifetime);
+        OperationalHealthCollector collector = Collector();
+        (int activeStatus, _) = await ExecuteAsync(collector, StartBody(grant), Credential, start: true);
+        Assert.Equal(200, activeStatus);
+        (DateTimeOffset batchStart, DateTimeOffset batchEnd) = await LiveWindowAsync(instance: "frontend-1");
+        DateTimeOffset at = Midpoint(batchStart, batchEnd);
+        string body = JsonSerializer.Serialize(new
+        {
+            wire_version = 1,
+            epoch = grant.Epoch,
+            sequence = 1L,
+            start = batchStart,
+            end = batchEnd,
+            count = 2,
+            disposition = "complete",
+            proof = grant.Proof,
+            observations = new[]
+            {
+                new
+                {
+                    boundary = OperationalHealthNames.BoundaryFrontendOperation,
+                    operation = "route.imports.upload",
+                    outcome = OperationalHealthNames.OutcomeSystemFailure,
+                    status = (int?)null,
+                    duration_ms = (int?)12,
+                    failure_category = "transport",
+                    correlation_ref = (string?)null,
+                    observed_at = at,
+                },
+                new
+                {
+                    boundary = OperationalHealthNames.BoundaryFrontendOperation,
+                    operation = "action.imports.commit",
+                    outcome = OperationalHealthNames.OutcomeSystemFailure,
+                    status = (int?)null,
+                    duration_ms = (int?)15,
+                    failure_category = "invalid_response",
+                    correlation_ref = (string?)null,
+                    observed_at = at,
+                },
+            },
+        });
+
+        Assert.Equal(200, (await ExecuteAsync(collector, body, Credential, start: false)).Status);
+        Assert.Equal(2L, await ScalarAsync(
+            $"SELECT count(*) FROM {Schema}.observation WHERE boundary = 'frontend_operation' " +
+            "AND failure_category IN ('transport', 'invalid_response')"));
+        Assert.Equal(0L, await ScalarAsync(
+            $"SELECT count(*) FROM {Schema}.observation WHERE boundary = 'backend_rest'"));
     }
 
     [Fact]
@@ -418,6 +478,12 @@ public sealed class OperationalHealthCollectorTests : OperationalHealthTestBase
 
         string malformedRef = valid.Replace("\"correlation_ref\":null", "\"correlation_ref\":\"aaaaaaaaaaaaaaaaaaaaaa\\n\"", StringComparison.Ordinal);
         Assert.Equal(400, (await ExecuteAsync(collector, malformedRef, Credential, start: false)).Status);
+
+        string customerOnSuccess = valid.Replace(
+            "\"correlation_ref\":null",
+            "\"correlation_ref\":null,\"customer_ref\":\"33333333-3333-4333-8333-333333333333\"",
+            StringComparison.Ordinal);
+        Assert.Equal(400, (await ExecuteAsync(collector, customerOnSuccess, Credential, start: false)).Status);
 
         (int freeOperation, _) = await ExecuteAsync(
             collector,

@@ -282,7 +282,10 @@ administrator permission before querying telemetry and again before returning
 it. Passive polls never refresh session activity. Denial (401/403), invalid
 choices (400 after admission), and unavailable authority or storage (503)
 return no observations. An incompatible version or a different deployment
-also makes the view unavailable; there is no last-known fallback.
+also makes the view unavailable; there is no last-known fallback. A system
+failure may include the acting customer's opaque reference for support
+correlation; aggregate operation rows do not. Email addresses, customer
+content and financial values never enter telemetry.
 
 `window` selects `15m`, `1h` (default), `24h` or `7d`. The UTC start is
 inclusive and the end exclusive. Optional `service`, `operation` and `category`
@@ -313,8 +316,8 @@ Installation is deliberately ordered and uses two different authorities:
    that proof travels privately to the process and is never logged or committed.
    The process activates it once; a superseded or late start writes nothing.
 
-For an opt-in local or test launch, build the backend assembly and the frontend
-before supplying any launch proof. Then run
+For an opt-in production-build local or test launch, build the backend assembly
+and the frontend before supplying any launch proof. Then run
 `node scripts/run-with-operational-health-launch.mjs <backend|frontend> <instance> <port> [prebuilt-backend-assembly]`
 from the repository root with separately supplied server settings. The
 supervisor alone reads `ARGUS_OPERATIONAL_HEALTH_MAINTENANCE_DATABASE_URL`;
@@ -322,7 +325,20 @@ the backend still uses its ordinary restricted `ARGUS_DATABASE_URL`. Each
 serving process receives only its own `ARGUS_OPERATIONAL_HEALTH_LAUNCH_PROOF`,
 `ARGUS_OPERATIONAL_HEALTH_LAUNCH_GENERATION` and
 `ARGUS_OPERATIONAL_HEALTH_LAUNCH_EPOCH`. A refused reservation starts the
-server without producer authority. Default launch commands remain unchanged.
+server without producer authority. The production-build supervisor invocation
+remains unchanged.
+
+For manual local development, complete the explicit namespace, installation
+and inventory setup first, then run `ARGUS_OPERATIONAL_HEALTH_DEV_LAUNCH=true
+dotnet run` in `backend/` and `ARGUS_OPERATIONAL_HEALTH_DEV_LAUNCH=true npm
+run dev` in `frontend/`. Start the backend first so its `dotnet run` builds the
+Debug assembly used by the frontend supervisor. Each development process uses
+the same one-boot reservation contract; the maintenance URL stays in the
+supervisor, and grant issuance requires the runtime and maintenance URLs to
+identify the same loopback database and the deployment references to agree.
+The development path never provisions or installs telemetry objects or changes
+inventory. Without the launch-only setting, `npm run dev` keeps telemetry off
+and unflagged `dotnet run` retains its existing behavior.
 
 Set `ARGUS_OPERATIONAL_HEALTH_DEPLOYMENT` and assign a unique
 `ARGUS_OPERATIONAL_HEALTH_INSTANCE` to each serving process. The frontend

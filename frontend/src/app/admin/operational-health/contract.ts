@@ -31,6 +31,7 @@ const timestamp = (value: unknown): value is string =>
   /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?(?:Z|\+00:00)$/.test(value) &&
   Number.isFinite(Date.parse(value));
 const reference = matches(/^[A-Za-z0-9_.-]{1,128}$/);
+const customerReference = matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const service = choice("frontend", "backend");
 // The independent v1 reader must not accept arbitrary dotted names (for
 // example a filename) as operation labels from a newer server.
@@ -157,6 +158,7 @@ const failure = exact({
   duration_ms: nullable(count),
   category: choice(...categories),
   correlation_ref: nullable(matches(/^[0-9a-f]{32}$/)),
+  customer_ref: nullable(customerReference),
 });
 const snapshot = exact({
   version: (value: unknown): value is 1 => value === 1,

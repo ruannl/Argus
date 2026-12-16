@@ -31,6 +31,12 @@ describe("development request logging", () => {
   });
 });
 
+describe("development compilation", () => {
+  it("keeps Turbopack's persistent dev cache disabled until the reload-loop fix is adopted", () => {
+    expect(nextConfig.experimental?.turbopackFileSystemCacheForDev).toBe(false);
+  });
+});
+
 describe("security headers", () => {
   it("locks base-uri so an injected <base> cannot redirect relative URLs", async () => {
     const groups = await nextConfig.headers?.();

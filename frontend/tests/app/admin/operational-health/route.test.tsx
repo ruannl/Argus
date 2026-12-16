@@ -12,6 +12,11 @@ vi.mock("@/lib/server/backend-client", () => ({
   getCurrentAccount: vi.fn(),
   getOperationalHealth: vi.fn(),
 }));
+vi.mock("@/app/admin/operational-health/operational-health-view", () => ({
+  default: ({ initialTab }: { initialTab: string }) => (
+    <div data-initial-tab={initialTab} data-testid="operational-health-view" />
+  ),
+}));
 
 afterEach(() => vi.resetAllMocks());
 const path = "https://app.test/admin/operational-health/data";
@@ -48,5 +53,32 @@ describe("read-only admin route", () => {
     render(await Page());
     expect(screen.getByText(/access unavailable/)).toBeVisible();
     expect(getOperationalHealth).not.toHaveBeenCalled();
+  });
+
+  it("uses a wider report card and defaults to the first section", async () => {
+    vi.mocked(auth).mockResolvedValue({ user: { backendToken: "real", admin: true } } as never);
+    vi.mocked(getCurrentAccount).mockResolvedValue({ admin: true } as never);
+
+    render(await Page());
+
+    expect(screen.getByTestId("operational-health-view").parentElement).toHaveClass(
+      "operational-health-card",
+    );
+    expect(screen.getByTestId("operational-health-view")).toHaveAttribute(
+      "data-initial-tab",
+      "failures",
+    );
+  });
+
+  it("honors a requested operational-health section", async () => {
+    vi.mocked(auth).mockResolvedValue({ user: { backendToken: "real", admin: true } } as never);
+    vi.mocked(getCurrentAccount).mockResolvedValue({ admin: true } as never);
+
+    render(await Page({ searchParams: Promise.resolve({ tab: "operations" }) }));
+
+    expect(screen.getByTestId("operational-health-view")).toHaveAttribute(
+      "data-initial-tab",
+      "operations",
+    );
   });
 });

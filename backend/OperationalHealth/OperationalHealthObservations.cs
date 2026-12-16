@@ -11,7 +11,8 @@ internal sealed record OperationalObservation(string Boundary,
                                               int? DurationMs,
                                               string? FailureCategory,
                                               string? CorrelationRef,
-                                              DateTimeOffset ObservedAt);
+                                              DateTimeOffset ObservedAt,
+                                              Guid? CustomerRef = null);
 
 internal sealed class OperationalHealthObservations(IOperationalHealthClock clock)
 {
@@ -32,11 +33,13 @@ internal sealed class OperationalHealthObservations(IOperationalHealthClock cloc
                          int? status = null,
                          int? durationMs = null,
                          string? category = null,
-                         string? correlation = null)
+                         string? correlation = null,
+                         Guid? customerRef = null)
     {
         try
         {
-            Queue.TryEnqueue(() => new(boundary, operation, outcome, status, durationMs, category, correlation, UtcNow));
+            Guid? failureCustomer = outcome == OperationalHealthNames.OutcomeSystemFailure ? customerRef : null;
+            Queue.TryEnqueue(() => new(boundary, operation, outcome, status, durationMs, category, correlation, UtcNow, failureCustomer));
         }
         catch (Exception)
         {
@@ -50,11 +53,30 @@ internal sealed class OperationalHealthObservations(IOperationalHealthClock cloc
     internal (DateTimeOffset End, OperationalObservation[] Items, string Disposition) Seal(DateTimeOffset start) =>
         Queue.SealWindow(start, () => UtcNow, static item => item.ObservedAt);
 
+    internal (DateTimeOffset End, OperationalObservation[] Items, string Disposition) SealUntil(DateTimeOffset start,
+                                                                                                 DateTimeOffset end) =>
+        Queue.SealWindow(start, () => end, static item => item.ObservedAt);
+
     internal static int Elapsed(long start) =>
         (int)Math.Clamp(Stopwatch.GetElapsedTime(start).TotalMilliseconds, 0, 86_400_000);
 }
 
 internal sealed record OperationalRoute(string Operation);
+
+/// <summary>
+/// Carries only the authenticated customer's opaque ID from an authorization
+/// point to the telemetry completion. Email addresses and other customer
+/// content never enter the telemetry stream.
+/// </summary>
+internal static class OperationalHealthCustomer
+{
+    private const string ItemKey = "argus.operational-health.customer";
+
+    internal static void Set(HttpContext context, Guid customerId) => context.Items[ItemKey] = customerId;
+
+    internal static Guid? Get(HttpContext context) =>
+        context.Items.TryGetValue(ItemKey, out object? value) && value is Guid customerId ? customerId : null;
+}
 
 internal static class OperationalHealthRest
 {
@@ -91,7 +113,7 @@ internal static class OperationalHealthRest
         {
             context.Features.Set<BackendObservation>(null);
             int status = escaped && !context.Response.HasStarted ? 500 : context.Response.StatusCode;
-            attempt.Complete(route.Operation, status, escaped);
+            attempt.Complete(route.Operation, status, escaped, OperationalHealthCustomer.Get(context));
         }
     }
 
@@ -153,7 +175,7 @@ internal sealed class BackendObservation(OperationalHealthObservations sink, str
     internal void ParserFailure() => _operationalFailure = "parser_internal";
     internal void ProviderFailure() => _operationalFailure = "provider_internal";
 
-    internal void Complete(string operation, int status, bool escaped)
+    internal void Complete(string operation, int status, bool escaped, Guid? customerRef = null)
     {
         (string outcome, string? category) = (_provenCommit, _unknown, _cancelled, escaped, status, _operationalFailure) switch
         {
@@ -170,6 +192,6 @@ internal sealed class BackendObservation(OperationalHealthObservations sink, str
             _ => (OperationalHealthNames.OutcomeSuccess, null),
         };
         int? observedStatus = outcome is OperationalHealthNames.OutcomeCancelled or OperationalHealthNames.OutcomeUnknownCompletion ? null : status;
-        sink.Record(OperationalHealthNames.BoundaryBackendRest, operation, outcome, observedStatus, OperationalHealthObservations.Elapsed(_start), category, correlation);
+        sink.Record(OperationalHealthNames.BoundaryBackendRest, operation, outcome, observedStatus, OperationalHealthObservations.Elapsed(_start), category, correlation, customerRef);
     }
 }

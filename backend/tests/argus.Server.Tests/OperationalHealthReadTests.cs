@@ -13,6 +13,7 @@ namespace argus.Server.Tests;
 public sealed class OperationalHealthReadTests : OperationalHealthTestBase
 {
     private const string PathName = "/v1/admin/operational-health";
+    private static readonly Guid _failureCustomer = Guid.Parse("22222222-2222-4222-8222-222222222222");
     private readonly string _session = Tokens.NewToken();
     private readonly Guid _customer = Guid.NewGuid();
     private int _resolutions;
@@ -184,7 +185,7 @@ public sealed class OperationalHealthReadTests : OperationalHealthTestBase
         replay.Import(ImportMilestone.Inspected);
         replay.Import(ImportMilestone.Prepared);
         sink.Record("backend_rest", "imports.inspect", "expected_refusal", 409, 9, "lifecycle");
-        sink.Record("backend_rest", "imports.prepare", "system_failure", 500, 11, "parser_internal");
+        sink.Record("backend_rest", "imports.prepare", "system_failure", 500, 11, "parser_internal", customerRef: _failureCustomer);
         sink.Record("backend_rest", "accounts.list", "cancelled");
         sink.Record("database_probe", "health.database", "system_failure", durationMs: 3, category: "probe_failed");
         for (int i = 1; i <= 40; i++)
@@ -292,8 +293,12 @@ public sealed class OperationalHealthReadTests : OperationalHealthTestBase
         JsonElement post = await SnapshotAsync(client, "?category=post_commit_response");
         Assert.Equal(first.GetProperty("metrics").GetRawText(), post.GetProperty("metrics").GetRawText());
         JsonElement failure = Assert.Single(post.GetProperty("failures").EnumerateArray());
-        Assert.Equal(["boundary", "category", "correlation_ref", "duration_ms", "instance", "observed_at", "operation", "outcome", "service", "status"], failure.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(["boundary", "category", "correlation_ref", "customer_ref", "duration_ms", "instance", "observed_at", "operation", "outcome", "service", "status"], failure.EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal("imports.commit", failure.GetProperty("operation").GetString());
+        Assert.Equal(JsonValueKind.Null, failure.GetProperty("customer_ref").ValueKind);
+        JsonElement parserFailure = Assert.Single(
+            (await SnapshotAsync(client, "?category=parser_internal")).GetProperty("failures").EnumerateArray());
+        Assert.Equal(_failureCustomer, parserFailure.GetProperty("customer_ref").GetGuid());
         foreach (string bad in new[] { "?cursor=" + cursor, filters + "&cursor=" + cursor + "x", "?window=1h&window=7d", "?operation=private", "?category=private", "?service=private", "?deployment=other", "?cursor=" + new string('x', 512) })
         {
             await RefusedAsync(client, HttpStatusCode.BadRequest, bad);

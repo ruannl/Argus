@@ -84,7 +84,8 @@ internal static class OperationalHealthOperations
                 OperationalHealthNames.OutcomeSuccess or OperationalHealthNames.OutcomeCancelled or OperationalHealthNames.OutcomeUnknownCompletion, null) => true,
             (OperationalHealthNames.BoundaryFrontendOperation or OperationalHealthNames.BoundaryFrontendCall,
                 OperationalHealthNames.OutcomeExpectedRefusal, "access" or "validation" or "lifecycle" or "rate_limit") => true,
-            (OperationalHealthNames.BoundaryFrontendOperation, OperationalHealthNames.OutcomeSystemFailure, "runtime" or "upstream") => true,
+            (OperationalHealthNames.BoundaryFrontendOperation, OperationalHealthNames.OutcomeSystemFailure,
+                "runtime" or "upstream" or "transport" or "invalid_response") => true,
             (OperationalHealthNames.BoundaryFrontendCall, OperationalHealthNames.OutcomeSystemFailure, "transport" or "runtime" or "invalid_response" or "upstream") => true,
             _ => false,
         };

@@ -115,6 +115,7 @@ describe("server backend client", () => {
       { ...sample, failures: [{ ...sample.failures[0], private: "do not forward" }] },
       { ...sample, failures: [{ ...sample.failures[0], category: "exception content" }] },
       { ...sample, failures: [{ ...sample.failures[0], operation: "private.filename" }] },
+      { ...sample, failures: [{ ...sample.failures[0], customer_ref: "not-a-uuid" }] },
       { ...sample, metrics: [{ ...sample.metrics[0], failure_rate: 0 }] },
     ]) {
       fetchMock.mockResolvedValueOnce(Response.json(body));

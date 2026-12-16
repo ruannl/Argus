@@ -102,4 +102,5 @@ internal sealed record HealthFailure(DateTimeOffset ObservedAt,
                                      int? Status,
                                      int? DurationMs,
                                      string Category,
-                                     string? CorrelationRef);
+                                     string? CorrelationRef,
+                                     Guid? CustomerRef);

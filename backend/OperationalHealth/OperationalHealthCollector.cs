@@ -260,6 +260,8 @@ public sealed class OperationalHealthCollector
                 || (observation.Boundary == OperationalHealthNames.BoundaryFrontendDiagnostic
                     && (observation.Status is not null || observation.DurationMs is not null))
                 || (observation.Boundary == OperationalHealthNames.BoundaryHttpProbe && observation.Status is not null)
+                || (observation.CustomerRef is not null
+                    && observation.Outcome != OperationalHealthNames.OutcomeSystemFailure)
                 || (observation.CorrelationRef is not null
                     && (observation.Boundary != OperationalHealthNames.BoundaryFrontendCall ||
                         observation.CorrelationRef.Length != 32 ||
@@ -332,5 +334,6 @@ public sealed class OperationalHealthCollector
                                              int? DurationMs,
                                              string? FailureCategory,
                                              string? CorrelationRef,
+                                             Guid? CustomerRef,
                                              DateTimeOffset? ObservedAt);
 }

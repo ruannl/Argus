@@ -15,6 +15,7 @@ import {
   diagnosticLeak,
   ownsListener,
   refusalProxy,
+  startFaultProxy,
   startHoldingProxy,
   startHttpRouter,
   inventoryJson,
@@ -112,6 +113,40 @@ test("a listener from another group cannot satisfy readiness", async () => {
   } finally {
     child.kill();
     await once(child, "close");
+  }
+});
+
+test("fault proxy injects malformed success and drops a request before forwarding once", async () => {
+  let forwarded = 0;
+  const backend = http.createServer((request, response) => {
+    forwarded++;
+    request.resume();
+    response.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
+  });
+  await new Promise((resolve) => backend.listen(0, "127.0.0.1", resolve));
+  const proxy = startFaultProxy(`http://127.0.0.1:${backend.address().port}`);
+  await new Promise((resolve) => proxy.server.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${proxy.server.address().port}`;
+  try {
+    proxy.arm("malformed-success", {
+      method: "GET", path: "/v1/finance/salary-cycles", status: 200, body: "null", oneShot: true,
+    });
+    const malformed = await fetch(`${origin}/v1/finance/salary-cycles`);
+    assert.equal(malformed.status, 200);
+    assert.equal(await malformed.text(), "null");
+    assert.equal(forwarded, 0);
+
+    const normal = await fetch(`${origin}/v1/finance/accounts`);
+    assert.equal(normal.status, 200);
+    assert.equal(forwarded, 1);
+
+    proxy.arm("drop-before-forward", { method: "GET", path: "/v1/finance/imports", oneShot: true });
+    await assert.rejects(() => fetch(`${origin}/v1/finance/imports`));
+    assert.equal(proxy.state.dropped, 1);
+    assert.equal(forwarded, 1);
+  } finally {
+    await proxy.close();
+    backend.close();
   }
 });
 

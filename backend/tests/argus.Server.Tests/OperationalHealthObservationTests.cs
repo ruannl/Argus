@@ -84,6 +84,37 @@ public sealed class OperationalHealthObservationTests
     }
 
     [Fact]
+    public async Task CustomerReferenceIsAttachedOnlyToSystemFailures()
+    {
+        TestEnvironment.Configure();
+        AppSettings settings = AppSettings.Load();
+        OperationalHealthObservations sink = new(new OperationalHealthProcessClock());
+        Guid customerId = Guid.NewGuid();
+
+        DefaultHttpContext failed = RoutedContext();
+        await OperationalHealthRest.ObserveAsync(failed, current =>
+        {
+            OperationalHealthCustomer.Set(current, customerId);
+            current.Response.StatusCode = 500;
+            return Task.CompletedTask;
+        }, settings, sink);
+        OperationalObservation failure = Assert.Single(sink.Queue.Drain(2));
+        Assert.Equal("system_failure", failure.Outcome);
+        Assert.Equal(customerId, failure.CustomerRef);
+
+        DefaultHttpContext succeeded = RoutedContext();
+        await OperationalHealthRest.ObserveAsync(succeeded, current =>
+        {
+            OperationalHealthCustomer.Set(current, customerId);
+            current.Response.StatusCode = 200;
+            return Task.CompletedTask;
+        }, settings, sink);
+        OperationalObservation success = Assert.Single(sink.Queue.Drain(2));
+        Assert.Equal("success", success.Outcome);
+        Assert.Null(success.CustomerRef);
+    }
+
+    [Fact]
     public void CollectionFaultAndOverflowAreOutOfBandAndMarkPartial()
     {
         BrokenClock clock = new();
@@ -156,6 +187,28 @@ public sealed class OperationalHealthObservationTests
         var slice = sink.Seal(start);
         Assert.Equal("partial", slice.Disposition);
         Assert.Equal("account.current", Assert.Single(slice.Items).Operation);
+    }
+
+    [Fact]
+    public void ProducerSealMarginCoversGuardDisagreementAndExplicitSealKeepsBoundaryEvents()
+    {
+        Assert.True(OperationalHealthNames.ProducerSealMargin > OperationalHealthNames.ClockDisagreementTolerance);
+        DateTimeOffset start = DateTimeOffset.UnixEpoch;
+        DateTimeOffset cutoff = start.AddSeconds(7);
+        CallbackClock clock = new(() => start);
+        OperationalHealthObservations sink = new(clock);
+        sink.Record("backend_rest", "account.current", "success");
+        clock.Read = () => cutoff;
+        sink.Record("backend_rest", "account.current", "success");
+
+        var first = sink.SealUntil(start, cutoff);
+        Assert.Equal(cutoff, first.End);
+        Assert.Equal(start, Assert.Single(first.Items).ObservedAt);
+        Assert.Equal("complete", first.Disposition);
+        clock.Read = () => cutoff.AddSeconds(5);
+        var second = sink.SealUntil(first.End, cutoff.AddSeconds(5));
+        Assert.Equal(cutoff, Assert.Single(second.Items).ObservedAt);
+        Assert.Equal("complete", second.Disposition);
     }
 
     [Fact]

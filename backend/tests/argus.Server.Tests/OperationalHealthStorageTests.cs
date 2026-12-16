@@ -1471,6 +1471,92 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
         Assert.Equal("stale_slice", staleBuffered.Reason);
     }
 
+    [Fact]
+    public async Task ProducerUtcLeadRefusesAheadSliceAndRecoversOriginalTimestamps()
+    {
+        DateTimeOffset host = DateTimeOffset.FromUnixTimeSeconds(Clock.UtcNow.ToUnixTimeSeconds()).AddSeconds(5);
+        DateTimeOffset databaseBehind = host.AddMilliseconds(-1200);
+        Clock.FixedUtc = host;
+        await SetDatabaseUtcAsync(databaseBehind);
+        Assert.Equal(databaseBehind, (await QualifyClockAsync()).Fence);
+        (LaunchGrant grant, ActivationOutcome active) = await ReserveAndActivateAsync("frontend", "instance-1");
+        Assert.Equal("active", active.Status);
+        DateTimeOffset start = databaseBehind;
+        DateTimeOffset end = host;
+        DateTimeOffset observed = databaseBehind.AddMilliseconds(400);
+        string payload = ObservationJson(1, observed);
+        BatchOutcome refused = await RuntimeStore.AppendBatchAsync(
+            "frontend", "instance-1", grant.Epoch, grant.Proof, 1, start, end, 1, "complete",
+            Hash(payload), payload, Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs);
+        Assert.Equal("rejected", refused.Status);
+        Assert.Equal("outside_retention", refused.Reason);
+        Assert.Equal(0, await ScalarAsync($"SELECT count(*) FROM {Schema}.observation"));
+
+        await SetDatabaseUtcAsync(host);
+        BatchOutcome recovered = await RuntimeStore.AppendBatchAsync(
+            "frontend", "instance-1", grant.Epoch, grant.Proof, 1, start, end, 1, "complete",
+            Hash(payload), payload, Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs);
+        Assert.Equal("accepted", recovered.Status);
+        Assert.Equal(1, await ScalarOwnerAsync(
+            $"SELECT count(*) FROM {Schema}.observation WHERE observed_at = '{Format(observed)}'"));
+        Assert.Equal(1, await ScalarOwnerAsync(
+            $"SELECT count(*) FROM {Schema}.coverage_slice WHERE slice_start = '{Format(start)}' AND slice_end = '{Format(end)}'"));
+    }
+
+    [Fact]
+    public async Task SustainedShortLivedGuardsRecoverWithinBudgetAndRequalifySurvivingProcess()
+    {
+        DateTimeOffset t = DateTimeOffset.FromUnixTimeSeconds(Clock.UtcNow.ToUnixTimeSeconds());
+        Clock.FixedUtc = t;
+        await SetDatabaseUtcAsync(t);
+        Assert.Equal(t, (await QualifyClockAsync()).Fence);
+        string prefix = "short-lived-" + Guid.NewGuid().ToString("N")[..8];
+        const int count = 1000;
+        await ExecuteOwnerSqlAsync($"""
+            DO $guards$
+            DECLARE i integer;
+            BEGIN
+                FOR i IN 1..{count} LOOP
+                    PERFORM {Schema}.oh_sample_clock('{Deployment}', NULL, NULL, '{Format(t)}'::timestamptz, 0);
+                    PERFORM {Schema}.oh_clock_check('{Deployment}', '{prefix}-' || i, '{Format(t)}'::timestamptz, 0);
+                END LOOP;
+            END
+            $guards$;
+            """);
+        Assert.Equal(count + 1, await ScalarOwnerAsync($"SELECT count(*) FROM {Schema}.clock_guard"));
+
+        Clock.FixedUtc = t.AddMinutes(10);
+        await SetDatabaseUtcAsync(Clock.UtcNow);
+        Assert.Equal("forward", (await RuntimeStore.CheckClockAsync(
+            Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs)).Reason);
+        TestOperationalHealthClock maintainer = new() { FixedUtc = Clock.UtcNow };
+        OperationalHealthStore maintenance = new(MaintenanceDatabaseUrl, Schema, Deployment) { Clock = maintainer };
+        Assert.Equal("confirm", (await maintenance.ResumeClockAsync(
+            maintainer.GuardId, maintainer.UtcNow, maintainer.MonotonicMs)).Status);
+        maintainer.OffsetMs += 1100;
+        Clock.FixedUtc = maintainer.FixedUtc = maintainer.UtcNow.AddMilliseconds(1100);
+        await SetDatabaseUtcAsync(Clock.UtcNow);
+        Stopwatch recovery = Stopwatch.StartNew();
+        Assert.Equal("resumed", (await maintenance.ResumeClockAsync(
+            maintainer.GuardId, maintainer.UtcNow, maintainer.MonotonicMs)).Status);
+        recovery.Stop();
+        Assert.True(recovery.Elapsed < TimeSpan.FromSeconds(5));
+        Assert.Equal(0, await ScalarOwnerAsync(
+            $"SELECT count(*) FROM {Schema}.clock_guard WHERE guard_id LIKE '{prefix}-%'"));
+
+        ClockOutcome first = await RuntimeStore.AdmitReadAsync("saved", Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs);
+        Assert.Equal("qualifying", first.Reason);
+        Assert.False(first.Allowed);
+        Stopwatch requalification = Stopwatch.StartNew();
+        Clock.OffsetMs += 1100;
+        Clock.FixedUtc = Clock.UtcNow.AddMilliseconds(1100);
+        await SetDatabaseUtcAsync(Clock.UtcNow);
+        ClockOutcome second = await RuntimeStore.AdmitReadAsync("saved", Clock.GuardId, Clock.UtcNow, Clock.MonotonicMs);
+        requalification.Stop();
+        Assert.True(second.Allowed);
+        Assert.True(requalification.Elapsed < TimeSpan.FromSeconds(5));
+    }
+
     private static string Hash(string value) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 

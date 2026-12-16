@@ -62,10 +62,13 @@ async function openHealth(page: Page): Promise<void> {
   await expect(page.getByText(`Deployment: ${deployment}`)).toBeVisible();
 }
 
-function sourceCard(page: Page, service: string, instance: string) {
-  return page.locator("article").filter({
-    has: page.getByRole("heading", { name: `${service} · ${instance}`, exact: true }),
-  });
+function sourceRow(page: Page, service: string, instance: string) {
+  return page
+    .getByRole("table", { name: "Sources and coverage" })
+    .getByRole("row")
+    .filter({
+      has: page.getByRole("rowheader", { name: `${service} ${instance}` }),
+    });
 }
 
 function sleep(milliseconds: number): Promise<void> {
@@ -90,16 +93,20 @@ test("real admin view, failure details, paging and direct denials", async ({ pag
     ["backend", "backend-1"],
     ["backend", "backend-2"],
   ] as const) {
-    await expect(sourceCard(page, service, instance)).toBeVisible();
+    await expect(sourceRow(page, service, instance)).toBeVisible();
   }
-  await expect(page.getByText("Roster: expected").first()).toBeVisible();
+  await expect(
+    page.getByRole("table", { name: "Sources and coverage" }).getByText("expected").first(),
+  ).toBeVisible();
   await expect(page.getByRole("heading", { name: "Recent system failures" })).toBeVisible();
   const failure = page.locator("article").filter({ hasText: "page.home.data · runtime" }).first();
   await expect(failure).toBeVisible();
   await expect(failure.getByText(/System failure · Status: 500/)).toBeVisible();
 
-  const interval = page.getByText(/Intervals ·/).first();
+  const interval = page.getByRole("button", { name: /Intervals ·/ }).first();
   await interval.click();
+  await expect(interval).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("table", { name: /Intervals for / }).first()).toBeVisible();
   await expect(page.getByText(/No traffic|gap|partial/).first()).toBeVisible();
 
   const older = page.getByRole("button", { name: "Older failures" });
@@ -227,17 +234,16 @@ test("keyboard, visible focus and responsive layout at phone widths", async ({ p
   }
 });
 
-test("refresh states hide prior metrics and automatic polling preserves expansion and focus", async ({
+test("manual refresh hides prior metrics while automatic polling preserves the view, expansion and focus", async ({
   page,
 }) => {
   test.setTimeout(180_000);
   await signIn(page, adminEmail, adminPassword);
   await openHealth(page);
 
-  const details = page.locator("details").first();
-  await details.evaluate((element) => {
-    (element as HTMLDetailsElement).open = true;
-  });
+  const intervalToggle = page.getByRole("button", { name: /Intervals ·/ }).first();
+  await intervalToggle.click();
+  await expect(intervalToggle).toHaveAttribute("aria-expanded", "true");
   const service = page.getByLabel("Failure service");
   await service.focus();
 
@@ -249,16 +255,19 @@ test("refresh states hide prior metrics and automatic polling preserves expansio
     await route.continue().catch(() => undefined);
   });
   await pollArrived.promise;
-  await expect(page.getByRole("status")).toHaveText("Loading operational health…");
-  await expect(page.getByText(`Deployment: ${deployment}`)).toHaveCount(0);
-  await expect(details).toHaveCount(0);
+  await expect(page.getByRole("status")).toHaveText("Updated");
+  await expect(page.getByText(`Deployment: ${deployment}`)).toBeVisible();
+  await expect(intervalToggle).toBeVisible();
+  await expect(intervalToggle).toHaveAttribute("aria-expanded", "true");
   expect(await service.evaluate((element) => element === document.activeElement)).toBe(true);
   const replacement = page.waitForResponse("**/admin/operational-health/data*");
   releasePoll.resolve();
   expect((await replacement).status()).toBe(200);
   await expect(page.getByRole("status")).toHaveText("Updated", { timeout: 60_000 });
-  expect(await details.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(true);
+  await expect(intervalToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("table", { name: /Intervals for / }).first()).toBeVisible();
   expect(await service.evaluate((element) => element === document.activeElement)).toBe(true);
+  await page.getByLabel("Auto refresh").selectOption("0");
   await page.unrouteAll();
 
   const releaseFailure = Promise.withResolvers<void>();
@@ -290,7 +299,7 @@ test("refresh states hide prior metrics and automatic polling preserves expansio
   denied.resolve();
   expect((await denial).status()).toBe(403);
   await expect(page.getByRole("status")).toHaveText("Administrator access denied.");
-  await expect(details).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Intervals ·/ })).toHaveCount(0);
   await control("/admin-role", { enabled: true });
 });
 
@@ -336,14 +345,16 @@ test("real cadence makes a completion visible within a minute and staleness only
   expect(response.status).toBe(200);
   expect(response.text).toContain("Salary cycles");
   const completedAt = Date.now();
-  await expect(
-    page.locator("article").filter({ hasText: "page.salary_cycles.data" }).first(),
-  ).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("tab", { name: "Observed operations" }).click();
+  const cadenceRow = page.getByRole("row", { name: /page\.salary_cycles\.data/ });
+  await expect(cadenceRow).toBeVisible({ timeout: 60_000 });
   const visibility = Date.now() - completedAt;
   expect(visibility).toBeLessThanOrEqual(60_000);
+  await expect(cadenceRow.getByRole("cell").nth(5)).toHaveText("0");
+  await expect(cadenceRow.getByText("0%")).toBeVisible();
 
+  await page.getByRole("tab", { name: "Sources and coverage" }).click();
   await expect(page.getByText(/Intervals · .*No traffic/).first()).toBeVisible({ timeout: 60_000 });
-  await expect(page.getByText(/0 system failures · Rate: 0%/).first()).toBeVisible();
 
   let before = await control<{ sources: Source[] }>("/sources");
   let frontend2 = before.sources.find(
@@ -376,8 +387,8 @@ test("real cadence makes a completion visible within a minute and staleness only
     await expect(page.getByRole("status")).toHaveText("Updated");
   }
   await refreshAt(110_000);
-  const card = sourceCard(page, "frontend", "frontend-2");
-  const lastSealed = card.getByText(/Last sealed:/);
+  const card = sourceRow(page, "frontend", "frontend-2");
+  const lastSealed = card.getByRole("cell").nth(3);
   await expect(lastSealed).toBeVisible();
   await expect(lastSealed).not.toContainText(/Stale ·|Missing/);
   const beforeAge = Date.now() - lastObserved;
@@ -395,7 +406,7 @@ test("real cadence makes a completion visible within a minute and staleness only
   await page.getByRole("button", { name: "Refresh" }).click();
   await expect(page.getByRole("status")).toHaveText("Updated", { timeout: 60_000 });
   await expect(lastSealed).not.toContainText("Stale ·", { timeout: 60_000 });
-  await expect(card.getByText(/Intervals · .*gap/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/Intervals · .*gap/).first()).toBeVisible({ timeout: 60_000 });
 
   const timing = {
     visibility_ms: visibility,

@@ -2,7 +2,7 @@ import "server-only";
 import { isSnapshot, type Snapshot } from "@/app/admin/operational-health/contract";
 
 import { BUDGET_IMPACT_HEADER, PRODUCT_TOKEN } from "@/lib/brand";
-import { observeCall } from "./operational-health/observations";
+import { markCustomer, observeCall } from "./operational-health/observations";
 import {
   isGoalEntryPage,
   isGoalEntryRow,
@@ -532,6 +532,7 @@ export async function getCurrentAccount(sessionToken: string): Promise<CurrentAc
     try {
       const body: unknown = await response.json();
       if (isCurrentAccount(body)) {
+        markCustomer(body.id);
         return body;
       }
     } catch {
