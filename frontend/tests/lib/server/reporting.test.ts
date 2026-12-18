@@ -10,7 +10,7 @@ describe("report request builder", () => {
         mode: "custom",
         start: "2025-01-01",
         end: "2025-01-31",
-        account: "11111111-1111-1111-1111-111111111111",
+        accounts: ["11111111-1111-1111-1111-111111111111"],
         category: "22222222-2222-2222-2222-222222222222",
         direction: "out",
         transactionsPage: 2,
@@ -32,12 +32,24 @@ describe("report request builder", () => {
     expect(query.transactions_page).toBe(2);
   });
 
+  it("sends multiple sorted accounts as one financial_account_ids filter", () => {
+    const accountA = "11111111-1111-1111-1111-111111111111";
+    const accountB = "22222222-2222-2222-2222-222222222222";
+    const query = reportQueryForState({
+      view: "overview",
+      mode: "salary_cycle",
+      accounts: [accountB, accountA],
+    });
+
+    expect(query.filters).toEqual({ financial_account_ids: [accountA, accountB] });
+  });
+
   it("derives only the budget period and coverage page from Overview state", () => {
     const query = budgetQueryForState({
-      view: "charts",
+      view: "categories",
       mode: "calendar",
       preset: "month_to_date",
-      account: "11111111-1111-1111-1111-111111111111",
+      accounts: ["11111111-1111-1111-1111-111111111111"],
       category: "22222222-2222-2222-2222-222222222222",
       merchantTag: "untagged",
       direction: "out",

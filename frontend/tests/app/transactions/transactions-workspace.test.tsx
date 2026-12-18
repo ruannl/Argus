@@ -29,6 +29,7 @@ import {
 import type {
   MerchantTag,
   TransactionDetail,
+  TransactionFilters,
   TransactionOperation,
   TransactionPage,
 } from "@/lib/server/backend-client";
@@ -202,6 +203,13 @@ type WorkspaceOverrides = {
   initialOperationId?: string | null;
   initialPage?: TransactionPage | null;
   initialError?: string | null;
+  initialQuery?: {
+    filters: TransactionFilters;
+    page: number;
+    pageSize: number;
+    sortBy: "date" | "amount" | "description";
+    sortDirection: "asc" | "desc";
+  };
   inventoryFailed?: boolean;
   tags?: MerchantTag[];
 };
@@ -226,7 +234,7 @@ function workspaceElement(overrides: WorkspaceOverrides = {}) {
       initialError={overrides.initialError ?? null}
       initialOperationId={overrides.initialOperationId ?? null}
       initialPage={overrides.initialPage ?? pageData}
-      initialQuery={initialQuery}
+      initialQuery={overrides.initialQuery ?? initialQuery}
       inventoryFailed={overrides.inventoryFailed ?? false}
       tags={overrides.tags ?? []}
     />
@@ -444,6 +452,32 @@ describe("transactions workspace", () => {
       const call = vi.mocked(queryTransactionsAction).mock.calls.at(-1)?.[0];
       expect(call?.filters?.search).toBeUndefined();
     });
+  });
+
+  it("shows a multiple-account selection and clears it when choosing one account", async () => {
+    const user = userEvent.setup();
+    const accountA = "11111111-1111-4111-8111-111111111111";
+    const accountB = "22222222-2222-4222-8222-222222222222";
+    renderWorkspace({
+      initialQuery: {
+        ...initialQuery,
+        filters: { visibility: "visible", financial_account_ids: [accountA, accountB] },
+      },
+    });
+
+    const select = screen.getByLabelText("Account");
+    expect(select).toHaveValue("__multiple_accounts__");
+    expect(within(select).getByRole("option", { name: "2 accounts selected" })).toBeDisabled();
+    await user.selectOptions(select, "acc-1");
+    await waitFor(() => {
+      const call = vi.mocked(queryTransactionsAction).mock.calls.at(-1)?.[0];
+      expect(call?.filters?.financial_account_id).toBe("acc-1");
+      expect(call?.filters?.financial_account_ids).toBeUndefined();
+    });
+
+    const url = new URL(window.location.href);
+    expect(url.searchParams.has("financial_account_ids")).toBe(false);
+    expect(url.searchParams.get("financial_account_id")).toBe("acc-1");
   });
 
   it("resets search and filters with the reset button", async () => {

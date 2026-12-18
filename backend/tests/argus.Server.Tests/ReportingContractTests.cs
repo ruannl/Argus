@@ -711,6 +711,149 @@ public sealed class ReportingContractTests(KitFactory factory) : TransactionTest
         Assert.True(ok.Headers.CacheControl?.NoStore);
     }
 
+    [Fact]
+    public async Task MultiAccountFilterReconcilesTotalsDescriptorsCoverageTrendAndDrillDown()
+    {
+        using WebApplicationFactory<Program> datedHost = Factory.WithReportingDate(new DateOnly(2025, 1, 31));
+        using HttpClient reporting = datedHost.CreateClient();
+        var (session, customerId) = await NewCustomerAsync();
+        Guid accountA = await CreateAccountAsync(session, "Everyday");
+        Guid accountB = await CreateAccountAsync(session, "Savings");
+        Guid accountC = await CreateAccountAsync(session, "Other");
+        var (_, expenseId) = await DefaultCategoriesAsync(session);
+        Guid statementA = await SeedStatementAsync(customerId, accountA, label: "A");
+        Guid statementB = await SeedStatementAsync(customerId, accountB, label: "B");
+        Guid statementC = await SeedStatementAsync(customerId, accountC, label: "C");
+        await ExecuteSqlAsync($"""
+            UPDATE statement_imports SET start_date = DATE '2025-01-01', end_date = DATE '2025-01-15' WHERE id = '{statementA}';
+            UPDATE statement_imports SET start_date = DATE '2025-01-10', end_date = DATE '2025-01-25' WHERE id = '{statementB}';
+            UPDATE statement_imports SET start_date = DATE '2025-01-20', end_date = DATE '2025-01-31' WHERE id = '{statementC}';
+            """);
+        await SeedTransactionAsync(customerId, accountA, statementA, expenseId, new DateOnly(2025, 1, 5), "A expense", -100m, 1);
+        await SeedTransactionAsync(customerId, accountB, statementB, expenseId, new DateOnly(2025, 1, 12), "B expense", -200m, 1);
+        await SeedTransactionAsync(customerId, accountC, statementC, expenseId, new DateOnly(2025, 1, 21), "C expense", -400m, 1);
+
+        JsonElement report = await ReportAsync(session, new
+        {
+            view = "overview",
+            period = new { mode = "custom", start_date = "2025-01-01", end_date = "2025-01-31" },
+            filters = new { financial_account_ids = new[] { accountB, accountA } },
+        }, reporting);
+
+        Assert.Equal("ready", report.GetProperty("status").GetString());
+        JsonElement money = report.GetProperty("current").GetProperty("money");
+        Assert.Equal("0.00", money.GetProperty("money_in").GetString());
+        Assert.Equal("300.00", money.GetProperty("money_out").GetString());
+        Assert.Equal("-300.00", money.GetProperty("net").GetString());
+        Assert.Equal(2, money.GetProperty("included_count").GetInt64());
+
+        Guid[] expectedAccounts = new[] { accountA, accountB }.Order().ToArray();
+        JsonElement descriptor = report.GetProperty("current").GetProperty("money_out_descriptor");
+        Assert.Equal(JsonValueKind.Null, descriptor.GetProperty("financial_account_id").ValueKind);
+        Assert.Equal(
+            expectedAccounts,
+            descriptor.GetProperty("financial_account_ids").EnumerateArray().Select(item => item.GetGuid()).ToArray());
+
+        JsonElement categoryRank = report.GetProperty("categories").GetProperty("money_out").GetProperty("ranks")
+            .EnumerateArray().Single(item => item.GetProperty("id").GetGuid() == expenseId);
+        JsonElement categoryDescriptor = categoryRank.GetProperty("descriptor");
+        Assert.Equal(JsonValueKind.Null, categoryDescriptor.GetProperty("financial_account_id").ValueKind);
+        Assert.Equal(
+            expectedAccounts,
+            categoryDescriptor.GetProperty("financial_account_ids").EnumerateArray().Select(item => item.GetGuid()).ToArray());
+
+        JsonElement coverage = report.GetProperty("coverage").GetProperty("current");
+        Assert.Equal(31, coverage.GetProperty("total_days").GetInt64());
+        Assert.Equal(25, coverage.GetProperty("covered_days").GetInt64());
+        Assert.True(coverage.GetProperty("partial").GetBoolean());
+        JsonElement gap = Assert.Single(coverage.GetProperty("gaps").GetProperty("items").EnumerateArray());
+        Assert.Equal("2025-01-26", gap.GetProperty("start_date").GetString());
+        Assert.Equal("2025-01-31", gap.GetProperty("end_date").GetString());
+
+        JsonElement trend = report.GetProperty("category_trend");
+        JsonElement trendCategory = trend.GetProperty("categories").EnumerateArray()
+            .Single(item => item.GetProperty("id").GetGuid() == expenseId);
+        Assert.Equal("300.00", trendCategory.GetProperty("money_out").GetString());
+        JsonElement latestCell = trendCategory.GetProperty("months")[trendCategory.GetProperty("months").GetArrayLength() - 1];
+        Assert.Equal("300.00", latestCell.GetProperty("amount").GetString());
+        JsonElement cellDescriptor = latestCell.GetProperty("descriptor");
+        Assert.Equal(JsonValueKind.Null, cellDescriptor.GetProperty("financial_account_id").ValueKind);
+        Assert.Equal(
+            expectedAccounts,
+            cellDescriptor.GetProperty("financial_account_ids").EnumerateArray().Select(item => item.GetGuid()).ToArray());
+
+        JsonElement drillDown = await QueryAsync(session, descriptor);
+        Assert.Equal(2, drillDown.GetProperty("filtered_total").GetInt64());
+        Assert.Equal("300.00", drillDown.GetProperty("money_totals").GetProperty("money_out").GetString());
+        Assert.Equal(
+            expectedAccounts,
+            drillDown.GetProperty("transactions").EnumerateArray()
+                .Select(row => row.GetProperty("financial_account").GetProperty("id").GetGuid())
+                .Order()
+                .ToArray());
+
+        JsonElement single = await ReportAsync(session, new
+        {
+            view = "overview",
+            period = new { mode = "custom", start_date = "2025-01-01", end_date = "2025-01-31" },
+            filters = new { financial_account_id = accountA },
+        }, reporting);
+        Assert.Equal("100.00", single.GetProperty("current").GetProperty("money").GetProperty("money_out").GetString());
+        JsonElement singleDescriptor = single.GetProperty("current").GetProperty("money_out_descriptor");
+        Assert.Equal(accountA, singleDescriptor.GetProperty("financial_account_id").GetGuid());
+        Assert.False(singleDescriptor.TryGetProperty("financial_account_ids", out _));
+    }
+
+    [Fact]
+    public async Task ReportRejectsInvalidAndForeignMultiAccountFilters()
+    {
+        var (session, _) = await NewCustomerAsync();
+        Guid ownedAccount = await CreateAccountAsync(session);
+        Guid foreignAccount = Guid.NewGuid();
+        object period = new { mode = "calendar", preset = "month_to_date" };
+
+        async Task<HttpResponseMessage> SendReportAsync(object filters) =>
+            await SendAsync(Post(
+                ReportPath,
+                Json(new { view = "overview", period, filters }),
+                session: session));
+
+        using (HttpResponseMessage foreign = await SendReportAsync(new { financial_account_ids = new[] { ownedAccount, foreignAccount } }))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+            Assert.Equal("not_found", await ErrorKindAsync(foreign));
+        }
+
+        using (HttpResponseMessage both = await SendReportAsync(new
+        {
+            financial_account_id = ownedAccount,
+            financial_account_ids = new[] { ownedAccount },
+        }))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, both.StatusCode);
+            Assert.Equal("invalid_request", await ErrorKindAsync(both));
+        }
+
+        using (HttpResponseMessage empty = await SendReportAsync(new { financial_account_ids = Array.Empty<Guid>() }))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
+            Assert.Equal("invalid_request", await ErrorKindAsync(empty));
+        }
+
+        using (HttpResponseMessage duplicate = await SendReportAsync(new { financial_account_ids = new[] { ownedAccount, ownedAccount } }))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
+            Assert.Equal("invalid_request", await ErrorKindAsync(duplicate));
+        }
+
+        Guid[] tooMany = Enumerable.Range(0, ReportingLimits.MaxFinancialAccountIds + 1).Select(_ => Guid.NewGuid()).ToArray();
+        using (HttpResponseMessage tooManyResponse = await SendReportAsync(new { financial_account_ids = tooMany }))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, tooManyResponse.StatusCode);
+            Assert.Equal("invalid_request", await ErrorKindAsync(tooManyResponse));
+        }
+    }
+
     private async Task<ReportFixture> CreateFixtureAsync()
     {
         var (session, customerId) = await NewCustomerAsync();

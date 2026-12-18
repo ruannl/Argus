@@ -50,9 +50,8 @@ test("expense groups reconcile the summary and survive moving and removing group
     "Parking and tolls",
   );
 
-  await page.goto("/home?mode=calendar&preset=month_to_date");
+  await page.goto("/home?view=categories&mode=calendar&preset=month_to_date");
   const breakdown = page.getByRole("region", { name: "Category breakdown" });
-  await expect(page.getByText("R 1 200.00").first()).toBeVisible();
   await expect(
     breakdown.getByRole("heading", { name: "Money out by expense group" }),
   ).toBeVisible();
@@ -69,7 +68,6 @@ test("expense groups reconcile the summary and survive moving and removing group
   await expect(breakdown.getByText("R 100.00").first()).toBeVisible();
   await expect(breakdown.getByText("Groceries").first()).toBeVisible();
   await expect(breakdown.getByText("R 200.00").first()).toBeVisible();
-  await expect(page.getByText("R 1 200.00").first()).toBeVisible();
 
   const fuelLink = breakdown.getByRole("link", { name: "Fuel" }).first();
   await expect(fuelLink).toHaveAttribute("href", /category=aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1/);
@@ -78,6 +76,7 @@ test("expense groups reconcile the summary and survive moving and removing group
     /category_id=aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1/,
   );
 
+  await page.goto("/home?view=summary&mode=calendar&preset=month_to_date");
   await expect(
     page.getByRole("region", { name: "Period totals" }).getByText("Money in", { exact: true }),
   ).toBeVisible();
@@ -87,14 +86,15 @@ test("expense groups reconcile the summary and survive moving and removing group
     .filter({ hasText: "Money in" })
     .first();
   await expect(moneyInCard.getByText("R 0.00")).toBeVisible();
+  await expect(periodTotals.getByText("R 1 200.00").first()).toBeVisible();
   const budgetCard = page.getByRole("heading", { name: "Budgets" }).locator("..").locator("..");
   await expect(budgetCard.getByText("R 5 000.00").first()).toBeVisible();
-  await page.goto("/home?view=charts&mode=calendar&preset=month_to_date");
-  await expect(breakdown.getByRole("heading", { name: "Money out by category" })).toBeVisible();
-  await expect(breakdown.getByRole("heading", { name: "Money out by expense group" })).toHaveCount(
-    0,
-  );
-  await expect(page.getByText("R 1 200.00").first()).toBeVisible();
+
+  await page.goto("/home?view=categories&mode=calendar&preset=month_to_date");
+  await expect(
+    breakdown.getByRole("heading", { name: "Money out by expense group" }),
+  ).toBeVisible();
+  await expect(breakdown.getByRole("heading", { name: "Money out by category" })).toHaveCount(0);
 
   await page.goto("/home/comparison?mode=calendar&preset=month_to_date");
   await expect(page.getByRole("heading", { name: "Period Comparison" })).toBeVisible();
@@ -113,12 +113,11 @@ test("expense groups reconcile the summary and survive moving and removing group
   await createGroup(page, "Other");
   await assignGroup(page, "Parking and tolls", "Other");
 
-  await page.goto("/home?mode=calendar&preset=month_to_date");
+  await page.goto("/home?view=categories&mode=calendar&preset=month_to_date");
   await expect(breakdown.getByText("Transport").first()).toBeVisible();
   await expect(breakdown.getByText("Other").first()).toBeVisible();
   await expect(breakdown.getByText("R 900.00").first()).toBeVisible();
   await expect(breakdown.getByText("R 100.00").first()).toBeVisible();
-  await expect(page.getByText("R 1 200.00").first()).toBeVisible();
 
   // Removing a category from its group leaves the category ungrouped and the
   // headline unchanged; it does not delete the category.
@@ -127,10 +126,10 @@ test("expense groups reconcile the summary and survive moving and removing group
   await expect(page.getByText("Category removed from its group.")).toBeVisible();
   await expect(groupsTable.getByText("No categories")).toBeVisible();
 
-  await page.goto("/home?mode=calendar&preset=month_to_date");
+  await page.goto("/home?view=categories&mode=calendar&preset=month_to_date");
   await expect(breakdown.getByText("Transport")).toHaveCount(0);
   await expect(breakdown.getByText("Fuel").first()).toBeVisible();
-  await expect(page.getByText("R 1 200.00").first()).toBeVisible();
+  await expect(breakdown.getByText("R 900.00").first()).toBeVisible();
 
   // Removing every group returns to the original flat category rendering.
   await page.goto("/settings?tab=category-groups");
@@ -141,7 +140,7 @@ test("expense groups reconcile the summary and survive moving and removing group
   await page.getByRole("button", { name: "Confirm remove Other" }).click();
   await expect(page.getByText("No expense groups yet.")).toBeVisible();
 
-  await page.goto("/home?mode=calendar&preset=month_to_date");
+  await page.goto("/home?view=categories&mode=calendar&preset=month_to_date");
   await expect(breakdown.getByRole("heading", { name: "Money out by category" })).toBeVisible();
   await expect(breakdown.getByRole("heading", { name: "Money out by expense group" })).toHaveCount(
     0,
@@ -149,7 +148,6 @@ test("expense groups reconcile the summary and survive moving and removing group
   await expect(breakdown.getByText("Fuel").first()).toBeVisible();
   await expect(breakdown.getByText("Parking and tolls").first()).toBeVisible();
   await expect(breakdown.getByText("Groceries").first()).toBeVisible();
-  await expect(page.getByText("R 1 200.00").first()).toBeVisible();
 });
 
 test("grouped summary stays within a narrow viewport", async ({ page }) => {
@@ -167,12 +165,12 @@ test("grouped summary stays within a narrow viewport", async ({ page }) => {
     "Parking and tolls",
   );
 
-  await page.goto("/home?mode=calendar&preset=month_to_date");
+  await page.goto("/home?view=categories&mode=calendar&preset=month_to_date");
   const breakdown = page.getByRole("region", { name: "Category breakdown" });
   const transportSummary = breakdown.locator("summary").filter({ hasText: "Transport" });
   await transportSummary.focus();
   await page.keyboard.press("Enter");
   await expect(breakdown.getByText("Fuel").first()).toBeVisible();
-  await expect(page.getByText("R 1 200.00").first()).toBeVisible();
+  await expect(breakdown.getByText("R 900.00").first()).toBeVisible();
   await fits(page);
 });

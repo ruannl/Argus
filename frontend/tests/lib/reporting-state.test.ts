@@ -18,12 +18,12 @@ describe("reporting URL state", () => {
     const parsed = parseReportingState({});
 
     expect(parsed.error).toBeNull();
-    expect(parsed.state).toEqual({ view: "summary", mode: "salary_cycle" });
+    expect(parsed.state).toEqual({ view: "overview", mode: "salary_cycle" });
   });
 
   it("preserves a calendar period and view across refresh", () => {
     const parsed = parseReportingState({
-      view: "charts",
+      view: "categories",
       mode: "calendar",
       preset: "month",
       month: "2026-02",
@@ -32,11 +32,12 @@ describe("reporting URL state", () => {
     });
 
     expect(parsed.error).toBeNull();
-    expect(parsed.state.view).toBe("charts");
+    expect(parsed.state.view).toBe("categories");
     expect(parsed.state.preset).toBe("month");
     expect(parsed.state.month).toBe("2026-02");
+    expect(parsed.state.accounts).toEqual(["00000000-0000-0000-0000-0000000000aa"]);
     expect(reportingHref(parsed.state)).toBe(
-      "/home?view=charts&mode=calendar&preset=month&month=2026-02&account=00000000-0000-0000-0000-0000000000aa&direction=out",
+      "/home?view=categories&mode=calendar&preset=month&month=2026-02&account=00000000-0000-0000-0000-0000000000aa&direction=out",
     );
   });
 
@@ -56,7 +57,7 @@ describe("reporting URL state", () => {
   });
 
   it("rejects repeated, unknown and empty singleton parameters", () => {
-    expect(parseReportingState({ view: ["summary", "charts"] }).error).not.toBeNull();
+    expect(parseReportingState({ view: ["summary", "summary"] }).error).not.toBeNull();
     expect(parseReportingState({ unexpected: "x" }).error).not.toBeNull();
     expect(parseReportingState({ view: "" }).error).not.toBeNull();
   });
@@ -105,10 +106,10 @@ describe("reporting URL state", () => {
 
   it("round-trips a bounded Overview context without private search", () => {
     const state: ReportingState = {
-      view: "charts",
+      view: "categories",
       mode: "calendar",
       preset: "last_three_months",
-      account: "00000000-0000-0000-0000-0000000000bb",
+      accounts: ["00000000-0000-0000-0000-0000000000bb"],
       merchantTag: "untagged",
     };
     const encoded = encodeOverviewContext(state);
@@ -117,6 +118,88 @@ describe("reporting URL state", () => {
     expect(decoded).toEqual({ state, surface: "home" });
     expect(encoded).not.toContain("search");
     expect(decodeOverviewContext("not-base64!")).toBeNull();
+  });
+
+  it("parses, sorts and canonicalizes multiple accounts", () => {
+    const accountA = "00000000-0000-0000-0000-0000000000aa";
+    const accountB = "00000000-0000-0000-0000-0000000000bb";
+    const parsed = parseReportingState({
+      view: "categories",
+      account: `${accountB},${accountA.toUpperCase()}`,
+    });
+
+    expect(parsed.error).toBeNull();
+    expect(parsed.state.accounts).toEqual([accountA, accountB]);
+    expect(reportingHref(parsed.state)).toBe(
+      `/home?view=categories&account=${accountA}%2C${accountB}`,
+    );
+  });
+
+  it("rejects malformed, duplicate, empty or over-limit account selections", () => {
+    const accountA = "00000000-0000-0000-0000-0000000000aa";
+    const tooMany = Array.from(
+      { length: 21 },
+      (_, index) => `00000000-0000-0000-0000-${String(index + 1).padStart(12, "0")}`,
+    ).join(",");
+
+    for (const account of [
+      "not-a-uuid",
+      `${accountA},`,
+      `,${accountA}`,
+      `${accountA},${accountA}`,
+      `${accountA},${accountA.toUpperCase()}`,
+      tooMany,
+    ]) {
+      expect(parseReportingState({ account }).error).not.toBeNull();
+    }
+  });
+
+  it("decodes legacy singular overview contexts and encodes account arrays", () => {
+    const account = "00000000-0000-0000-0000-0000000000bb";
+    const legacy = btoa(
+      JSON.stringify({
+        v: 1,
+        state: {
+          view: "categories",
+          mode: "calendar",
+          preset: "last_three_months",
+          account,
+          merchantTag: "untagged",
+        },
+      }),
+    );
+    expect(decodeOverviewContext(legacy)?.state).toEqual({
+      view: "categories",
+      mode: "calendar",
+      preset: "last_three_months",
+      accounts: [account],
+      merchantTag: "untagged",
+    });
+
+    const accountA = "00000000-0000-0000-0000-0000000000aa";
+    const encoded = encodeOverviewContext({
+      view: "overview",
+      mode: "salary_cycle",
+      accounts: [accountA, account],
+    });
+    expect(decodeOverviewContext(encoded)?.state.accounts).toEqual([accountA, account]);
+  });
+
+  it("round-trips the maximum account selection in the bounded context", () => {
+    const accounts = Array.from(
+      { length: 20 },
+      (_, index) => `00000000-0000-0000-0000-${String(index + 1).padStart(12, "0")}`,
+    );
+    const state: ReportingState = {
+      view: "summary",
+      mode: "calendar",
+      preset: "last_three_months",
+      accounts,
+      category: "00000000-0000-0000-0000-0000000000aa",
+      direction: "out",
+    };
+
+    expect(decodeOverviewContext(encodeOverviewContext(state))?.state).toEqual(state);
   });
 
   it("round-trips the Budgets surface and rejects an unknown surface", () => {
@@ -134,11 +217,11 @@ describe("reporting URL state", () => {
     const state = parseReportingState({
       mode: "salary_cycle",
       cycle_start_id: "00000000-0000-0000-0000-0000000000cc",
-      view: "charts",
+      view: "categories",
     }).state;
 
     expect(paramsFrom(state)).toEqual({
-      view: "charts",
+      view: "categories",
       cycle_start_id: "00000000-0000-0000-0000-0000000000cc",
     });
   });

@@ -45,7 +45,7 @@ test("real stack saves a budget, refuses a stale save, links transactions and re
   const runId = randomUUID();
   await page.setViewportSize({ width: 1280, height: 900 });
   await signIn(page);
-  await page.goto("/home?mode=calendar&preset=month_to_date");
+  await page.goto("/home?view=summary&mode=calendar&preset=month_to_date");
 
   const totals = page.getByRole("region", { name: "Period totals" });
   await expect(totals.getByText("R 3 600.00").first()).toBeVisible();
@@ -143,13 +143,13 @@ test("real stack saves a budget, refuses a stale save, links transactions and re
   ).toBeVisible();
   await expect(budgetsRegion(page).getByText(/Recorded R 300\.00 out/)).toBeVisible();
 
-  await page.goto("/home?mode=calendar&preset=month_to_date");
+  await page.goto("/home?view=summary&mode=calendar&preset=month_to_date");
   await expect(totals.getByText("R 3 600.00").first()).toBeVisible();
   await expect(totals.getByText("R 200.00").first()).toBeVisible();
 
   await page.goto("/goals");
   await expect(page.getByRole("heading", { name: "Goals", level: 1 })).toBeVisible();
-  await page.goto("/home?mode=calendar&preset=month_to_date");
+  await page.goto("/home?view=summary&mode=calendar&preset=month_to_date");
 
   for (const storage of [
     await page.evaluate(() => JSON.stringify({ ...localStorage })),

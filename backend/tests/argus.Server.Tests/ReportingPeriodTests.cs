@@ -509,6 +509,79 @@ public sealed class ReportingPeriodTests
         Assert.False(string.IsNullOrEmpty(resolution.InvalidReason));
     }
 
+    [Fact]
+    public void ReportFilterParserValidatesMultipleAccountsAndLegacyCompatibility()
+    {
+        Guid accountA = Guid.Parse("00000000-0000-0000-0000-0000000000aa");
+        Guid accountB = Guid.Parse("00000000-0000-0000-0000-0000000000bb");
+
+        Assert.True(ReportRequestParser.TryParseFilters(
+            new ReportFiltersRequest(null, null, null, null, [accountB, accountA]),
+            "overview",
+            out Guid[] accountIds,
+            out _,
+            out _,
+            out _,
+            out _));
+        Assert.Equal([accountA, accountB], accountIds);
+
+        Assert.True(ReportRequestParser.TryParseFilters(
+            new ReportFiltersRequest(accountA, null, null, null),
+            "overview",
+            out Guid[] singleAccountIds,
+            out _,
+            out _,
+            out _,
+            out _));
+        Assert.Equal([accountA], singleAccountIds);
+
+        Assert.False(ReportRequestParser.TryParseFilters(
+            new ReportFiltersRequest(null, null, null, null, []),
+            "overview",
+            out _,
+            out _,
+            out _,
+            out _,
+            out _));
+        Assert.False(ReportRequestParser.TryParseFilters(
+            new ReportFiltersRequest(null, null, null, null, [accountA, accountA]),
+            "overview",
+            out _,
+            out _,
+            out _,
+            out _,
+            out _));
+        Assert.False(ReportRequestParser.TryParseFilters(
+            new ReportFiltersRequest(null, null, null, null, [Guid.Empty]),
+            "overview",
+            out _,
+            out _,
+            out _,
+            out _,
+            out _));
+        Assert.False(ReportRequestParser.TryParseFilters(
+            new ReportFiltersRequest(accountA, null, null, null, [accountB]),
+            "overview",
+            out _,
+            out _,
+            out _,
+            out _,
+            out _));
+        Assert.False(ReportRequestParser.TryParseFilters(
+            new ReportFiltersRequest(
+                null,
+                null,
+                null,
+                null,
+                Enumerable.Range(0, ReportingLimits.MaxFinancialAccountIds + 1).Select(_ => Guid.NewGuid()).ToArray()),
+            "overview",
+            out _,
+            out _,
+            out _,
+            out _,
+            out _));
+    }
+
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;

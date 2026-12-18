@@ -1238,6 +1238,7 @@ function isBudgetDescriptor(
     (expected.start === undefined || value.start_date === expected.start) &&
     (expected.end === undefined || value.end_date === expected.end) &&
     value.financial_account_id === null &&
+    (value.financial_account_ids === undefined || value.financial_account_ids === null) &&
     isCanonicalUuid(value.category_id) &&
     (expected.categoryId === undefined || value.category_id === expected.categoryId) &&
     value.merchant_tag === null &&
@@ -1761,6 +1762,7 @@ export type TransactionFilters = {
   start_date?: string;
   end_date?: string;
   financial_account_id?: string;
+  financial_account_ids?: string[];
   statement_import_id?: string;
   category_id?: string;
   merchant_tag?: string;
@@ -3113,6 +3115,7 @@ export type ReportPeriodInput = {
 
 export type ReportFilters = {
   financial_account_id?: string;
+  financial_account_ids?: string[];
   category_id?: string;
   merchant_tag?: string;
   direction?: "in" | "out" | "zero";
@@ -3134,6 +3137,7 @@ export type ReportFilterDescriptor = {
   start_date: string;
   end_date: string;
   financial_account_id: string | null;
+  financial_account_ids?: string[] | null;
   category_id: string | null;
   merchant_tag: string | null;
   category_kind: string | null;

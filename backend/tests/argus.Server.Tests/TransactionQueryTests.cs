@@ -258,6 +258,64 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
     }
 
     [Fact]
+    public async Task MultiAccountFilterSelectsOwnedAccountsAndRejectsInvalidLists()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        Guid accountA = await CreateAccountAsync(session, "Everyday");
+        Guid accountB = await CreateAccountAsync(session, "Savings");
+        Guid accountC = await CreateAccountAsync(session, "Other");
+        var (_, expenseId) = await DefaultCategoriesAsync(session);
+        Guid statementA = await SeedStatementAsync(customerId, accountA);
+        Guid statementB = await SeedStatementAsync(customerId, accountB);
+        Guid statementC = await SeedStatementAsync(customerId, accountC);
+        await SeedTransactionAsync(customerId, accountA, statementA, expenseId, new DateOnly(2024, 5, 1), "A row", -10m, 1);
+        await SeedTransactionAsync(customerId, accountB, statementB, expenseId, new DateOnly(2024, 5, 2), "B row", -20m, 2);
+        await SeedTransactionAsync(customerId, accountC, statementC, expenseId, new DateOnly(2024, 5, 3), "C row", -40m, 3);
+
+        JsonElement both = await QueryAsync(session, new
+        {
+            filters = new { financial_account_ids = new[] { accountB, accountA } },
+        });
+        Assert.Equal(2, Count(both, "filtered_total"));
+        Assert.Equal(
+            new[] { accountA, accountB }.Order().ToArray(),
+            Rows(both).Select(row => row.GetProperty("financial_account").GetProperty("id").GetGuid()).Order().ToArray());
+        Assert.Equal("30.00", both.GetProperty("money_totals").GetProperty("money_out").GetString());
+
+        JsonElement singleFromList = await QueryAsync(session, new
+        {
+            filters = new { financial_account_ids = new[] { accountA } },
+        });
+        Assert.Single(Rows(singleFromList));
+        Assert.Equal("10.00", singleFromList.GetProperty("money_totals").GetProperty("money_out").GetString());
+
+        using HttpResponseMessage foreign = await QueryResponseAsync(session, new
+        {
+            filters = new { financial_account_ids = new[] { accountA, Guid.NewGuid() } },
+        });
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.Equal("not_found", await ErrorKindAsync(foreign));
+
+        using HttpResponseMessage mixed = await QueryResponseAsync(session, new
+        {
+            filters = new { financial_account_id = accountA, financial_account_ids = new[] { accountB } },
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, mixed.StatusCode);
+
+        using HttpResponseMessage empty = await QueryResponseAsync(session, new
+        {
+            filters = new { financial_account_ids = Array.Empty<Guid>() },
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
+
+        using HttpResponseMessage duplicate = await QueryResponseAsync(session, new
+        {
+            filters = new { financial_account_ids = new[] { accountA, accountA } },
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
+    }
+
+    [Fact]
     public async Task ArchivedAccountsCategoriesAndTagsRemainHistoryFilters()
     {
         var (session, customerId) = await NewCustomerAsync();
@@ -806,6 +864,83 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
             [Guid.Parse("00000000-0000-0000-0000-0000000000aa"), Guid.Parse("00000000-0000-0000-0000-0000000000bb")],
             filter.NormalizedExcludedCategoryIds);
         Assert.Equal("included", filter.CalculationScope);
+    }
+
+    [Fact]
+    public void MultiAccountFilterValidationAndCanonicalStayDeterministic()
+    {
+        Guid accountA = Guid.Parse("00000000-0000-0000-0000-0000000000aa");
+        Guid accountB = Guid.Parse("00000000-0000-0000-0000-0000000000bb");
+        Assert.True(TransactionRequestParser.TryParseFilter(
+            new TransactionFiltersRequest(
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "visible",
+                null,
+                null,
+                [accountB, accountA]),
+            out TransactionFilter filter));
+        Assert.Null(filter.FinancialAccountId);
+        Assert.NotNull(filter.FinancialAccountIds);
+        Assert.Equal([accountA, accountB], filter.FinancialAccountIds!);
+        Assert.EndsWith(
+            "|accounts=000000000000000000000000000000aa,000000000000000000000000000000bb",
+            filter.Canonical());
+
+        Assert.True(TransactionRequestParser.TryParseFilter(
+            new TransactionFiltersRequest(
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "visible",
+                null,
+                null,
+                [accountA]),
+            out TransactionFilter single));
+        Assert.Equal(accountA, single.FinancialAccountId);
+        Assert.Null(single.FinancialAccountIds);
+
+        Assert.False(TransactionRequestParser.TryParseFilter(
+            new TransactionFiltersRequest(null, null, null, null, null, null, null, null, null, null, "visible", null, null, []),
+            out _));
+        Assert.False(TransactionRequestParser.TryParseFilter(
+            new TransactionFiltersRequest(null, null, null, null, null, null, null, null, null, null, "visible", null, null, [accountA, accountA]),
+            out _));
+        Assert.False(TransactionRequestParser.TryParseFilter(
+            new TransactionFiltersRequest(null, null, null, accountA, null, null, null, null, null, null, "visible", null, null, [accountB]),
+            out _));
+        Assert.False(TransactionRequestParser.TryParseFilter(
+            new TransactionFiltersRequest(
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "visible",
+                null,
+                null,
+                Enumerable.Range(0, TransactionLimits.MaxFinancialAccountIds + 1).Select(_ => Guid.NewGuid()).ToArray()),
+            out _));
     }
 
     [Fact]

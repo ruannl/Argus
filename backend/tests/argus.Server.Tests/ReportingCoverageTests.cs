@@ -137,6 +137,49 @@ public sealed class ReportingCoverageTests(KitFactory factory) : TransactionTest
     }
 
     [Fact]
+    public async Task CoverageUnionIncludesOnlyTheSelectedMultipleAccounts()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        Guid accountA = await CreateAccountAsync(session, "Account A");
+        Guid accountB = await CreateAccountAsync(session, "Account B");
+        Guid accountC = await CreateAccountAsync(session, "Account C");
+        var (_, expenseId) = await DefaultCategoriesAsync(session);
+        Guid statementA = await SeedStatementAsync(customerId, accountA, label: "A");
+        Guid statementB = await SeedStatementAsync(customerId, accountB, label: "B");
+        Guid statementC = await SeedStatementAsync(customerId, accountC, label: "C");
+        await ExecuteSqlAsync($"""
+            UPDATE statement_imports SET start_date = DATE '2025-01-01', end_date = DATE '2025-01-10' WHERE id = '{statementA}';
+            UPDATE statement_imports SET start_date = DATE '2025-01-05', end_date = DATE '2025-01-15' WHERE id = '{statementB}';
+            UPDATE statement_imports SET start_date = DATE '2025-01-12', end_date = DATE '2025-01-31' WHERE id = '{statementC}';
+            """);
+        await SeedTransactionAsync(customerId, accountA, statementA, expenseId, new DateOnly(2025, 1, 3), "A row", -10m, 1);
+        await SeedTransactionAsync(customerId, accountB, statementB, expenseId, new DateOnly(2025, 1, 8), "B row", -20m, 1);
+        await SeedTransactionAsync(customerId, accountC, statementC, expenseId, new DateOnly(2025, 1, 20), "C row", -40m, 1);
+
+        JsonElement selected = await ReportAsync(session, new
+        {
+            view = "overview",
+            period = new { mode = "custom", start_date = "2025-01-01", end_date = "2025-01-31" },
+            filters = new { financial_account_ids = new[] { accountA, accountB } },
+        });
+        JsonElement selectedCoverage = selected.GetProperty("coverage").GetProperty("current");
+        Assert.Equal(31, selectedCoverage.GetProperty("total_days").GetInt64());
+        Assert.Equal(15, selectedCoverage.GetProperty("covered_days").GetInt64());
+        JsonElement gap = Assert.Single(selectedCoverage.GetProperty("gaps").GetProperty("items").EnumerateArray());
+        Assert.Equal("2025-01-16", gap.GetProperty("start_date").GetString());
+        Assert.Equal("2025-01-31", gap.GetProperty("end_date").GetString());
+        Assert.Equal("30.00", selected.GetProperty("current").GetProperty("money").GetProperty("money_out").GetString());
+
+        JsonElement all = await ReportAsync(session, new
+        {
+            view = "overview",
+            period = new { mode = "custom", start_date = "2025-01-01", end_date = "2025-01-31" },
+        });
+        Assert.Equal(31, all.GetProperty("coverage").GetProperty("current").GetProperty("covered_days").GetInt64());
+        Assert.Equal("70.00", all.GetProperty("current").GetProperty("money").GetProperty("money_out").GetString());
+    }
+
+    [Fact]
     public async Task CoverageGapsPaginateWithoutOmittingNames()
     {
         var (session, customerId) = await NewCustomerAsync();

@@ -20,6 +20,8 @@ import type { Goal, GoalEntry } from "../../../src/lib/goal-contract";
 
 export const ids = {
   account: "11111111-1111-4111-8111-111111111111",
+  accountB: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  accountArchived: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
   category: "22222222-2222-4222-8222-222222222222",
   tag: "33333333-3333-4333-8333-333333333333",
   transaction: "44444444-4444-4444-8444-444444444444",
@@ -132,6 +134,24 @@ const financialAccount = {
   currency: "ZAR",
   is_archived: false,
   transaction_count: 2,
+  ...times,
+};
+const financialAccountB = {
+  id: ids.accountB,
+  display_name: "Synthetic savings account",
+  institution: null,
+  currency: "ZAR",
+  is_archived: false,
+  transaction_count: 0,
+  ...times,
+};
+const financialAccountArchived = {
+  id: ids.accountArchived,
+  display_name: "Synthetic archive account",
+  institution: "Old institution",
+  currency: "ZAR",
+  is_archived: true,
+  transaction_count: 0,
   ...times,
 };
 const transaction = {
@@ -948,7 +968,7 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
       return send(
         req.method === "POST"
           ? { ...financialAccount, display_name: body.display_name }
-          : { accounts: [financialAccount] },
+          : { accounts: [financialAccount, financialAccountB, financialAccountArchived] },
       );
     if (path === "/v1/finance/categories")
       return scenario === "partial"

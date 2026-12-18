@@ -64,7 +64,7 @@ const STATE_KEYS = new Set([
   "start",
   "end",
   "cycleStartId",
-  "account",
+  "accounts",
   "category",
   "merchantTag",
   "direction",
@@ -88,7 +88,14 @@ function normalizeState(input: ReportingState): ReportingState | null {
   if (input.start) params.start_date = input.start;
   if (input.end) params.end_date = input.end;
   if (input.cycleStartId) params.cycle_start_id = input.cycleStartId;
-  if (input.account) params.account = input.account;
+  if (input.accounts !== undefined) {
+    if (!Array.isArray(input.accounts) || input.accounts.some((item) => typeof item !== "string")) {
+      return null;
+    }
+    if (input.accounts.length > 0) {
+      params.account = input.accounts.join(",");
+    }
+  }
   if (input.category) params.category = input.category;
   if (input.merchantTag) params.merchant_tag = input.merchantTag;
   if (input.direction) params.direction = input.direction;

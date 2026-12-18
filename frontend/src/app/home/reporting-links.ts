@@ -14,7 +14,12 @@ export function transactionHref(
   const params = new URLSearchParams();
   params.set("start_date", descriptor.start_date);
   params.set("end_date", descriptor.end_date);
-  if (descriptor.financial_account_id) {
+  if (descriptor.financial_account_ids && descriptor.financial_account_ids.length > 0) {
+    const accountIds = [
+      ...new Set(descriptor.financial_account_ids.map((id) => id.toLowerCase())),
+    ].sort();
+    params.set("financial_account_ids", accountIds.join(","));
+  } else if (descriptor.financial_account_id) {
     params.set("financial_account_id", descriptor.financial_account_id);
   }
   if (descriptor.category_id) {

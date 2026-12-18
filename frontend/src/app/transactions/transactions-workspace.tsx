@@ -39,6 +39,7 @@ import type {
   TransactionTagRef,
 } from "@/lib/server/backend-client";
 
+import { accountFilterLabel } from "@/lib/account-label";
 import { formatCategoryLabel } from "@/lib/category-label";
 import { sortByDisplayName } from "@/lib/display-order";
 import { formatMoney } from "@/lib/money-format";
@@ -47,6 +48,8 @@ import { visibleTags } from "./classification-order";
 import TransactionDetailView from "./transaction-detail";
 import TransactionInlineEditor from "./transaction-inline-editor";
 import type { TransactionRowSuggestions } from "./transaction-inline-editor";
+
+const MULTI_ACCOUNT_VALUE = "__multiple_accounts__";
 
 export type TransactionsInitialQuery = {
   filters: TransactionFilters;
@@ -85,7 +88,11 @@ function omitEmptyFilters(filters: TransactionFilters): TransactionFilters {
   if (filters.search?.trim()) next.search = filters.search.trim();
   if (filters.start_date) next.start_date = filters.start_date;
   if (filters.end_date) next.end_date = filters.end_date;
-  if (filters.financial_account_id) next.financial_account_id = filters.financial_account_id;
+  if (filters.financial_account_ids?.length) {
+    next.financial_account_ids = [...new Set(filters.financial_account_ids)].sort();
+  } else if (filters.financial_account_id) {
+    next.financial_account_id = filters.financial_account_id;
+  }
   if (filters.statement_import_id) next.statement_import_id = filters.statement_import_id;
   if (filters.category_id) next.category_id = filters.category_id;
   if (filters.merchant_tag) next.merchant_tag = filters.merchant_tag;
@@ -292,6 +299,9 @@ export default function TransactionsWorkspace({
         if (value !== undefined) {
           params.set(key, String(value));
         }
+      }
+      if (clean.financial_account_ids?.length) {
+        params.set("financial_account_ids", [...clean.financial_account_ids].sort().join(","));
       }
       if (clean.excluded_category_ids?.length) {
         params.set("excluded_category_ids", [...clean.excluded_category_ids].sort().join(","));
@@ -1506,7 +1516,7 @@ export default function TransactionsWorkspace({
           </button>
         </form>
 
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-8">
           <label className="text-sm font-semibold text-ink">
             From date
             <input
@@ -1530,15 +1540,32 @@ export default function TransactionsWorkspace({
             <select
               className="mt-1 w-full rounded-xl border border-line bg-page px-3 py-2 text-sm text-ink"
               disabled={inventoryFailed}
-              onChange={(event) =>
-                changeFilters({ financial_account_id: event.target.value || undefined })
+              onChange={(event) => {
+                if (event.target.value === MULTI_ACCOUNT_VALUE) {
+                  return;
+                }
+                changeFilters({
+                  financial_account_id: event.target.value || undefined,
+                  financial_account_ids: undefined,
+                });
+              }}
+              value={
+                (filters.financial_account_ids?.length ?? 0) > 0
+                  ? MULTI_ACCOUNT_VALUE
+                  : (filters.financial_account_id ?? "")
               }
-              value={filters.financial_account_id ?? ""}
             >
               <option value="">All accounts</option>
+              {(filters.financial_account_ids?.length ?? 0) > 0 ? (
+                <option disabled value={MULTI_ACCOUNT_VALUE}>
+                  {(filters.financial_account_ids?.length ?? 0) === 1
+                    ? "1 account selected"
+                    : `${filters.financial_account_ids?.length} accounts selected`}
+                </option>
+              ) : null}
               {accounts.map((item) => (
                 <option key={item.id} value={item.id}>
-                  {item.display_name}
+                  {accountFilterLabel(item)}
                   {item.is_archived ? " (archived)" : ""}
                 </option>
               ))}

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
@@ -29,25 +29,104 @@ const category = {
 };
 
 describe("overview filter form", () => {
-  it("omits All selections instead of emitting malformed empty parameters", async () => {
+  it("uses account checkboxes with institution labels and the archived suffix", () => {
+    const bankAccount = {
+      ...account,
+      id: "55555555-5555-5555-5555-555555555555",
+      institution: "Example Bank",
+    };
+    const otherAccount = {
+      ...account,
+      id: "33333333-3333-3333-3333-333333333333",
+      institution: "Another Bank",
+    };
+    const archivedAccount = {
+      ...account,
+      id: "44444444-4444-4444-4444-444444444444",
+      display_name: "Old Cheque",
+      institution: "Old Bank",
+      is_archived: true,
+    };
+    render(
+      <FilterForm
+        accounts={[bankAccount, otherAccount, archivedAccount, account]}
+        categories={[category]}
+        state={{ view: "overview", mode: "salary_cycle" }}
+        tags={[]}
+      />,
+    );
+
+    const group = screen.getByRole("group", { name: "Account" });
+    expect(within(group).queryByRole("combobox")).not.toBeInTheDocument();
+    expect(within(group).getByRole("checkbox", { name: "Cheque — Example Bank" })).toHaveAttribute(
+      "value",
+      bankAccount.id,
+    );
+    expect(within(group).getByRole("checkbox", { name: "Cheque — Another Bank" })).toHaveAttribute(
+      "value",
+      otherAccount.id,
+    );
+    expect(within(group).getByRole("checkbox", { name: "Cheque" })).toHaveAttribute(
+      "value",
+      account.id,
+    );
+    expect(
+      within(group).getByRole("checkbox", { name: "Old Cheque — Old Bank (archived)" }),
+    ).toHaveAttribute("value", archivedAccount.id);
+  });
+
+  it("selects multiple accounts and canonicalizes them in the address", async () => {
+    const user = userEvent.setup();
+    const secondAccount = {
+      ...account,
+      id: "33333333-3333-3333-3333-333333333333",
+      display_name: "Savings",
+    };
+    testRouter.push.mockReset();
+    render(
+      <FilterForm
+        accounts={[account, secondAccount]}
+        categories={[category]}
+        state={{ view: "categories", mode: "salary_cycle" }}
+        tags={[]}
+      />,
+    );
+
+    await user.click(screen.getByRole("checkbox", { name: "Savings" }));
+    await user.click(screen.getByRole("checkbox", { name: "Cheque" }));
+    await user.click(screen.getByRole("button", { name: "Apply filters" }));
+
+    expect(testRouter.push).toHaveBeenCalledWith(
+      `/home?view=categories&account=${account.id}%2C${secondAccount.id}`,
+    );
+    expect(testRouter.push.mock.calls[0][0]).not.toContain("category=");
+    expect(testRouter.push.mock.calls[0][0]).not.toContain("merchant_tag=");
+    expect(testRouter.push.mock.calls[0][0]).not.toContain("direction=");
+  });
+
+  it("omits unchecked account choices instead of emitting empty parameters", async () => {
     const user = userEvent.setup();
     testRouter.push.mockReset();
     render(
       <FilterForm
         accounts={[account]}
         categories={[category]}
-        state={{ view: "charts", mode: "salary_cycle" }}
+        state={{
+          view: "categories",
+          mode: "salary_cycle",
+          accounts: [account.id],
+        }}
         tags={[]}
       />,
     );
 
-    await user.selectOptions(screen.getByLabelText("Account"), account.id);
+    const checkbox = screen.getByRole("checkbox", { name: "Cheque" });
+    expect(checkbox).toBeChecked();
+    await user.click(checkbox);
     await user.click(screen.getByRole("button", { name: "Apply filters" }));
 
-    expect(testRouter.push).toHaveBeenCalledWith(`/home?view=charts&account=${account.id}`);
-    expect(testRouter.push.mock.calls[0][0]).not.toContain("category=");
-    expect(testRouter.push.mock.calls[0][0]).not.toContain("merchant_tag=");
-    expect(testRouter.push.mock.calls[0][0]).not.toContain("direction=");
+    expect(testRouter.push).toHaveBeenCalledWith("/home?view=categories");
+    expect(testRouter.push.mock.calls[0][0]).not.toContain("account=");
   });
 
   it("preserves the selected period and clears expansion pages when filters change", async () => {
@@ -72,7 +151,32 @@ describe("overview filter form", () => {
     await user.click(screen.getByRole("button", { name: "Apply filters" }));
 
     expect(testRouter.push).toHaveBeenCalledWith(
-      `/home?mode=custom&start_date=2026-01-01&end_date=2026-01-31&category=${category.id}`,
+      `/home?view=summary&mode=custom&start_date=2026-01-01&end_date=2026-01-31&category=${category.id}`,
     );
+  });
+
+  it("disables additional account checkboxes at the selection limit", () => {
+    const accounts = Array.from({ length: 21 }, (_, index) => ({
+      ...account,
+      id: `00000000-0000-0000-0000-${String(index + 1).padStart(12, "0")}`,
+      display_name: `Account ${index + 1}`,
+    }));
+    render(
+      <FilterForm
+        accounts={accounts}
+        categories={[category]}
+        state={{
+          view: "overview",
+          mode: "salary_cycle",
+          accounts: accounts.slice(0, 20).map((item) => item.id),
+        }}
+        tags={[]}
+      />,
+    );
+
+    expect(screen.getByRole("checkbox", { name: "Account 1" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Account 1" })).toBeEnabled();
+    expect(screen.getByRole("checkbox", { name: "Account 21" })).toBeDisabled();
+    expect(screen.getByText("Up to 20 accounts can be selected.")).toBeInTheDocument();
   });
 });

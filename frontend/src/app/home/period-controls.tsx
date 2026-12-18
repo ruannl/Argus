@@ -7,8 +7,10 @@ import type {
   ReportResponse,
   SalaryCycleBoundary,
 } from "@/lib/server/backend-client";
-import { reportingHref } from "@/lib/reporting-state";
+import { canonicalAccountIds, reportingHref } from "@/lib/reporting-state";
+import { accountFilterLabel } from "@/lib/account-label";
 import FilterForm from "./filter-form";
+import { cyclesHref } from "./reporting-links";
 import type { ReportingState } from "@/lib/reporting-state";
 
 type PeriodControlsProps = {
@@ -56,8 +58,10 @@ function HiddenPeriod({
       {includePeriod && state.mode === "salary_cycle" && state.cycleStartId && includeCycleStart ? (
         <input name="cycle_start_id" type="hidden" value={state.cycleStartId} />
       ) : null}
-      {state.view === "charts" ? <input name="view" type="hidden" value="charts" /> : null}
-      {state.account ? <input name="account" type="hidden" value={state.account} /> : null}
+      {state.view !== "overview" ? <input name="view" type="hidden" value={state.view} /> : null}
+      {state.accounts && state.accounts.length > 0 ? (
+        <input name="account" type="hidden" value={state.accounts.join(",")} />
+      ) : null}
       {state.category ? <input name="category" type="hidden" value={state.category} /> : null}
       {state.merchantTag ? (
         <input name="merchant_tag" type="hidden" value={state.merchantTag} />
@@ -99,6 +103,51 @@ const PRESETS = [
   ["last_six_months", "Last 6 months"],
 ] as const;
 
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+function longDate(value: string): string {
+  const [year, month, day] = value.split("-");
+  const monthLabel = SHORT_MONTHS[Number(month) - 1];
+  if (!year || !monthLabel || !day) {
+    return value;
+  }
+  return `${day.padStart(2, "0")} ${monthLabel} ${year}`;
+}
+
+function PeriodHeading({ report }: { report: ReportResponse }) {
+  const period = report.period;
+  if (!period) {
+    return null;
+  }
+  return (
+    <section
+      className="rounded-[1.25rem] border border-line bg-surface p-3"
+      aria-label="Selected period"
+    >
+      <p className="text-sm font-semibold text-ink">
+        {period.label}: {longDate(period.start_date)} to {longDate(period.end_date)}
+        {period.is_partial ? " · Partial period" : ""}
+        {period.is_future ? " · Future period" : ""}
+        {period.is_open_salary_cycle ? " · Open cycle to date" : ""}
+      </p>
+      {period.note ? <p className="mt-1 text-xs text-muted">{period.note}</p> : null}
+    </section>
+  );
+}
+
 export default function PeriodControls({
   state,
   report,
@@ -111,7 +160,10 @@ export default function PeriodControls({
   showFilters = true,
   preserve,
 }: PeriodControlsProps) {
-  const activeAccount = accounts.find((account) => account.id === state.account);
+  const activeAccounts = canonicalAccountIds(state.accounts).map((id) => ({
+    id,
+    account: accounts.find((item) => item.id === id),
+  }));
   const activeCategory = categories.find((category) => category.id === state.category);
   const activeTag = tags.find((tag) => tag.id === state.merchantTag);
 
@@ -180,6 +232,12 @@ export default function PeriodControls({
               {label}
             </Link>
           ))}
+          <Link
+            className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-accent-soft-line bg-accent-soft px-3 py-2 text-xs font-semibold text-accent-soft-ink transition hover:border-accent-text"
+            href={cyclesHref(state)}
+          >
+            Manage salary cycles
+          </Link>
         </div>
         <form action={basePath} className="mt-3 flex flex-wrap items-end gap-2" method="get">
           <HiddenPeriod includePeriod={false} state={state} />
@@ -272,22 +330,48 @@ export default function PeriodControls({
         ) : null}
       </div>
 
+      {report ? <PeriodHeading report={report} /> : null}
+
       {showFilters && report ? (
-        <FilterForm accounts={accounts} categories={categories} state={state} tags={tags} />
+        <FilterForm
+          accounts={accounts}
+          categories={categories}
+          key={[
+            state.accounts?.join(",") ?? "",
+            state.category ?? "",
+            state.merchantTag ?? "",
+            state.direction ?? "",
+          ].join("|")}
+          state={state}
+          tags={tags}
+        />
       ) : null}
 
       <div className="flex flex-wrap gap-2" aria-label="Active filters">
-        {activeAccount ? (
-          <Link
-            className="rounded-full border border-accent-soft-line bg-accent-soft px-3 py-1 text-xs font-semibold text-accent-soft-ink"
-            href={withPreserve(
-              reportingHref({ ...state, account: undefined }, {}, basePath),
-              preserve,
-            )}
-          >
-            Account: {activeAccount.display_name} ×
-          </Link>
-        ) : null}
+        {activeAccounts.map(({ id, account: activeAccount }) => {
+          const remainingAccounts = activeAccounts
+            .map((entry) => entry.id)
+            .filter((accountId) => accountId !== id);
+          return (
+            <Link
+              className="rounded-full border border-accent-soft-line bg-accent-soft px-3 py-1 text-xs font-semibold text-accent-soft-ink"
+              href={withPreserve(
+                reportingHref(
+                  {
+                    ...state,
+                    accounts: remainingAccounts.length > 0 ? remainingAccounts : undefined,
+                  },
+                  {},
+                  basePath,
+                ),
+                preserve,
+              )}
+              key={id}
+            >
+              Account: {activeAccount ? accountFilterLabel(activeAccount) : id} ×
+            </Link>
+          );
+        })}
         {activeCategory ? (
           <Link
             className="rounded-full border border-accent-soft-line bg-accent-soft px-3 py-1 text-xs font-semibold text-accent-soft-ink"

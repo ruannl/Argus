@@ -304,7 +304,7 @@ describe("overview category breakdown", () => {
         report={groupedReport}
         starts={[]}
         state={{
-          view: "summary",
+          view: "categories",
           mode: "calendar",
           preset: "month",
           month: "2026-10",
@@ -313,7 +313,7 @@ describe("overview category breakdown", () => {
       />,
     );
 
-    expect(screen.getByText("R 300.00")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Money in by category" })).toBeInTheDocument();
     expect(screen.getByText(/Money out by expense group/)).toBeInTheDocument();
     expect(screen.getAllByText(/prior/).length).toBeGreaterThan(0);
 
@@ -410,7 +410,7 @@ describe("overview category breakdown", () => {
         report={priorOnlyReport}
         starts={[]}
         state={{
-          view: "summary",
+          view: "categories",
           mode: "calendar",
           preset: "month",
           month: "2026-12",
@@ -430,7 +430,7 @@ describe("overview category breakdown", () => {
     expect(screen.getAllByText(/R 9 024\.00/).length).toBeGreaterThan(0);
   });
 
-  it("keeps Charts flat when Summary carries a group projection", () => {
+  it("shows grouped Money out on Categories when the report carries a group projection", () => {
     const grouped = {
       ...report,
       expense_group_breakdown: {
@@ -466,7 +466,7 @@ describe("overview category breakdown", () => {
         report={grouped}
         starts={[]}
         state={{
-          view: "charts",
+          view: "categories",
           mode: "calendar",
           preset: "month",
           month: "2026-10",
@@ -475,13 +475,14 @@ describe("overview category breakdown", () => {
       />,
     );
 
-    expect(screen.queryByText(/Money out by expense group/)).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Money out by category" })).toBeInTheDocument();
-    expect(screen.getAllByText("Medical and insurance").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Groceries").length).toBeGreaterThan(0);
+    expect(screen.getByRole("heading", { name: "Money out by expense group" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Money out by category" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getAllByText("Fuel").length).toBeGreaterThan(0);
   });
 
-  it("keeps the flat Money out fallback when no group projection is returned", () => {
+  it("keeps the flat Money out ordering on Categories when no group projection is returned", () => {
     render(
       <OverviewWorkspace
         accounts={[]}
@@ -490,7 +491,7 @@ describe("overview category breakdown", () => {
         report={report}
         starts={[]}
         state={{
-          view: "summary",
+          view: "categories",
           mode: "calendar",
           preset: "month",
           month: "2026-10",
@@ -515,11 +516,33 @@ describe("overview category breakdown", () => {
       Boolean(later.compareDocumentPosition(earlier) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(follows(medical, groceries)).toBe(true);
     expect(follows(groceries, subscriptions)).toBe(true);
+  });
 
+  it("lists merchant tags in descending amount order on Tags with the overlap disclosure", () => {
+    render(
+      <OverviewWorkspace
+        accounts={[]}
+        categories={[]}
+        error={null}
+        report={report}
+        starts={[]}
+        state={{
+          view: "tags",
+          mode: "calendar",
+          preset: "month",
+          month: "2026-10",
+        }}
+        tags={[]}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: "Merchant tags" })).toBeInTheDocument();
     expect(screen.queryByText("Other tags")).not.toBeInTheDocument();
     const high = screen.getAllByText("Tag high 70")[0];
     const mid = screen.getAllByText("Tag mid 30")[0];
     const low = screen.getAllByText("Tag low 10")[0];
+    const follows = (later: Element, earlier: Element) =>
+      Boolean(later.compareDocumentPosition(earlier) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(follows(high, mid)).toBe(true);
     expect(follows(mid, low)).toBe(true);
   });

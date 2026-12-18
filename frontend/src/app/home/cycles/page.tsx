@@ -53,7 +53,7 @@ export default async function SalaryCyclesPage({
 
     const parsed = parseReportingState((await searchParams) ?? {});
     const state = parsed.error
-      ? { view: "summary" as const, mode: "salary_cycle" as const }
+      ? { view: "overview" as const, mode: "salary_cycle" as const }
       : parsed.state;
     const data = await loadReportPage(backendToken, account, state);
     if (!data.ok) {

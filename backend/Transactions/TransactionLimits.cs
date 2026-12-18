@@ -21,6 +21,8 @@ public static class TransactionLimits
 
     public const int MaxExcludedCategoryIds = 6;
 
+    public const int MaxFinancialAccountIds = 20;
+
     public const int MaxTagsPerTransaction = 100;
 
     public const int MaxOpenOperations = 5;

@@ -75,7 +75,7 @@ export default function AppShell({
   return (
     <main className="finance-workspace finance-app min-h-screen">
       <header className="finance-shell border-b border-line bg-surface">
-        <div className="finance-shell-inner mx-auto flex w-full max-w-6xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-1.5 sm:px-6 lg:px-8">
+        <div className="finance-shell-inner mx-auto flex w-full flex-wrap items-center gap-x-4 gap-y-2 px-4 py-1.5 sm:px-6 lg:px-8">
           <Link
             className="text-[0.8125rem] font-semibold tracking-[0.08em] text-ink uppercase"
             href="/home"
@@ -117,7 +117,7 @@ export default function AppShell({
       </header>
 
       <FinanceScrollRegion>
-        <div className="finance-content mx-auto w-full max-w-6xl px-4 pt-5 pb-24 sm:px-6 lg:px-8">
+        <div className="finance-content mx-auto w-full px-4 pt-5 pb-24 sm:px-6 lg:px-8">
           <header className="finance-page-heading max-w-3xl">
             <h1 className="text-ink">{title}</h1>
             {description ? <p className="mt-1 text-muted">{description}</p> : null}

@@ -27,7 +27,7 @@ test("the committed plan survives an external backend restart", async ({ page })
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page).toHaveURL(/\/home/);
 
-  await page.goto("/home?mode=calendar&preset=month_to_date");
+  await page.goto("/home?view=summary&mode=calendar&preset=month_to_date");
   const totals = page.getByRole("region", { name: "Period totals" });
   await expect(totals.getByText(state.report_money_out).first()).toBeVisible();
   await expect(totals.getByText(state.report_money_in).first()).toBeVisible();

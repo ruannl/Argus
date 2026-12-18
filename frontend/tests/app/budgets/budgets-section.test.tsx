@@ -179,7 +179,7 @@ function budgetReport(overrides: Partial<BudgetReportResponse> = {}): BudgetRepo
 }
 
 const state = {
-  view: "summary" as const,
+  view: "overview" as const,
   mode: "calendar" as const,
   preset: "month_to_date" as const,
 };
@@ -611,11 +611,11 @@ describe("Overview Budgets section", () => {
         starts={[]}
         startsError={null}
         state={{
-          view: "charts",
+          view: "categories",
           mode: "custom",
           start: "2026-11-01",
           end: "2026-11-10",
-          account,
+          accounts: [account],
           category,
           merchantTag: "untagged",
           direction: "out",
@@ -628,7 +628,7 @@ describe("Overview Budgets section", () => {
     expect(within(form).getByDisplayValue(category)).toHaveAttribute("name", "category");
     expect(within(form).getByDisplayValue("untagged")).toHaveAttribute("name", "merchant_tag");
     expect(within(form).getByDisplayValue("out")).toHaveAttribute("name", "direction");
-    expect(within(form).getByDisplayValue("charts")).toHaveAttribute("name", "view");
+    expect(within(form).getByDisplayValue("categories")).toHaveAttribute("name", "view");
     expect(within(form).queryByDisplayValue("2026-11-01")).not.toBeInTheDocument();
   });
 

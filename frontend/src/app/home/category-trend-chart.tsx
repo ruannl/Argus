@@ -76,6 +76,19 @@ export function barHeight(amount: string, maximum: string): string {
   return `${Number(clamped) / 100}%`;
 }
 
+function moneyFromCents(cents: bigint): string {
+  const whole = cents / BigInt(100);
+  const fraction = (cents % BigInt(100)).toString().padStart(2, "0");
+  return formatMoney(`${whole}.${fraction}`);
+}
+
+function axisMoneyLabels(maximum: string): readonly [string, string, string] {
+  const max = centsOf(maximum) ?? BigInt(0);
+  const positive = max > BigInt(0) ? max : BigInt(0);
+  const middle = (positive + BigInt(1)) / BigInt(2);
+  return [moneyFromCents(positive), moneyFromCents(middle), formatMoney("0.00")];
+}
+
 function selectedCategories(trend: ReportCategoryTrend, monthCount: number): SelectedCategory[] {
   const offset = Math.max(0, trend.months.length - monthCount);
   return trend.categories
@@ -295,6 +308,7 @@ export default function CategoryTrendChart({
     "0.00",
   );
   const hasData = categories.length > 0;
+  const axisLabels = axisMoneyLabels(maximum);
 
   return (
     <section
@@ -311,7 +325,7 @@ export default function CategoryTrendChart({
             {salaryCycles
               ? "Each salary cycle groups one bar per category."
               : "Each month groups one bar per category."}{" "}
-            This chart uses the selected account only; other Overview filters do not narrow it.
+            This chart uses only the account filter; other Overview filters do not narrow it.
           </p>
         </div>
         <div aria-label="Category trend range" className="flex flex-wrap gap-1" role="group">
@@ -343,36 +357,54 @@ export default function CategoryTrendChart({
             <div
               aria-hidden="true"
               className="border-b border-line pb-1"
-              style={{ minWidth: `${months.length * 4.5}rem` }}
+              style={{ minWidth: `${months.length * 4.5 + 5.5}rem` }}
             >
-              <div
-                className="grid items-end gap-2"
-                style={{ gridTemplateColumns: `repeat(${months.length}, minmax(0, 1fr))` }}
-              >
-                {months.map((month, monthIndex) => (
-                  <div key={month.start_date}>
-                    <div className="flex h-48 items-end justify-center gap-[2px]">
-                      {categories.map((category) => {
-                        const cell = category.selectedMonths[monthIndex];
-                        return (
-                          <span
-                            className="w-full max-w-6 flex-1"
-                            key={`${category.id}-${month.start_date}`}
-                            style={{
-                              backgroundColor: category.color,
-                              height: barHeight(cell.amount, maximum),
-                            }}
-                            title={`${month.label} · ${categoryLabel(category)}: ${formatMoney(cell.amount)}`}
-                          />
-                        );
-                      })}
-                    </div>
-                    <p className="mt-1 truncate text-center text-[10px] leading-4 text-muted">
-                      {month.label}
-                      {month.is_partial ? " · partial" : ""}
-                    </p>
+              <div className="flex items-start gap-2">
+                <div className="relative h-48 w-20 shrink-0 text-right text-[10px] leading-none text-muted tabular-nums">
+                  <span className="chart-axis-label absolute top-0 right-0">{axisLabels[0]}</span>
+                  <span className="chart-axis-label absolute top-1/2 right-0 -translate-y-1/2">
+                    {axisLabels[1]}
+                  </span>
+                  <span className="chart-axis-label absolute right-0 bottom-0">
+                    {axisLabels[2]}
+                  </span>
+                </div>
+                <div className="relative min-w-0 flex-1">
+                  <div className="pointer-events-none absolute inset-x-0 top-0 h-48">
+                    <span className="chart-axis-line absolute inset-x-0 top-0" />
+                    <span className="chart-axis-line absolute inset-x-0 top-1/2" />
+                    <span className="chart-axis-line absolute inset-x-0 top-full" />
                   </div>
-                ))}
+                  <div
+                    className="relative z-10 grid items-end gap-2"
+                    style={{ gridTemplateColumns: `repeat(${months.length}, minmax(0, 1fr))` }}
+                  >
+                    {months.map((month, monthIndex) => (
+                      <div key={month.start_date}>
+                        <div className="flex h-48 items-end justify-center gap-[2px]">
+                          {categories.map((category) => {
+                            const cell = category.selectedMonths[monthIndex];
+                            return (
+                              <span
+                                className="w-full max-w-6 flex-1 sm:max-w-8 xl:max-w-10 2xl:max-w-14"
+                                key={`${category.id}-${month.start_date}`}
+                                style={{
+                                  backgroundColor: category.color,
+                                  height: barHeight(cell.amount, maximum),
+                                }}
+                                title={`${month.label} · ${categoryLabel(category)}: ${formatMoney(cell.amount)}`}
+                              />
+                            );
+                          })}
+                        </div>
+                        <p className="mt-1 truncate text-center text-[10px] leading-4 text-muted">
+                          {month.label}
+                          {month.is_partial ? " · partial" : ""}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
           </div>

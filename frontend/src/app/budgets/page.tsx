@@ -47,8 +47,8 @@ function InvalidState() {
 function budgetState(state: ReportingState): ReportingState {
   return {
     ...state,
-    view: "summary",
-    account: undefined,
+    view: "overview",
+    accounts: undefined,
     category: undefined,
     merchantTag: undefined,
     direction: undefined,
