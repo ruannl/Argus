@@ -5,7 +5,7 @@ import {
   observeOperation,
 } from "@/lib/server/operational-health/observations";
 
-import { decodeOverviewContext, reportingHref } from "@/lib/reporting-state";
+import { decodeOverviewContext, parseAccountIdList, reportingHref } from "@/lib/reporting-state";
 
 import { auth } from "@/auth";
 import WorkspaceExpired from "@/components/workspace-expired";
@@ -39,6 +39,7 @@ const ALLOWED_PARAMS = new Set([
   "start_date",
   "end_date",
   "financial_account_id",
+  "financial_account_ids",
   "statement_import_id",
   "category_id",
   "merchant_tag",
@@ -113,7 +114,7 @@ function parseState(params: SearchParams): ParsedState {
     }
   }
 
-  if (params.excluded_category_ids === "") {
+  if (params.excluded_category_ids === "" || params.financial_account_ids === "") {
     return invalid();
   }
 
@@ -147,6 +148,22 @@ function parseState(params: SearchParams): ParsedState {
         return invalid();
       }
       filters[key] = item;
+    }
+  }
+
+  const financialAccountIds = value("financial_account_ids");
+  if (financialAccountIds !== undefined) {
+    if (filters.financial_account_id !== undefined) {
+      return invalid();
+    }
+    const accountIds = parseAccountIdList(financialAccountIds);
+    if (!accountIds) {
+      return invalid();
+    }
+    if (accountIds.length === 1) {
+      filters.financial_account_id = accountIds[0];
+    } else {
+      filters.financial_account_ids = accountIds;
     }
   }
 

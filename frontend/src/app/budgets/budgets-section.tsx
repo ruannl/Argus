@@ -511,7 +511,7 @@ function ComparisonBody({
             plan appears below.
           </p>
         ) : (
-          <ul className="mt-3 space-y-3">
+          <ul className="finance-budget-grid mt-3">
             {comparison.planned_rows.map((row) => (
               <PlannedRow
                 comparison={comparison}
@@ -538,7 +538,7 @@ function ComparisonBody({
             No recorded or suggested Expense activity outside the plan.
           </p>
         ) : (
-          <ul className="mt-2 space-y-2">
+          <ul className="finance-budget-grid mt-2">
             {comparison.unplanned_expense_rows.map((row) => (
               <UnplannedRow
                 addPendingId={addPendingId}
@@ -987,7 +987,7 @@ function BudgetPlanEditor({
                 .
               </p>
             ) : (
-              <ul className="mt-3 space-y-3">
+              <ul className="finance-budget-grid mt-3">
                 {snapshot.categories.map((category) => {
                   const inputId = `budget-amount-${category.category_id}`;
                   const isCleared = cleared.has(category.category_id);
@@ -1121,8 +1121,10 @@ function BudgetPlanEditor({
 function BudgetChoicesHidden({ state }: { state: ReportingState }) {
   return (
     <>
-      {state.view === "charts" ? <input name="view" type="hidden" value="charts" /> : null}
-      {state.account ? <input name="account" type="hidden" value={state.account} /> : null}
+      {state.view !== "overview" ? <input name="view" type="hidden" value={state.view} /> : null}
+      {state.accounts && state.accounts.length > 0 ? (
+        <input name="account" type="hidden" value={state.accounts.join(",")} />
+      ) : null}
       {state.category ? <input name="category" type="hidden" value={state.category} /> : null}
       {state.merchantTag ? (
         <input name="merchant_tag" type="hidden" value={state.merchantTag} />
@@ -1513,7 +1515,7 @@ export default function BudgetsSection({
           ) : (
             <>
               <PeriodLine comparison={budget.comparison!} />
-              {state.account || state.category || state.merchantTag || state.direction ? (
+              {state.accounts?.length || state.category || state.merchantTag || state.direction ? (
                 <p className="mt-1 rounded-xl border border-line bg-page p-2 text-xs leading-5 text-muted">
                   Overview filters are active, but they do not affect this comparison or its
                   transaction links.

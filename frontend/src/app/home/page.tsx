@@ -95,7 +95,7 @@ export default async function HomePage({
         <AppShell
           account={account}
           activeNav="overview"
-          description="Summary and charts built from your imported statements."
+          description="Spending trends and report sections built from your imported statements."
           title="Overview"
           transactionHealth={null}
         >
@@ -142,7 +142,7 @@ export default async function HomePage({
         <AppShell
           account={reportResult.account}
           activeNav="overview"
-          description="Summary and charts built from your imported statements, with a path to every matching transaction."
+          description="Spending trends, totals and breakdowns built from your imported statements, with a path to every matching transaction."
           title="Overview"
           transactionHealth={reportResult.report.transaction_health}
         >
@@ -166,7 +166,7 @@ export default async function HomePage({
       <AppShell
         account={account}
         activeNav="overview"
-        description="Summary and charts built from your imported statements."
+        description="Spending trends and report sections built from your imported statements."
         title="Overview"
         transactionHealth={null}
       >

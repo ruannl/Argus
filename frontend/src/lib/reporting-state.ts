@@ -5,11 +5,20 @@
  * rather than silently broadened to a default report.
  */
 
-export const REPORTING_VIEWS = ["summary", "charts"] as const;
+export const REPORTING_VIEWS = [
+  "overview",
+  "summary",
+  "categories",
+  "tags",
+  "trends",
+  "diagnostics",
+] as const;
 export type ReportingView = (typeof REPORTING_VIEWS)[number];
 
 export const REPORTING_MODES = ["salary_cycle", "calendar", "custom"] as const;
 export type ReportingMode = (typeof REPORTING_MODES)[number];
+
+export const MAX_ACCOUNT_FILTERS = 20;
 
 export const CALENDAR_PRESETS = [
   "month_to_date",
@@ -23,7 +32,7 @@ export type CalendarPreset = (typeof CALENDAR_PRESETS)[number];
 export type ReportingDirection = "in" | "out" | "zero";
 
 export type ReportingFilter = {
-  account?: string;
+  accounts?: string[];
   category?: string;
   merchantTag?: string;
   direction?: ReportingDirection;
@@ -37,7 +46,7 @@ export type ReportingState = {
   start?: string;
   end?: string;
   cycleStartId?: string;
-  account?: string;
+  accounts?: string[];
   category?: string;
   merchantTag?: string;
   direction?: ReportingDirection;
@@ -93,6 +102,42 @@ export function isRealDate(value: string): boolean {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+/**
+ * Parses the comma-separated account selection URL form. Values are sorted and
+ * lowercased so repeated, malformed, or over-limit selections fail closed
+ * instead of broadening to another report.
+ */
+export function parseAccountIdList(raw: string): string[] | null {
+  if (raw === "") {
+    return null;
+  }
+  const parts = raw.split(",");
+  if (parts.length === 0 || parts.length > MAX_ACCOUNT_FILTERS) {
+    return null;
+  }
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const part of parts) {
+    if (!isUuid(part)) {
+      return null;
+    }
+    const lower = part.toLowerCase();
+    if (seen.has(lower)) {
+      return null;
+    }
+    seen.add(lower);
+    normalized.push(lower);
+  }
+  return normalized.sort();
+}
+
+export function canonicalAccountIds(accounts: readonly string[] | undefined): string[] {
+  if (!accounts || accounts.length === 0) {
+    return [];
+  }
+  return [...new Set(accounts.map((id) => id.toLowerCase()))].sort();
+}
+
 export function isRealMonth(value: string): boolean {
   if (!MONTH_PATTERN.test(value)) {
     return false;
@@ -102,7 +147,7 @@ export function isRealMonth(value: string): boolean {
   return Number.isInteger(year) && year >= 1 && year <= 9999 && month >= 1 && month <= 12;
 }
 
-export function defaultReportingState(view: ReportingView = "summary"): ReportingState {
+export function defaultReportingState(view: ReportingView = "overview"): ReportingState {
   return { view, mode: "salary_cycle" };
 }
 
@@ -114,7 +159,7 @@ export function parseReportingState(
   params: Record<string, string | string[] | undefined>,
   options: { defaultView?: ReportingView } = {},
 ): ParsedReportingState {
-  const fallbackView = options.defaultView ?? "summary";
+  const fallbackView = options.defaultView ?? "overview";
 
   for (const [key, value] of Object.entries(params)) {
     if (!ALLOWED_KEYS.has(key)) {
@@ -203,10 +248,11 @@ export function parseReportingState(
 
   const account = value("account");
   if (account !== undefined) {
-    if (!isUuid(account)) {
+    const accounts = parseAccountIdList(account);
+    if (!accounts) {
       return invalid(view);
     }
-    state.account = account;
+    state.accounts = accounts;
   }
 
   const category = value("category");
@@ -261,8 +307,8 @@ export function parseReportingState(
 
 export function reportingSearchParams(state: ReportingState): URLSearchParams {
   const params = new URLSearchParams();
-  if (state.view === "charts") {
-    params.set("view", "charts");
+  if (state.view !== "overview") {
+    params.set("view", state.view);
   }
   if (state.mode !== "salary_cycle") {
     params.set("mode", state.mode);
@@ -280,7 +326,8 @@ export function reportingSearchParams(state: ReportingState): URLSearchParams {
     if (state.start) params.set("start_date", state.start);
     if (state.end) params.set("end_date", state.end);
   }
-  if (state.account) params.set("account", state.account);
+  const accounts = canonicalAccountIds(state.accounts);
+  if (accounts.length > 0) params.set("account", accounts.join(","));
   if (state.category) params.set("category", state.category);
   if (state.merchantTag) params.set("merchant_tag", state.merchantTag);
   if (state.direction) params.set("direction", state.direction);
@@ -312,9 +359,11 @@ export function reportingStateKey(state: ReportingState): string {
 }
 
 /** A stable focus descriptor for the report request body. */
-export function reportingFilters(state: ReportingState): Record<string, string> {
-  const filters: Record<string, string> = {};
-  if (state.account) filters.financial_account_id = state.account;
+export function reportingFilters(state: ReportingState): Record<string, string | string[]> {
+  const filters: Record<string, string | string[]> = {};
+  const accounts = canonicalAccountIds(state.accounts);
+  if (accounts.length === 1) filters.financial_account_id = accounts[0];
+  else if (accounts.length > 1) filters.financial_account_ids = accounts;
   if (state.category) filters.category_id = state.category;
   if (state.merchantTag) filters.merchant_tag = state.merchantTag;
   if (state.direction) filters.direction = state.direction;
@@ -356,7 +405,10 @@ export function encodeOverviewContext(
       start: state.start,
       end: state.end,
       cycleStartId: state.cycleStartId,
-      account: state.account,
+      accounts:
+        state.accounts && state.accounts.length > 0
+          ? canonicalAccountIds(state.accounts)
+          : undefined,
       category: state.category,
       merchantTag: state.merchantTag,
       direction: state.direction,
@@ -412,7 +464,6 @@ export function decodeOverviewContext(
       start: "start_date",
       end: "end_date",
       cycleStartId: "cycle_start_id",
-      account: "account",
       category: "category",
       merchantTag: "merchant_tag",
       direction: "direction",
@@ -422,6 +473,26 @@ export function decodeOverviewContext(
       if (typeof item === "string" && item.length > 0) {
         params[key] = item;
       }
+    }
+    const rawAccounts = raw.accounts;
+    const legacyAccount = raw.account;
+    if (rawAccounts !== undefined) {
+      if (legacyAccount !== undefined) {
+        return null;
+      }
+      if (
+        !Array.isArray(rawAccounts) ||
+        rawAccounts.length === 0 ||
+        rawAccounts.some((item) => typeof item !== "string")
+      ) {
+        return null;
+      }
+      params.account = rawAccounts.join(",");
+    } else if (legacyAccount !== undefined) {
+      if (typeof legacyAccount !== "string" || legacyAccount.length === 0) {
+        return null;
+      }
+      params.account = legacyAccount;
     }
     const decoded = parseReportingState(params);
     return decoded.error === null ? { state: decoded.state, surface } : null;

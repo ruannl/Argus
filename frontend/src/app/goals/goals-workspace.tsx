@@ -627,7 +627,7 @@ export default function GoalsWorkspace({
             : "No active goals yet. Create one below, or restore an archived goal."}
         </p>
       ) : (
-        <div className="mt-4 grid gap-4">
+        <div className="finance-goal-grid mt-4">
           {displayItems.map((goal) => (
             <GoalCard
               busy={busy}

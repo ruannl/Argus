@@ -6,7 +6,7 @@ import type {
   ReportExpenseGroupCategory,
   ReportResponse,
 } from "@/lib/server/backend-client";
-import type { ReportingState } from "@/lib/reporting-state";
+import type { ReportingState, ReportingView } from "@/lib/reporting-state";
 import { reportingHref } from "@/lib/reporting-state";
 import { compareMoneyDescending, formatMoney } from "@/lib/money-format";
 
@@ -58,54 +58,32 @@ function Amount({ value }: { value: string }) {
   return <span className="tabular-nums">{formatMoney(value)}</span>;
 }
 
-function PeriodHeading({ report }: { report: ReportResponse }) {
-  if (!report.period) {
-    return null;
-  }
-  return (
-    <section
-      className="mt-5 rounded-[1.25rem] border border-line bg-surface p-3"
-      aria-label="Selected period"
-    >
-      <p className="text-sm font-semibold text-ink">
-        {report.period.label}: {report.period.start_date} to {report.period.end_date}
-        {report.period.is_partial ? " · Partial period" : ""}
-        {report.period.is_future ? " · Future period" : ""}
-        {report.period.is_open_salary_cycle ? " · Open cycle to date" : ""}
-      </p>
-      {report.period.note ? <p className="mt-1 text-xs text-muted">{report.period.note}</p> : null}
-    </section>
-  );
-}
-
 function ViewTabs({ state }: { state: ReportingState }) {
-  const tabs = [
-    ["summary", "Summary"],
-    ["charts", "Charts"],
-  ] as const;
+  const tabs: ReadonlyArray<{ view: ReportingView; label: string }> = [
+    { view: "overview", label: "Overview" },
+    { view: "summary", label: "Summary" },
+    { view: "categories", label: "Categories" },
+    { view: "tags", label: "Tags" },
+    { view: "trends", label: "Trends" },
+    { view: "diagnostics", label: "Diagnostics" },
+  ];
 
   return (
     <nav aria-label="Overview views" className="finance-tabs mt-5">
-      {tabs.map(([view, label]) => (
+      {tabs.map((tab) => (
         <Link
-          aria-current={state.view === view ? "page" : undefined}
+          aria-current={state.view === tab.view ? "page" : undefined}
           className={
-            state.view === view
+            state.view === tab.view
               ? "rounded-full bg-ink px-4 py-2 text-sm font-semibold text-page"
               : "rounded-full px-4 py-2 text-sm font-semibold text-muted transition hover:bg-elevated hover:text-ink"
           }
-          href={reportingHref(state, { view })}
-          key={view}
+          href={reportingHref(state, { view: tab.view })}
+          key={tab.view}
         >
-          {label}
+          {tab.label}
         </Link>
       ))}
-      <Link
-        className="rounded-full px-4 py-2 text-sm font-semibold text-muted transition hover:bg-elevated hover:text-ink"
-        href={cyclesHref(state)}
-      >
-        Salary cycles
-      </Link>
     </nav>
   );
 }
@@ -211,7 +189,7 @@ function StatusPanel({ state, report }: { state: ReportingState; report: ReportR
       <section className="mt-6 rounded-[1.75rem] border border-line bg-surface p-6 card-shadow">
         <h2 className="text-2xl font-semibold text-ink">No transactions match these filters</h2>
         <p className="mt-2 max-w-2xl text-sm leading-7 text-muted">
-          The period has imported data, but none of it matches the selected account, category, tag
+          The period has imported data, but none of it matches the selected accounts, category, tag
           or direction.
         </p>
         <Link
@@ -721,7 +699,7 @@ function CategoryBars({ report, state }: { report: ReportResponse; state: Report
     ) {
       return null;
     }
-    if (name === "money_out" && state.view === "summary" && report.expense_group_breakdown) {
+    if (name === "money_out" && report.expense_group_breakdown) {
       return (
         <GroupedMoneyOutCard breakdown={report.expense_group_breakdown} key={name} state={state} />
       );
@@ -847,15 +825,7 @@ function CategoryBars({ report, state }: { report: ReportResponse; state: Report
   );
 }
 
-function TagBars({
-  report,
-  state,
-  visual,
-}: {
-  report: ReportResponse;
-  state: ReportingState;
-  visual: boolean;
-}) {
+function TagBars({ report, state }: { report: ReportResponse; state: ReportingState }) {
   const breakdown = report.tags;
   if (!breakdown) {
     return null;
@@ -896,11 +866,9 @@ function TagBars({
                   <Amount value={rank.amount} />
                 </span>
               </div>
-              {visual ? (
-                <div aria-hidden="true" className="mt-1 h-2 rounded-full bg-elevated">
-                  <div className="h-2 rounded-full bg-accent" style={percentStyle(rank.share)} />
-                </div>
-              ) : null}
+              <div aria-hidden="true" className="mt-1 h-2 rounded-full bg-elevated">
+                <div className="h-2 rounded-full bg-accent" style={percentStyle(rank.share)} />
+              </div>
               <div className="mt-1 flex flex-wrap justify-between gap-2 text-xs text-muted">
                 <span>
                   {rank.count} tagged {rank.count === 1 ? "transaction" : "transactions"}
@@ -1241,6 +1209,8 @@ export default function OverviewWorkspace({
   budgetErrorKind = null,
   error,
 }: OverviewWorkspaceProps) {
+  const ready = report.status === "ready" && report.current !== null;
+
   return (
     <TrendRangeProvider>
       <div>
@@ -1254,9 +1224,6 @@ export default function OverviewWorkspace({
             {startsError}
           </p>
         ) : null}
-        {report.category_trend ? (
-          <CategoryTrendChart state={state} trend={report.category_trend} />
-        ) : null}
         <PeriodControls
           accounts={accounts}
           categories={categories}
@@ -1266,33 +1233,38 @@ export default function OverviewWorkspace({
           tags={tags}
           today={report.today}
         />
-        <BudgetSummaryCard budget={budget} errorKind={budgetErrorKind} state={state} />
-        {report.status === "ready" && report.current ? (
+
+        {!ready ? <StatusPanel report={report} state={state} /> : null}
+
+        {state.view === "overview" ? (
+          report.category_trend ? (
+            <CategoryTrendChart state={state} trend={report.category_trend} />
+          ) : null
+        ) : null}
+
+        {state.view === "summary" ? (
           <>
-            <PeriodHeading report={report} />
-            <CoveragePanel report={report} state={state} />
-            <MoneyCards report={report} state={state} />
-            <HiddenAndExcluded report={report} state={state} />
+            {report.current ? <CoveragePanel report={report} state={state} /> : null}
+            {report.current ? <MoneyCards report={report} state={state} /> : null}
+            <BudgetSummaryCard budget={budget} errorKind={budgetErrorKind} state={state} />
             <ComparisonSummary report={report} state={state} />
-            <CategoryBars report={report} state={state} />
-            <TagBars report={report} state={state} visual={state.view === "charts"} />
-            <TrendPanel report={report} state={state} />
+            <MetricDictionary />
           </>
-        ) : (
-          <>
-            {report.period ? <PeriodHeading report={report} /> : null}
-            <StatusPanel report={report} state={state} />
-            {report.current ? (
-              <>
-                <CoveragePanel report={report} state={state} />
-                <MoneyCards report={report} state={state} />
-                <HiddenAndExcluded report={report} state={state} />
-                <ComparisonSummary report={report} state={state} />
-              </>
-            ) : null}
-          </>
-        )}
-        <MetricDictionary />
+        ) : null}
+
+        {state.view === "categories" && ready && report.categories ? (
+          <CategoryBars report={report} state={state} />
+        ) : null}
+
+        {state.view === "tags" && ready && report.tags ? (
+          <TagBars report={report} state={state} />
+        ) : null}
+
+        {state.view === "trends" && ready ? <TrendPanel report={report} state={state} /> : null}
+
+        {state.view === "diagnostics" && report.current ? (
+          <HiddenAndExcluded report={report} state={state} />
+        ) : null}
       </div>
     </TrendRangeProvider>
   );

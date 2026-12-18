@@ -48,13 +48,17 @@ public sealed record TransactionFilter(string? Search,
                                        string? Direction,
                                        TransactionVisibility Visibility,
                                        string? CalculationScope = null,
-                                       Guid[]? ExcludedCategoryIds = null)
+                                       Guid[]? ExcludedCategoryIds = null,
+                                       Guid[]? FinancialAccountIds = null)
 {
     public static TransactionFilter Default { get; } = new(
         null, null, null, null, null, null, null, false, null, null, null, TransactionVisibility.Visible);
 
     public Guid[] NormalizedExcludedCategoryIds =>
         ExcludedCategoryIds is null ? [] : ExcludedCategoryIds.Order().ToArray();
+
+    public Guid[] NormalizedFinancialAccountIds =>
+        FinancialAccountIds is null ? [] : FinancialAccountIds.Order().ToArray();
 
     public string Canonical()
     {
@@ -88,6 +92,10 @@ public sealed record TransactionFilter(string? Search,
         if (NormalizedExcludedCategoryIds.Length > 0)
         {
             parts.Add($"excluded_categories={string.Join(',', NormalizedExcludedCategoryIds.Select(id => id.ToString("N")))}");
+        }
+        if (NormalizedFinancialAccountIds.Length > 0)
+        {
+            parts.Add($"accounts={string.Join(',', NormalizedFinancialAccountIds.Select(id => id.ToString("N")))}");
         }
 
         return string.Join('|', parts);
@@ -376,7 +384,34 @@ public static class TransactionRequestParser
             return false;
         }
 
-        filter = new TransactionFilter(search, startDate, endDate, request.FinancialAccountId, request.StatementImportId, request.CategoryId, merchantTagId, untagged, request.CategoryConfirmed, request.CategoryKind, request.Direction, visibility.Value, request.CalculationScope, excludedCategoryIds);
+        if (request.FinancialAccountId is not null && request.FinancialAccountIds is not null)
+        {
+            return false;
+        }
+
+        Guid? financialAccountId = request.FinancialAccountId;
+        Guid[] financialAccountIds = [];
+        if (request.FinancialAccountIds is not null)
+        {
+            if (request.FinancialAccountIds.Length is 0 or > TransactionLimits.MaxFinancialAccountIds ||
+                request.FinancialAccountIds.Any(id => id == Guid.Empty) ||
+                request.FinancialAccountIds.Distinct().Count() != request.FinancialAccountIds.Length)
+            {
+                return false;
+            }
+
+            Guid[] ordered = request.FinancialAccountIds.Order().ToArray();
+            if (ordered.Length == 1)
+            {
+                financialAccountId = ordered[0];
+            }
+            else
+            {
+                financialAccountIds = ordered;
+            }
+        }
+
+        filter = new TransactionFilter(search, startDate, endDate, financialAccountId, request.StatementImportId, request.CategoryId, merchantTagId, untagged, request.CategoryConfirmed, request.CategoryKind, request.Direction, visibility.Value, request.CalculationScope, excludedCategoryIds, financialAccountIds.Length > 0 ? financialAccountIds : null);
 
         return true;
     }
@@ -521,7 +556,8 @@ public sealed record TransactionFiltersRequest(string? Search,
                                                string? Direction,
                                                string? Visibility,
                                                string? CalculationScope = null,
-                                               Guid[]? ExcludedCategoryIds = null);
+                                               Guid[]? ExcludedCategoryIds = null,
+                                               Guid[]? FinancialAccountIds = null);
 
 public sealed record TransactionQueryRequest(TransactionFiltersRequest? Filters,
                                              int? Page,

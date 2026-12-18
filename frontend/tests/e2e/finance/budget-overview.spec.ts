@@ -85,6 +85,7 @@ test("offers supported choices for an unsupported period without changing dates 
 test("keeps Overview and Budgets independent when only one read fails", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 900 });
   await login(page, "budget-error");
+  await page.goto("/home?view=summary");
 
   // A failed budget read leaves the Overview report and its period controls intact.
   await expect(
@@ -114,6 +115,7 @@ test("keeps Overview and Budgets independent when only one read fails", async ({
 test("summarises the plan on the Overview and links to the full page", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 900 });
   await login(page);
+  await page.goto("/home?view=summary");
 
   const card = page.getByRole("region", { name: "Budgets" });
   await expect(card.getByRole("heading", { name: "Budgets" })).toBeVisible();
@@ -127,14 +129,14 @@ test("summarises the plan on the Overview and links to the full page", async ({ 
 
 test("keeps the Overview selection through the Budgets return context", async ({ page }) => {
   await login(page);
-  await page.goto("/home?mode=calendar&preset=previous_month");
+  await page.goto("/home?view=summary&mode=calendar&preset=previous_month");
 
   await page.getByRole("link", { name: "Open Budgets" }).click();
   await expect(page).toHaveURL(/\/budgets\?mode=calendar&preset=month_to_date/);
   await expect(page).toHaveURL(/overview_context=/);
 
   await page.getByRole("link", { name: "Overview" }).click();
-  await expect(page).toHaveURL(/\/home\?mode=calendar&preset=previous_month/);
+  await expect(page).toHaveURL(/\/home\?view=summary&mode=calendar&preset=previous_month/);
   await expect(page).not.toHaveURL(/overview_context=/);
 });
 

@@ -527,8 +527,12 @@ for (const theme of ["light", "dark"] as const) {
           foreground: style.color,
         };
       });
-      expect(primaryColors.background).toBe("rgb(154, 194, 255)");
-      expect(primaryColors.foreground).toBe("rgb(11, 33, 69)");
+      expect(primaryColors.background).toBe(
+        theme === "light" ? "rgb(37, 99, 216)" : "rgb(154, 194, 255)",
+      );
+      expect(primaryColors.foreground).toBe(
+        theme === "light" ? "rgb(255, 255, 255)" : "rgb(11, 33, 69)",
+      );
       expect(
         contrastRatio(primaryColors.foreground, primaryColors.background),
       ).toBeGreaterThanOrEqual(4.5);
@@ -562,8 +566,12 @@ for (const theme of ["light", "dark"] as const) {
             foreground: style.color,
           };
         });
-        expect(buttonColors.background).toBe("rgb(154, 194, 255)");
-        expect(buttonColors.foreground).toBe("rgb(11, 33, 69)");
+        expect(buttonColors.background).toBe(
+          theme === "light" ? "rgb(37, 99, 216)" : "rgb(154, 194, 255)",
+        );
+        expect(buttonColors.foreground).toBe(
+          theme === "light" ? "rgb(255, 255, 255)" : "rgb(11, 33, 69)",
+        );
         expect(
           contrastRatio(buttonColors.foreground, buttonColors.background),
         ).toBeGreaterThanOrEqual(4.5);
@@ -637,7 +645,7 @@ for (const theme of ["light", "dark"] as const) {
     expect(linkFocus.outlineStyle).toBe("solid");
     expect(linkFocus.outlineWidth).toBe("3px");
     expect(linkFocus.outlineColor).toBe(
-      theme === "light" ? "rgb(41, 82, 140)" : "rgb(154, 194, 255)",
+      theme === "light" ? "rgb(26, 86, 176)" : "rgb(154, 194, 255)",
     );
     expect(contrastRatio(linkFocus.outlineColor, linkFocus.pageSurface)).toBeGreaterThanOrEqual(3);
 
@@ -664,7 +672,7 @@ for (const theme of ["light", "dark"] as const) {
     expect(inputFocus.outlineStyle).toBe("solid");
     expect(inputFocus.outlineWidth).toBe("3px");
     expect(inputFocus.outlineColor).toBe(
-      theme === "light" ? "rgb(41, 82, 140)" : "rgb(154, 194, 255)",
+      theme === "light" ? "rgb(26, 86, 176)" : "rgb(154, 194, 255)",
     );
     expect(contrastRatio(inputFocus.outlineColor, inputFocus.surface)).toBeGreaterThanOrEqual(3);
   });

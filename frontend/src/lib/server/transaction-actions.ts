@@ -3,6 +3,8 @@
 import "server-only";
 import { markOperationFailure, observeOperation } from "./operational-health/observations";
 
+import { MAX_ACCOUNT_FILTERS } from "@/lib/reporting-state";
+
 import { revalidatePath } from "next/cache";
 
 import { auth } from "@/auth";
@@ -98,6 +100,7 @@ function validFilters(value: unknown): value is TransactionFilters {
     "start_date",
     "end_date",
     "financial_account_id",
+    "financial_account_ids",
     "statement_import_id",
     "category_id",
     "merchant_tag",
@@ -135,6 +138,25 @@ function validFilters(value: unknown): value is TransactionFilters {
   }
   for (const key of ["financial_account_id", "statement_import_id", "category_id"]) {
     if (filters[key] !== undefined && !isUuid(filters[key])) {
+      return false;
+    }
+  }
+  if (filters.financial_account_id !== undefined && filters.financial_account_ids !== undefined) {
+    return false;
+  }
+  if (filters.financial_account_ids !== undefined) {
+    const accountIds = filters.financial_account_ids;
+    if (
+      !Array.isArray(accountIds) ||
+      accountIds.length === 0 ||
+      accountIds.length > MAX_ACCOUNT_FILTERS
+    ) {
+      return false;
+    }
+    if (
+      accountIds.some((id) => !isUuid(id)) ||
+      new Set(accountIds.map((id) => id.toLowerCase())).size !== accountIds.length
+    ) {
       return false;
     }
   }
@@ -184,12 +206,17 @@ function validFilters(value: unknown): value is TransactionFilters {
 }
 
 function normalizedFilters(filters: TransactionFilters): TransactionFilters {
-  if (!filters.excluded_category_ids?.length) {
+  if (!filters.excluded_category_ids?.length && !filters.financial_account_ids?.length) {
     return filters;
   }
   return {
     ...filters,
-    excluded_category_ids: [...filters.excluded_category_ids].sort(),
+    ...(filters.excluded_category_ids?.length
+      ? { excluded_category_ids: [...filters.excluded_category_ids].sort() }
+      : {}),
+    ...(filters.financial_account_ids?.length
+      ? { financial_account_ids: [...filters.financial_account_ids].sort() }
+      : {}),
   };
 }
 

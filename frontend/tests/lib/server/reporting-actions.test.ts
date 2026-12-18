@@ -115,11 +115,11 @@ describe("reporting server actions", () => {
     vi.mocked(loadReportForState).mockResolvedValue({ ok: true, value: report });
 
     const result = await loadReportAction({
-      view: "charts",
+      view: "categories",
       mode: "custom",
       start: "2026-01-01",
       end: "2026-01-31",
-      account: "11111111-1111-1111-1111-111111111111",
+      accounts: ["11111111-1111-1111-1111-111111111111"],
     });
 
     expect(result.ok).toBe(true);
@@ -127,14 +127,42 @@ describe("reporting server actions", () => {
     expect(loadReportForState).toHaveBeenCalledWith(
       "backend-token",
       {
-        view: "charts",
+        view: "categories",
         mode: "custom",
         start: "2026-01-01",
         end: "2026-01-31",
-        account: "11111111-1111-1111-1111-111111111111",
+        accounts: ["11111111-1111-1111-1111-111111111111"],
       },
       {},
     );
+  });
+
+  it("normalizes multiple accounts and rejects a malformed account list", async () => {
+    signedIn();
+    vi.mocked(loadReportForState).mockResolvedValue({ ok: true, value: report });
+    const accountA = "11111111-1111-1111-1111-111111111111";
+    const accountB = "22222222-2222-2222-2222-222222222222";
+
+    const result = await loadReportAction({
+      view: "overview",
+      mode: "salary_cycle",
+      accounts: [accountB, accountA],
+    });
+
+    expect(result.ok).toBe(true);
+    expect(loadReportForState).toHaveBeenCalledWith(
+      "backend-token",
+      { view: "overview", mode: "salary_cycle", accounts: [accountA, accountB] },
+      {},
+    );
+
+    await expect(
+      loadReportAction({
+        view: "overview",
+        mode: "salary_cycle",
+        accounts: "not-an-array" as never,
+      }),
+    ).resolves.toMatchObject({ ok: false, kind: "invalid_request" });
   });
 
   it("rejects a broadening or malformed state instead of defaulting", async () => {

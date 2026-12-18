@@ -69,17 +69,205 @@ test("finance workspace loads the bundled Inter variable font", async ({ page })
   expect(loaded).toBe(true);
 });
 
+test("wide desktop workspace expands the frame without overflow", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await login(page, "light");
+  await page.goto("/transactions");
+  await expect(page.getByRole("table", { name: "Matching transactions" })).toBeVisible();
+
+  for (const [width, minimumContentWidth] of [
+    [1440, 1200],
+    [1920, 1600],
+    [2560, 1900],
+  ] as const) {
+    await page.setViewportSize({ width, height: 1000 });
+    await expect(page.getByRole("table", { name: "Matching transactions" })).toBeVisible();
+    const frame = await page.evaluate(() => {
+      const content = document.querySelector(".finance-content")?.getBoundingClientRect();
+      const shellInner = document.querySelector(".finance-shell-inner")?.getBoundingClientRect();
+      return {
+        contentWidth: content?.width ?? 0,
+        shellInnerWidth: shellInner?.width ?? 0,
+        documentWidth: document.documentElement.scrollWidth,
+        viewportWidth: window.innerWidth,
+      };
+    });
+    expect(frame.contentWidth).toBeGreaterThanOrEqual(minimumContentWidth);
+    expect(Math.abs(frame.contentWidth - frame.shellInnerWidth)).toBeLessThanOrEqual(1);
+    expect(frame.documentWidth).toBeLessThanOrEqual(frame.viewportWidth);
+    await fits(page);
+  }
+
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/home?mode=calendar&preset=month_to_date");
+  const views = page.getByRole("navigation", { name: "Overview views" });
+  const overviewTab = views.getByRole("link", { name: "Overview", exact: true });
+  await expect(overviewTab).toHaveAttribute("aria-current", "page");
+  const tabContrast = await overviewTab.evaluate((element) => {
+    const parse = (value: string) => (value.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+    const luminance = (values: number[]) =>
+      values
+        .map((value) => {
+          const channel = value / 255;
+          return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        })
+        .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+    const tabBackground = luminance(parse(getComputedStyle(element).backgroundColor));
+    const pageBackground = luminance(
+      parse(getComputedStyle(document.querySelector(".finance-workspace")!).backgroundColor),
+    );
+    const lighter = Math.max(tabBackground, pageBackground);
+    const darker = Math.min(tabBackground, pageBackground);
+    return (lighter + 0.05) / (darker + 0.05);
+  });
+  expect(tabContrast).toBeGreaterThanOrEqual(3);
+});
+
+test("Overview tabs separate report sections and salary cycles leave the tab row", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await login(page, "light");
+  await page.goto("/home?mode=calendar&preset=month_to_date");
+
+  const views = page.getByRole("navigation", { name: "Overview views" });
+  await expect(views.getByRole("link", { name: "Overview", exact: true })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(views.getByRole("link", { name: "Charts", exact: true })).toHaveCount(0);
+  await expect(views.getByRole("link", { name: "Salary cycles", exact: true })).toHaveCount(0);
+  const periodPanel = page.getByRole("region", { name: "Selected period" });
+  await expect(periodPanel).toContainText("01 Nov 2026 to 21 Nov 2026");
+  const overviewAccountFilter = page.getByRole("group", { name: "Account" });
+  await expect(
+    overviewAccountFilter.getByRole("checkbox", {
+      name: "Synthetic everyday account — Example institution",
+    }),
+  ).toBeVisible();
+  await expect(page.getByRole("region", { name: "Category spending trend" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Period totals" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Manage salary cycles" })).toHaveAttribute(
+    "href",
+    /\/home\/cycles/,
+  );
+
+  await views.getByRole("link", { name: "Summary", exact: true }).click();
+  await expect(page).toHaveURL(/view=summary/);
+  await expect(periodPanel).toContainText("01 Nov 2026 to 21 Nov 2026");
+  await expect(page.getByRole("region", { name: "Period totals" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Budgets" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Category spending trend" })).toHaveCount(0);
+
+  await views.getByRole("link", { name: "Categories", exact: true }).click();
+  await expect(page).toHaveURL(/view=categories/);
+  await expect(periodPanel).toContainText("01 Nov 2026 to 21 Nov 2026");
+  await expect(page.getByRole("region", { name: "Category breakdown" })).toBeVisible();
+
+  await views.getByRole("link", { name: "Tags", exact: true }).click();
+  await expect(page).toHaveURL(/view=tags/);
+  await expect(periodPanel).toContainText("01 Nov 2026 to 21 Nov 2026");
+  await expect(views.getByRole("link", { name: "Tags", exact: true })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(page.getByRole("region", { name: "Category breakdown" })).toHaveCount(0);
+
+  await views.getByRole("link", { name: "Trends", exact: true }).click();
+  await expect(page).toHaveURL(/view=trends/);
+  await expect(periodPanel).toContainText("01 Nov 2026 to 21 Nov 2026");
+  await expect(page.getByRole("region", { name: "Trend", exact: true })).toBeVisible();
+
+  await views.getByRole("link", { name: "Diagnostics", exact: true }).click();
+  await expect(page).toHaveURL(/view=diagnostics/);
+  await expect(periodPanel).toContainText("01 Nov 2026 to 21 Nov 2026");
+  await expect(
+    page.getByRole("region", { name: "Hidden, transfer and excluded diagnostics" }),
+  ).toBeVisible();
+
+  await page.getByRole("link", { name: "Manage salary cycles" }).click();
+  await expect(page).toHaveURL(/\/home\/cycles\?.*view=diagnostics/);
+  await expect(page.getByRole("heading", { level: 1, name: "Salary cycles" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Back to Overview" })).toHaveAttribute(
+    "href",
+    /view=diagnostics/,
+  );
+});
+
+test("Overview account checkboxes filter multiple accounts and feed transaction drill-downs", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await login(page, "light");
+  await page.goto("/home?mode=calendar&preset=month_to_date");
+
+  const accountFilter = page.getByRole("group", { name: "Account" });
+  const everyday = accountFilter.getByRole("checkbox", {
+    name: "Synthetic everyday account — Example institution",
+  });
+  const savings = accountFilter.getByRole("checkbox", { name: "Synthetic savings account" });
+  const archived = accountFilter.getByRole("checkbox", {
+    name: "Synthetic archive account — Old institution (archived)",
+  });
+  await expect(everyday).toBeVisible();
+  await expect(archived).not.toBeChecked();
+
+  await savings.check();
+  await everyday.check();
+  await page.getByRole("button", { name: "Apply filters" }).click();
+
+  const both = [ids.account, ids.accountB].sort().join(",");
+  await expect.poll(() => new URL(page.url()).searchParams.get("account")).toBe(both);
+  await expect(everyday).toBeChecked();
+  await expect(savings).toBeChecked();
+
+  const everydayChip = page.getByRole("link", {
+    name: /Account: Synthetic everyday account — Example institution/,
+  });
+  const savingsChip = page.getByRole("link", {
+    name: /Account: Synthetic savings account/,
+  });
+  await expect(everydayChip).toBeVisible();
+  await expect(savingsChip).toBeVisible();
+
+  await page.getByLabel("Calendar month").fill("2026-10");
+  await page.getByRole("button", { name: "Use month" }).click();
+  await expect(page).toHaveURL(/mode=calendar/);
+  await expect(page).toHaveURL(/preset=month/);
+  await expect(page).toHaveURL(/month=2026-10/);
+  await expect.poll(() => new URL(page.url()).searchParams.get("account")).toBe(both);
+
+  await everydayChip.click();
+  await expect.poll(() => new URL(page.url()).searchParams.get("account")).toBe(ids.accountB);
+  await expect(everyday).not.toBeChecked();
+  await expect(savings).toBeChecked();
+
+  await page.goto(`/transactions?financial_account_ids=${ids.account},${ids.accountB}`);
+  await expect(page.getByRole("heading", { level: 1, name: "Transactions" })).toBeVisible();
+  const accountSelect = page.getByLabel("Account");
+  await expect(accountSelect).toHaveValue("__multiple_accounts__");
+  await expect(accountSelect).toContainText("2 accounts selected");
+  await accountSelect.selectOption(ids.accountB);
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("financial_account_id"))
+    .toBe(ids.accountB);
+  await expect
+    .poll(() => new URL(page.url()).searchParams.has("financial_account_ids"))
+    .toBe(false);
+});
+
 test("category spending trend switches ranges and keeps exact monthly drill-downs", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 375, height: 900 });
   await login(page, "light");
-  await page.goto("/home?mode=calendar&preset=month_to_date");
+  await page.goto("/home?view=categories&mode=calendar&preset=month_to_date");
 
   const breakdown = page.getByRole("region", { name: "Category breakdown" });
   await expect(breakdown.locator(".category-share-track")).toHaveCount(2);
   await expect(breakdown.locator(".category-share-fill")).toHaveCount(2);
 
+  await page.goto("/home?mode=calendar&preset=month_to_date");
   const trend = page.getByRole("region", { name: "Category spending trend" });
   await expect(trend).toBeVisible();
   await expect(trend.getByRole("button", { name: "3 months" })).toHaveAttribute(
@@ -129,6 +317,31 @@ test("category spending trend switches ranges and keeps exact monthly drill-down
   await page.setViewportSize({ width: 320, height: 900 });
   await fits(page);
 });
+
+for (const theme of ["light", "dark"] as const) {
+  test(`${theme}: category spending trend shows a dashed amount axis`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await login(page, theme);
+    await page.goto("/home?mode=calendar&preset=month_to_date");
+
+    const trend = page.getByRole("region", { name: "Category spending trend" });
+    const labels = trend.locator(".chart-axis-label");
+    await expect(labels).toHaveCount(3);
+    await expect(labels.nth(0)).toHaveText("R 1 000.00");
+    await expect(labels.nth(1)).toHaveText("R 500.00");
+    await expect(labels.nth(2)).toHaveText("R 0.00");
+
+    const lines = trend.locator(".chart-axis-line");
+    await expect(lines).toHaveCount(3);
+    for (const line of await lines.all()) {
+      await expect(line).toHaveCSS("border-top-style", "dashed");
+      await expect(line).toHaveCSS(
+        "border-top-color",
+        theme === "dark" ? "rgb(248, 250, 252)" : "rgb(0, 0, 0)",
+      );
+    }
+  });
+}
 
 async function comparisonContrast(value: Locator, token: string) {
   return value.evaluate((node, cssToken) => {
@@ -287,7 +500,8 @@ for (const theme of ["light", "dark"]) {
       await page.setViewportSize({ width, height: 900 });
       await login(page, theme);
       for (const [route, title] of [
-        ["/home?mode=calendar&preset=month_to_date&view=charts", "Overview"],
+        ["/home?mode=calendar&preset=month_to_date", "Overview"],
+        ["/home?mode=calendar&preset=month_to_date&view=trends", "Overview"],
         ["/transactions", "Transactions"],
         [`/transactions/${ids.transaction}`, "Transaction detail"],
         ["/imports", "Imports"],
@@ -362,7 +576,7 @@ for (const theme of ["light", "dark"]) {
             history.getByText("Synthetic everyday account", { exact: true }),
           ).toBeVisible();
         }
-        if (route.startsWith("/home?")) {
+        if (route.includes("view=trends")) {
           const moneyTrend = page.getByRole("region", { name: "Trend", exact: true });
           await expect(moneyTrend.locator(".bg-chart-in").last()).toHaveCSS(
             "background-color",
@@ -372,6 +586,9 @@ for (const theme of ["light", "dark"]) {
             "background-color",
             theme === "dark" ? "rgb(248, 113, 113)" : "rgb(153, 27, 27)",
           );
+        }
+        if (route === "/home?mode=calendar&preset=month_to_date") {
+          await expect(page.getByRole("region", { name: "Category spending trend" })).toBeVisible();
         }
         if (route === "/settings?tab=categories") {
           const activeTab = page.getByRole("tab", { name: "Categories", exact: true });
@@ -501,7 +718,7 @@ for (const theme of ["light", "dark"]) {
                 navText: ratio(rgb(nav.color), rgb(nav.backgroundColor)),
                 primaryText: ratio(rgb(primary.color), rgb(primary.backgroundColor)),
                 primaryBoundary: ratio(rgb(primary.borderColor), rgb(primary.backgroundColor)),
-                secondaryGlass: ratio(rgb(secondary.color), dark ? [42, 62, 91] : [245, 247, 251]),
+                secondaryGlass: ratio(rgb(secondary.color), dark ? [42, 62, 91] : [225, 237, 252]),
               },
               primaryColors: {
                 background: primary.backgroundColor,
@@ -513,8 +730,12 @@ for (const theme of ["light", "dark"]) {
             expect(value, role).toBeGreaterThanOrEqual(
               role === "fieldBoundary" || role === "primaryBoundary" ? 3 : 4.5,
             );
-          expect(samples.primaryColors.background).toBe("rgb(154, 194, 255)");
-          expect(samples.primaryColors.foreground).toBe("rgb(11, 33, 69)");
+          expect(samples.primaryColors.background).toBe(
+            theme === "dark" ? "rgb(154, 194, 255)" : "rgb(37, 99, 216)",
+          );
+          expect(samples.primaryColors.foreground).toBe(
+            theme === "dark" ? "rgb(11, 33, 69)" : "rgb(255, 255, 255)",
+          );
           if (theme === "dark") {
             const material = await page.evaluate(() => {
               const app = document.querySelector(".finance-app");
@@ -600,7 +821,7 @@ for (const theme of ["light", "dark"]) {
         if (
           [
             "/transactions",
-            "/home?mode=calendar&preset=month_to_date&view=charts",
+            "/home?mode=calendar&preset=month_to_date",
             "/imports?tab=history",
             "/settings?tab=aliases",
           ].includes(route)
@@ -878,16 +1099,16 @@ for (const theme of ["light", "dark"]) {
     expect(overviewPosition).toBeGreaterThan(0);
     await page
       .getByRole("navigation", { name: "Overview views" })
-      .getByRole("link", { name: "Charts", exact: true })
+      .getByRole("link", { name: "Summary", exact: true })
       .evaluate((node) => (node as HTMLAnchorElement).click());
-    await expect(page).toHaveURL(/view=charts/);
+    await expect(page).toHaveURL(/view=summary/);
     await expect.poll(() => scrollTop(page)).toBe(0);
     expect(await setScrollTop(page, 220)).toBeGreaterThan(0);
     await page.goBack();
-    await expect(page).not.toHaveURL(/view=charts/);
+    await expect(page).not.toHaveURL(/view=summary/);
     await expect.poll(() => scrollTop(page)).toBe(overviewPosition);
     await page.goForward();
-    await expect(page).toHaveURL(/view=charts/);
+    await expect(page).toHaveURL(/view=summary/);
     await expect.poll(() => scrollTop(page)).toBe(220);
 
     await page.goto("/settings");

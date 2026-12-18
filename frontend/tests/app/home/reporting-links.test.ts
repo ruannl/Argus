@@ -18,11 +18,11 @@ const base: ReportFilterDescriptor = {
 };
 
 const state = {
-  view: "charts" as const,
+  view: "categories" as const,
   mode: "custom" as const,
   start: "2026-01-01",
   end: "2026-01-31",
-  account: "11111111-1111-1111-1111-111111111111",
+  accounts: ["11111111-1111-1111-1111-111111111111"],
 };
 
 describe("reporting links", () => {
@@ -46,6 +46,26 @@ describe("reporting links", () => {
       state,
       surface: "home",
     });
+  });
+
+  it("serializes multiple accounts as one sorted list and keeps the return context", () => {
+    const accountA = "11111111-1111-1111-1111-111111111111";
+    const accountB = "22222222-2222-2222-2222-222222222222";
+    const href = transactionHref(
+      {
+        ...base,
+        financial_account_id: null,
+        financial_account_ids: [accountB, accountA],
+      },
+      { ...state, accounts: [accountB, accountA] },
+    );
+    const url = new URL(href, "http://localhost");
+
+    expect(url.searchParams.get("financial_account_ids")).toBe(`${accountA},${accountB}`);
+    expect(url.searchParams.has("financial_account_id")).toBe(false);
+    expect(decodeOverviewContext(url.searchParams.get("overview_context"))?.state.accounts).toEqual(
+      [accountA, accountB],
+    );
   });
 
   it("serializes the Other-category exclusion set as one sorted singleton", () => {

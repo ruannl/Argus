@@ -8,7 +8,7 @@ import { formatMoney } from "@/lib/money-format";
 
 import { transactionHref } from "./reporting-links";
 import { bucketDays, TrendBarPlot, TrendLegend, trendMaximum } from "./trend-chart";
-import { useTrendRange } from "./trend-range";
+import { TREND_RANGES, useTrendRange } from "./trend-range";
 
 export default function TrendPanel({
   report,
@@ -17,7 +17,7 @@ export default function TrendPanel({
   report: ReportResponse;
   state: ReportingState;
 }) {
-  const { range } = useTrendRange();
+  const { range, setRange } = useTrendRange();
   const cycleBuckets = report.salary_cycle_trend ?? [];
   const salaryCycles = state.mode === "salary_cycle" && cycleBuckets.length > 0;
   const buckets = salaryCycles ? cycleBuckets.slice(-range) : (report.trend ?? []);
@@ -33,23 +33,39 @@ export default function TrendPanel({
       aria-labelledby="trend-title"
       className="mt-5 rounded-[1.25rem] border border-line bg-surface p-4 card-shadow"
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-lg font-semibold text-ink" id="trend-title">
-          Trend
-        </h2>
-        <p className="text-xs text-muted">
-          Bars share one scale from zero, so heights compare across buckets. The table carries the
-          same values.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-ink" id="trend-title">
+            Trend
+          </h2>
+          <p className="mt-1 text-xs leading-5 text-muted">
+            Bars share one scale from zero, so heights compare across buckets. The table carries the
+            same values.
+          </p>
+        </div>
+        {salaryCycles ? (
+          <div aria-label="Trend range" className="flex flex-wrap gap-1" role="group">
+            {TREND_RANGES.map((option) => (
+              <button
+                aria-pressed={range === option}
+                className="rounded-full border border-line px-3 py-1.5 text-xs font-semibold text-ink"
+                key={option}
+                onClick={() => setRange(option)}
+                type="button"
+              >
+                {option} salary cycles
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
       {salaryCycles ? (
         <p className="mt-1 text-xs text-muted">
-          One bucket per salary cycle; this uses the same last {cycleCount} cycles as the Category
-          spending trend.
+          {`One bucket per salary cycle. Showing the latest ${cycleCount} ${cycleCount === 1 ? "cycle" : "cycles"}.`}
         </p>
       ) : null}
       <TrendLegend />
-      <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="finance-bucket-grid mt-3">
         {buckets.map((bucket) => {
           const days = bucketDays(bucket.start_date, bucket.end_date);
           return (

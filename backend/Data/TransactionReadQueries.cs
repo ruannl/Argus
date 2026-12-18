@@ -26,6 +26,17 @@ public static class TransactionReadQueries
         {
             await RequireOwnedAsync(context, customerId, "financial_accounts", filter.FinancialAccountId.Value, cancellationToken);
         }
+        if (filter.FinancialAccountIds is { Length: > 0 } accountIds)
+        {
+            Guid[] requested = accountIds.Distinct().Order().ToArray();
+            int owned = await context.FinancialAccounts.CountAsync(
+                account => account.CustomerId == customerId && requested.Contains(account.Id),
+                cancellationToken);
+            if (owned != requested.Length)
+            {
+                throw new TransactionStoreException(TransactionErrorCodes.NotFound);
+            }
+        }
         if (filter.StatementImportId is not null)
         {
             await RequireOwnedAsync(context, customerId, "statement_imports", filter.StatementImportId.Value, cancellationToken);

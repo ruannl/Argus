@@ -30,7 +30,8 @@ public sealed record ReportPeriodRequest(string? Mode,
 public sealed record ReportFiltersRequest(Guid? FinancialAccountId,
                                           Guid? CategoryId,
                                           string? MerchantTag,
-                                          string? Direction);
+                                          string? Direction,
+                                          Guid[]? FinancialAccountIds = null);
 
 public sealed record ReportQueryRequest(string? View,
                                         ReportPeriodRequest? Period,
@@ -59,7 +60,7 @@ public sealed record SalaryCycleListQuery(string? BeforeDate);
 public sealed record ReportQueryPlan(string View,
                                      ReportPeriodRequest? Period,
                                      bool PeriodNotFound,
-                                     Guid? FinancialAccountId,
+                                     Guid[] FinancialAccountIds,
                                      Guid? CategoryId,
                                      Guid? MerchantTagId,
                                      bool Untagged,
@@ -138,7 +139,8 @@ public sealed record ReportFilterDescriptor(string StartDate,
                                             string Visibility,
                                             string? CalculationScope,
                                             Guid[]? ExcludedCategoryIds,
-                                            bool? CategoryConfirmed = null);
+                                            bool? CategoryConfirmed = null,
+                                            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? FinancialAccountIds = null);
 
 public sealed record ReportGapResponse(string StartDate, string EndDate, long Days);
 
@@ -534,19 +536,38 @@ public static class ReportRequestParser
 
     public static bool TryParseFilters(ReportFiltersRequest? request,
                                        string view,
-                                       out Guid? financialAccountId,
+                                       out Guid[] financialAccountIds,
                                        out Guid? categoryId,
                                        out Guid? merchantTagId,
                                        out bool untagged,
                                        out string? direction)
     {
-        financialAccountId = request?.FinancialAccountId;
+        financialAccountIds = [];
         categoryId = request?.CategoryId;
         merchantTagId = null;
         untagged = false;
         direction = request?.Direction;
 
-        if (financialAccountId == Guid.Empty || categoryId == Guid.Empty)
+        if (request?.FinancialAccountId is Guid singleAccountId)
+        {
+            if (singleAccountId == Guid.Empty || request.FinancialAccountIds is not null)
+            {
+                return false;
+            }
+            financialAccountIds = [singleAccountId];
+        }
+        if (request?.FinancialAccountIds is not null)
+        {
+            if (request.FinancialAccountIds.Length is 0 or > ReportingLimits.MaxFinancialAccountIds ||
+                request.FinancialAccountIds.Any(id => id == Guid.Empty) ||
+                request.FinancialAccountIds.Distinct().Count() != request.FinancialAccountIds.Length)
+            {
+                return false;
+            }
+            financialAccountIds = request.FinancialAccountIds.Order().ToArray();
+        }
+
+        if (categoryId == Guid.Empty)
         {
             return false;
         }
@@ -588,7 +609,7 @@ public static class ReportRequestParser
 
     public static bool TryParseReportQuery(ReportQueryRequest? request, out ReportQueryPlan plan)
     {
-        plan = new ReportQueryPlan("overview", null, false, null, null, null, false, null, 1, 1, 1, 1, 1, 0);
+        plan = new ReportQueryPlan("overview", null, false, [], null, null, false, null, 1, 1, 1, 1, 1, 0);
         if (request is null || !TryParseView(request.View, out string view))
         {
             return false;
@@ -599,7 +620,7 @@ public static class ReportRequestParser
             return false;
         }
 
-        if (!TryParseFilters(request.Filters, view, out Guid? accountId, out Guid? categoryId, out Guid? merchantTagId, out bool untagged, out string? direction))
+        if (!TryParseFilters(request.Filters, view, out Guid[] accountIds, out Guid? categoryId, out Guid? merchantTagId, out bool untagged, out string? direction))
         {
             return false;
         }
@@ -627,7 +648,7 @@ public static class ReportRequestParser
             view,
             request.Period,
             notFound,
-            accountId,
+            accountIds,
             categoryId,
             merchantTagId,
             untagged,

@@ -47,6 +47,10 @@ public static class TransactionQuery
         {
             query = query.Where(transaction => transaction.FinancialAccountId == filter.FinancialAccountId.Value);
         }
+        else if (filter.FinancialAccountIds is { Length: > 0 } accountIds)
+        {
+            query = query.Where(transaction => accountIds.Contains(transaction.FinancialAccountId));
+        }
         if (filter.StatementImportId is not null)
         {
             query = query.Where(transaction => transaction.StatementImportId == filter.StatementImportId.Value);

@@ -146,6 +146,7 @@ describe("transactions page", () => {
     render(
       await renderPage({
         statement_import_id: "11111111-1111-1111-1111-111111111111",
+        financial_account_id: "33333333-3333-4333-8333-333333333333",
         visibility: "all",
         page: "2",
         page_size: "50",
@@ -158,12 +159,64 @@ describe("transactions page", () => {
       filters: {
         visibility: "all",
         statement_import_id: "11111111-1111-1111-1111-111111111111",
+        financial_account_id: "33333333-3333-4333-8333-333333333333",
       },
       page: 2,
       page_size: 50,
       sort_by: "amount",
       sort_direction: "asc",
     });
+  });
+
+  it("parses and sorts multiple financial account filters", async () => {
+    signedIn();
+    vi.mocked(queryTransactions).mockResolvedValue({ ok: true, value: emptyPage });
+    const accountA = "11111111-1111-4111-8111-111111111111";
+    const accountB = "22222222-2222-4222-8222-222222222222";
+
+    render(
+      await renderPage({
+        financial_account_ids: `${accountB},${accountA}`,
+      }),
+    );
+
+    expect(queryTransactions).toHaveBeenCalledWith("backend-token", {
+      filters: {
+        visibility: "visible",
+        financial_account_ids: [accountA, accountB],
+      },
+      page: 1,
+      page_size: 25,
+      sort_by: "date",
+      sort_direction: "desc",
+    });
+  });
+
+  it.each([
+    [
+      "mixed single and multiple accounts",
+      {
+        financial_account_id: "11111111-1111-4111-8111-111111111111",
+        financial_account_ids: "22222222-2222-4222-8222-222222222222",
+      },
+    ],
+    [
+      "a duplicate account list entry",
+      {
+        financial_account_ids:
+          "11111111-1111-4111-8111-111111111111,11111111-1111-4111-8111-111111111111",
+      },
+    ],
+    ["an empty account list", { financial_account_ids: "" }],
+  ])("rejects %s instead of broadening", async (_name, searchParams) => {
+    signedIn();
+
+    render(await renderPage(searchParams));
+
+    expect(
+      screen.getByText(/Some transaction filters in the address were invalid/),
+    ).toBeInTheDocument();
+    expect(queryTransactions).not.toHaveBeenCalled();
   });
 
   it("shows an explicit error for malformed address filters instead of broadening", async () => {
@@ -250,7 +303,7 @@ describe("transactions page", () => {
   it("returns to the Budgets page when the context names that surface", async () => {
     signedIn();
     const context = encodeOverviewContext(
-      { view: "summary", mode: "calendar", preset: "previous_month" },
+      { view: "overview", mode: "calendar", preset: "previous_month" },
       "budgets",
     );
     vi.mocked(queryTransactions).mockResolvedValue({ ok: true, value: emptyPage });
@@ -267,7 +320,7 @@ describe("transactions page", () => {
   it("passes included scope, sorted exclusions and a bounded Overview return context", async () => {
     signedIn();
     const context = encodeOverviewContext({
-      view: "charts",
+      view: "categories",
       mode: "calendar",
       preset: "month",
       month: "2026-02",
@@ -310,7 +363,7 @@ describe("transactions page", () => {
     });
     expect(screen.getByRole("link", { name: "Back to Overview" })).toHaveAttribute(
       "href",
-      "/home?view=charts&mode=calendar&preset=month&month=2026-02",
+      "/home?view=categories&mode=calendar&preset=month&month=2026-02",
     );
     expect(screen.getByText("R 1 000.00")).toBeInTheDocument();
     expect(screen.getByText("R 800.00")).toBeInTheDocument();
