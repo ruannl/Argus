@@ -164,6 +164,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
                 null,
                 setup,
                 null,
+                null,
                 _policyLabels);
         }
 
@@ -177,7 +178,8 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
         TransactionFilter allKindsVisible = FilterFor(period, plan, TransactionVisibility.Visible, null, null);
         TransactionFilter allKindsHidden = FilterFor(period, plan, TransactionVisibility.Hidden, null, null);
 
-        long visibleAllKinds = await TransactionQuery.Apply(context, customerId, allKindsVisible, includeVisibility: true).LongCountAsync(cancellationToken);
+        TransactionHealthResponse transactionHealth = await TransactionQuery.HealthAsync(context, customerId, allKindsVisible, cancellationToken);
+        long visibleAllKinds = transactionHealth.Total;
         long hiddenCount = await TransactionQuery.Apply(context, customerId, allKindsHidden, includeVisibility: true).LongCountAsync(cancellationToken);
 
         TotalsBundle current = await LoadTotalsAsync(context, customerId, period, plan, systemCategory?.Id, cancellationToken);
@@ -410,6 +412,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             categoryChanges,
             setupResponse,
             expenseGroupBreakdown,
+            transactionHealth,
             _policyLabels);
     }
 

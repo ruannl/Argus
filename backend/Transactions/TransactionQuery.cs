@@ -162,6 +162,38 @@ public static class TransactionQuery
         return counts is null ? (0L, 0L) : (counts.Visible, counts.Hidden);
     }
 
+    /// <summary>
+    /// Counts visible owned transactions with an unconfirmed category or the
+    /// Uncategorised category. One transaction counts once in Attention when
+    /// both conditions apply; transfers, excluded rows and hidden rows follow
+    /// the caller's filter and the shared visibility rule.
+    /// </summary>
+    public static async Task<TransactionHealthResponse> HealthAsync(ArgusDbContext context,
+                                                                     Guid customerId,
+                                                                     TransactionFilter filter,
+                                                                     CancellationToken cancellationToken)
+    {
+        TransactionFilter visible = filter with { Visibility = TransactionVisibility.Visible };
+        var counts = await (
+            from transaction in Apply(context, customerId, visible, includeVisibility: true)
+            join category in context.Categories
+                on new { transaction.CustomerId, Id = transaction.CategoryId } equals new { category.CustomerId, category.Id }
+            group new { Transaction = transaction, Category = category } by 1 into grouped
+            select new
+            {
+                Total = grouped.LongCount(),
+                Unconfirmed = grouped.LongCount(item => !item.Transaction.CategoryConfirmed),
+                Uncategorised = grouped.LongCount(item => item.Category.Kind == "Uncategorised"),
+                Attention = grouped.LongCount(item =>
+                    !item.Transaction.CategoryConfirmed || item.Category.Kind == "Uncategorised"),
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return counts is null
+            ? new TransactionHealthResponse(0, 0, 0, 0)
+            : new TransactionHealthResponse(counts.Total, counts.Attention, counts.Unconfirmed, counts.Uncategorised);
+    }
+
     public static IQueryable<Transaction> Order(IQueryable<Transaction> query, string sortBy, string sortDirection)
     {
         bool ascending = sortDirection == "asc";

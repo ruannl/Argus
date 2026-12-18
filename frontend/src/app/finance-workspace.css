@@ -453,6 +453,54 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   height: 1rem;
   flex-shrink: 0;
 }
+.finance-workspace .finance-health-indicator {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-height: 2rem;
+  padding: 0.25rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 9999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
+}
+.finance-workspace .finance-health-indicator[data-tone="healthy"] {
+  border-color: var(--success-line);
+  background: var(--success-soft);
+  color: var(--success-ink);
+}
+.finance-workspace .finance-health-indicator[data-tone="attention"] {
+  border-color: var(--warning-line);
+  background: var(--warning-soft);
+  color: var(--warning-ink);
+}
+.finance-workspace .finance-health-indicator[data-tone="empty"],
+.finance-workspace .finance-health-indicator[data-tone="unavailable"] {
+  color: var(--muted);
+}
+.finance-workspace .finance-health-placeholder {
+  visibility: hidden;
+  pointer-events: none;
+}
+.finance-workspace .finance-health-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+}
+@media (max-width: 43.75rem) {
+  .finance-workspace .finance-health-indicator {
+    min-height: 2.75rem;
+    padding-inline: 0.375rem;
+  }
+}
 .finance-workspace .finance-workspace-marker {
   display: inline-flex;
   align-items: center;
@@ -652,6 +700,9 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   .finance-workspace h1 {
     font-size: 1.5rem;
   }
+  .finance-workspace .finance-shell-inner {
+    column-gap: 0.5rem;
+  }
   .finance-workspace .finance-navigation {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -663,8 +714,12 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
     padding-inline: 0.25rem;
     font-size: 0.75rem;
   }
+  .finance-workspace .finance-nav-utility {
+    padding-inline: 0.25rem;
+  }
   .finance-workspace .finance-workspace-marker {
     margin-left: auto;
+    padding-inline: 0.25rem;
   }
   .finance-workspace .finance-shell-inner > div:last-child {
     margin-left: 0;

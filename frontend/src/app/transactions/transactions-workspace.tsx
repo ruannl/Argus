@@ -1333,6 +1333,7 @@ export default function TransactionsWorkspace({
       activeNav="transactions"
       description="Search, filter, classify, and hide imported transactions. Counts describe rows, never financial totals."
       title="Transactions"
+      transactionHealth={data?.transaction_health ?? null}
     >
       {overviewHref ? (
         <Link

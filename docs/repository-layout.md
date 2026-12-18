@@ -166,6 +166,7 @@ stops serving traffic.
 | POST   | `/v1/finance/imports/{id}/hide`                    | Hide the parent statement layer                                                  |
 | POST   | `/v1/finance/imports/{id}/restore`                 | Restore the parent statement layer                                               |
 | DELETE | `/v1/finance/imports/{id}`                         | Delete the statement and exactly its owned transactions                          |
+| GET    | `/v1/finance/transactions/health`                  | All visible owned transaction health counts for the menu indicator                |
 | POST   | `/v1/finance/transactions/query`                   | Owned list with filters, counts and pagination                                   |
 | GET    | `/v1/finance/transactions/{id}`                    | Owned detail with unapplied tag and category suggestions and category provenance |
 | PATCH  | `/v1/finance/transactions/{id}`                    | Versioned category/tag/hide/confirm-category metadata edit                       |

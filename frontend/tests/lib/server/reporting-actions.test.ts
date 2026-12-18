@@ -84,6 +84,7 @@ const report: ReportResponse = {
   category_changes: null,
   setup: null,
   policy_labels: [],
+  transaction_health: null,
 };
 
 describe("reporting server actions", () => {

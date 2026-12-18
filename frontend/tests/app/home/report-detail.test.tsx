@@ -214,6 +214,7 @@ function report(overrides: Record<string, unknown> = {}): ReportResponse {
     category_changes: null,
     setup: null,
     policy_labels: ["Net is Money in minus Money out."],
+    transaction_health: { total: 30, attention: 0, unconfirmed: 0, uncategorised: 0 },
     ...overrides,
   } as unknown as ReportResponse;
 }

@@ -147,6 +147,11 @@ public sealed record TransactionResponse(Guid Id,
                                          bool EffectiveHidden,
                                          string HiddenReason);
 
+public sealed record TransactionHealthResponse(long Total,
+                                               long Attention,
+                                               long Unconfirmed,
+                                               long Uncategorised);
+
 public sealed record TransactionPageResult(TransactionResponse[] Transactions,
                                            long InventoryCount,
                                            long MatchingVisibleCount,
@@ -158,7 +163,8 @@ public sealed record TransactionPageResult(TransactionResponse[] Transactions,
                                            string SortBy,
                                            string SortDirection,
                                            TransactionMoneyTotals MoneyTotals,
-                                           TransactionSuggestionResponse[] Suggestions);
+                                           TransactionSuggestionResponse[] Suggestions,
+                                           TransactionHealthResponse TransactionHealth);
 
 /// <summary>
 /// Row-level suggestion summary for the transactions list. Unassigned tag

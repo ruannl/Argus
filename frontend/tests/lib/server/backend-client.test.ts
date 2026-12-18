@@ -27,6 +27,7 @@ import {
   getCategoryBudgetImpact,
   getCurrentAccount,
   getOperationalHealth,
+  getTransactionHealth,
   getImportReviewOwnership,
   getTransaction,
   getTransactionOperation,
@@ -1750,6 +1751,7 @@ describe("server transaction client", () => {
     page_size: 25,
     sort_by: "date",
     sort_direction: "desc",
+    transaction_health: { total: 0, attention: 0, unconfirmed: 0, uncategorised: 0 },
   };
 
   it("queries through a body-only POST with the trusted headers", async () => {
@@ -1804,6 +1806,30 @@ describe("server transaction client", () => {
     expect(fetchMock.mock.calls[0][0]).toBe(
       "http://backend.test/v1/finance/transactions/transaction%2Fid",
     );
+  });
+
+  it("reads all-visible transaction health and rejects malformed bodies", async () => {
+    const health = { total: 6, attention: 2, unconfirmed: 1, uncategorised: 2 };
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(health), { status: 200 }));
+
+    await expect(getTransactionHealth("opaque-session-token")).resolves.toEqual({
+      ok: true,
+      value: health,
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe("http://backend.test/v1/finance/transactions/health");
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "GET", cache: "no-store" });
+
+    for (const body of [
+      { total: 1 },
+      { total: 1, attention: 2, unconfirmed: 0, uncategorised: 0 },
+      "not-an-object",
+    ]) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body), { status: 200 }));
+      await expect(getTransactionHealth("opaque-session-token")).resolves.toEqual({
+        ok: false,
+        kind: "unavailable",
+      });
+    }
   });
 
   it("patches with expected version and exact action fields", async () => {
