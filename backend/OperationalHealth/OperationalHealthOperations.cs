@@ -21,7 +21,7 @@ internal static class OperationalHealthOperations
         "imports.current", "imports.hide", "imports.restore", "imports.delete",
         "merchant_tags.list", "merchant_tags.create", "merchant_tags.update", "merchant_tags.archive", "merchant_tags.restore", "merchant_tags.delete",
         "reports.query", "salary_cycles.list", "salary_cycles.preview", "salary_cycles.confirm", "salary_cycles.remove",
-        "transactions.query", "transactions.current", "transactions.update", "transactions.prepare_operation", "transactions.operation_status",
+        "transactions.query", "transactions.health", "transactions.current", "transactions.update", "transactions.prepare_operation", "transactions.operation_status",
         "transactions.apply_operation", "transactions.abandon_operation",
     };
 

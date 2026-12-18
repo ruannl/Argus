@@ -2,6 +2,7 @@ import "server-only";
 import { isSnapshot, type Snapshot } from "@/app/admin/operational-health/contract";
 
 import { BUDGET_IMPACT_HEADER, PRODUCT_TOKEN } from "@/lib/brand";
+import { isTransactionHealth, type TransactionHealth } from "@/lib/transaction-health";
 import { markCustomer, observeCall } from "./operational-health/observations";
 import {
   isGoalEntryPage,
@@ -20,6 +21,8 @@ const APPLICATION_SECRET_HEADER = `X-${PRODUCT_TOKEN}-Application-Secret`;
 const SESSION_HEADER = `X-${PRODUCT_TOKEN}-Session`;
 const FRONTEND_ORIGIN_HEADER = `X-${PRODUCT_TOKEN}-Frontend-Origin`;
 const REQUEST_ID_HEADER = "X-Request-Id";
+
+export type { TransactionHealth } from "@/lib/transaction-health";
 
 function newRequestId(): string {
   return crypto.randomUUID();
@@ -1843,6 +1846,7 @@ export type TransactionPage = {
   sort_direction: string;
   money_totals: TransactionMoneyTotals;
   suggestions: TransactionSuggestion[];
+  transaction_health: TransactionHealth;
 };
 
 export type TransactionMoneyDiagnostic = {
@@ -2123,6 +2127,23 @@ export async function queryTransactions(
     "/v1/finance/transactions/query",
     query as Record<string, unknown>,
   );
+}
+
+export async function getTransactionHealth(
+  sessionToken: string,
+): Promise<TransactionRequestResult<TransactionHealth>> {
+  const result = await transactionRequest<unknown>(
+    "transactions.health",
+    sessionToken,
+    "GET",
+    "/v1/finance/transactions/health",
+  );
+  if (!result.ok) {
+    return result;
+  }
+  return isTransactionHealth(result.value)
+    ? { ok: true, value: result.value }
+    : { ok: false, kind: "unavailable" };
 }
 
 export async function getTransaction(
@@ -3476,6 +3497,7 @@ export type ReportResponse = {
   category_changes: ReportCategoryChanges | null;
   setup: ReportSetup | null;
   policy_labels: string[];
+  transaction_health: TransactionHealth | null;
 };
 
 export type SalaryCycleBoundary = {

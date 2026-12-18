@@ -66,6 +66,68 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
     }
 
     [Fact]
+    public async Task HealthCountsUnconfirmedAndUncategorisedOnceWhileExcludingHiddenRows()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        Guid accountId = await CreateAccountAsync(session);
+        var (systemId, expenseId) = await DefaultCategoriesAsync(session);
+        Guid transferId = (await BodyAsync(await SendAsync(Post(
+            "/v1/finance/categories",
+            Json(new { display_name = "Own transfers", kind = "Transfer" }),
+            session: session)))).GetProperty("id").GetGuid();
+        Guid excludedId = (await BodyAsync(await SendAsync(Post(
+            "/v1/finance/categories",
+            Json(new { display_name = "Excluded movements", kind = "Excluded" }),
+            session: session)))).GetProperty("id").GetGuid();
+        Guid statementId = await SeedStatementAsync(customerId, accountId);
+        Guid hiddenStatementId = await SeedStatementAsync(customerId, accountId, hidden: true);
+
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2024, 1, 1), "Confirmed expense", -10m, 1);
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2024, 1, 2), "Unconfirmed expense", -11m, 2, categoryConfirmed: false);
+        await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 1, 3), "Confirmed uncategorised", -12m, 3);
+        await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 1, 4), "Unconfirmed uncategorised", -13m, 4, categoryConfirmed: false);
+        await SeedTransactionAsync(customerId, accountId, statementId, transferId, new DateOnly(2024, 1, 5), "Confirmed transfer", -14m, 5);
+        await SeedTransactionAsync(customerId, accountId, statementId, excludedId, new DateOnly(2024, 1, 6), "Confirmed excluded", -15m, 6);
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2024, 1, 7), "Hidden unconfirmed", -16m, 7, hidden: true, categoryConfirmed: false);
+        await SeedTransactionAsync(customerId, accountId, hiddenStatementId, systemId, new DateOnly(2024, 1, 8), "Parent-hidden uncategorised", -17m, 1);
+
+        JsonElement page = await QueryAsync(session);
+        JsonElement health = page.GetProperty("transaction_health");
+        Assert.Equal(6, health.GetProperty("total").GetInt64());
+        Assert.Equal(3, health.GetProperty("attention").GetInt64());
+        Assert.Equal(2, health.GetProperty("unconfirmed").GetInt64());
+        Assert.Equal(2, health.GetProperty("uncategorised").GetInt64());
+
+        JsonElement periodPage = await QueryAsync(session, new
+        {
+            filters = new { start_date = "2024-01-02", end_date = "2024-01-03" },
+        });
+        JsonElement periodHealth = periodPage.GetProperty("transaction_health");
+        Assert.Equal(2, periodHealth.GetProperty("total").GetInt64());
+        Assert.Equal(2, periodHealth.GetProperty("attention").GetInt64());
+        Assert.Equal(1, periodHealth.GetProperty("unconfirmed").GetInt64());
+        Assert.Equal(1, periodHealth.GetProperty("uncategorised").GetInt64());
+
+        JsonElement hiddenPage = await QueryAsync(session, new { filters = new { visibility = "hidden" } });
+        Assert.Equal(2, hiddenPage.GetProperty("filtered_total").GetInt64());
+        Assert.Equal(health.GetRawText(), hiddenPage.GetProperty("transaction_health").GetRawText());
+
+        HttpResponseMessage healthResponse = await SendAsync(Get("/v1/finance/transactions/health", session: session));
+        Assert.Equal(HttpStatusCode.OK, healthResponse.StatusCode);
+        Assert.Equal(health.GetRawText(), (await BodyAsync(healthResponse)).GetRawText());
+
+        HttpResponseMessage unauthorized = await SendAsync(Get("/v1/finance/transactions/health"));
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+
+        var (otherSession, _) = await NewCustomerAsync();
+        HttpResponseMessage otherResponse = await SendAsync(Get("/v1/finance/transactions/health", session: otherSession));
+        Assert.Equal(HttpStatusCode.OK, otherResponse.StatusCode);
+        JsonElement otherHealth = await BodyAsync(otherResponse);
+        Assert.Equal(0, otherHealth.GetProperty("total").GetInt64());
+        Assert.Equal(0, otherHealth.GetProperty("attention").GetInt64());
+    }
+
+    [Fact]
     public async Task LargePageNumbersReturnEmptyPagesWithoutOffsetWrapping()
     {
         var (session, customerId) = await NewCustomerAsync();

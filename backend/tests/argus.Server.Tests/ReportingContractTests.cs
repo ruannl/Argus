@@ -16,6 +16,58 @@ public sealed class ReportingContractTests(KitFactory factory) : TransactionTest
     private const string QueryPath = "/v1/finance/transactions/query";
 
     [Fact]
+    public async Task ReportTransactionHealthUsesPeriodAndFiltersWithVisibleAllKinds()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        Guid accountId = await CreateAccountAsync(session);
+        Guid otherAccountId = await CreateAccountAsync(session, "Savings");
+        var (systemId, expenseId) = await DefaultCategoriesAsync(session);
+        Guid transferId = await CreateCategoryAsync(session, "Health transfers", "Transfer");
+        Guid excludedId = await CreateCategoryAsync(session, "Health excluded", "Excluded");
+        Guid statementId = await SeedStatementAsync(customerId, accountId);
+        Guid otherStatementId = await SeedStatementAsync(customerId, otherAccountId, label: "Other statement");
+        Guid hiddenStatementId = await SeedStatementAsync(customerId, accountId, hidden: true);
+        await ExecuteSqlAsync($"""
+            UPDATE statement_imports SET start_date = DATE '2025-01-01', end_date = DATE '2025-01-31'
+            WHERE id IN ('{statementId}', '{otherStatementId}', '{hiddenStatementId}');
+            """);
+
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2025, 1, 2), "Health confirmed expense", -10m, 1);
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2025, 1, 3), "Health unconfirmed expense", -11m, 2, categoryConfirmed: false);
+        await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2025, 1, 4), "Health confirmed uncategorised", -12m, 3);
+        await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2025, 1, 5), "Health unconfirmed uncategorised", -13m, 4, categoryConfirmed: false);
+        await SeedTransactionAsync(customerId, accountId, statementId, transferId, new DateOnly(2025, 1, 6), "Health transfer", -14m, 5);
+        await SeedTransactionAsync(customerId, accountId, statementId, excludedId, new DateOnly(2025, 1, 7), "Health excluded", -15m, 6);
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2025, 1, 8), "Health hidden", -16m, 7, hidden: true, categoryConfirmed: false);
+        await SeedTransactionAsync(customerId, accountId, hiddenStatementId, systemId, new DateOnly(2025, 1, 9), "Health parent hidden", -17m, 1);
+        await SeedTransactionAsync(customerId, otherAccountId, otherStatementId, expenseId, new DateOnly(2025, 1, 10), "Health other account", -18m, 1);
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2024, 12, 31), "Health outside period", -19m, 8);
+
+        JsonElement report = await ReportAsync(session, CustomBody(new DateOnly(2025, 1, 1), new DateOnly(2025, 1, 31)));
+        JsonElement health = report.GetProperty("transaction_health");
+        Assert.Equal(7, health.GetProperty("total").GetInt64());
+        Assert.Equal(3, health.GetProperty("attention").GetInt64());
+        Assert.Equal(2, health.GetProperty("unconfirmed").GetInt64());
+        Assert.Equal(2, health.GetProperty("uncategorised").GetInt64());
+
+        JsonElement accountReport = await ReportAsync(session, FilteredBody(new DateOnly(2025, 1, 1), new DateOnly(2025, 1, 31), accountId));
+        JsonElement accountHealth = accountReport.GetProperty("transaction_health");
+        Assert.Equal(6, accountHealth.GetProperty("total").GetInt64());
+        Assert.Equal(3, accountHealth.GetProperty("attention").GetInt64());
+
+        JsonElement uncategorisedReport = await ReportAsync(session, FilteredBody(new DateOnly(2025, 1, 1), new DateOnly(2025, 1, 31), accountId, systemId));
+        JsonElement uncategorisedHealth = uncategorisedReport.GetProperty("transaction_health");
+        Assert.Equal(2, uncategorisedHealth.GetProperty("total").GetInt64());
+        Assert.Equal(2, uncategorisedHealth.GetProperty("attention").GetInt64());
+        Assert.Equal(1, uncategorisedHealth.GetProperty("unconfirmed").GetInt64());
+        Assert.Equal(2, uncategorisedHealth.GetProperty("uncategorised").GetInt64());
+
+        JsonElement setupReport = await ReportAsync(session, new { view = "overview", period = new { mode = "salary_cycle" } });
+        Assert.Equal("setup_required", setupReport.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, setupReport.GetProperty("transaction_health").ValueKind);
+    }
+
+    [Fact]
     public async Task CalendarReportReconcilesMoneyCategoriesTagsAndDrillDowns()
     {
         ReportFixture fixture = await CreateFixtureAsync();

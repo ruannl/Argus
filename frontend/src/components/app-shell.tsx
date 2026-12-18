@@ -3,8 +3,10 @@ import type { ReactNode } from "react";
 
 import FinanceScrollRegion from "@/components/finance-scroll-region";
 import SessionLogoutForm from "@/components/session-logout-form";
+import WorkspaceTransactionHealth from "@/components/transaction-health-indicator";
 import { PRODUCT_NAME } from "@/lib/brand";
 import type { CurrentAccount } from "@/lib/server/backend-client";
+import type { TransactionHealth } from "@/lib/transaction-health";
 
 export type WorkspaceNav =
   "overview" | "transactions" | "imports" | "goals" | "budgets" | "settings";
@@ -25,6 +27,8 @@ type AppShellProps = {
   description?: string;
   /** Navigation-only return address for the Overview entry. */
   overviewHref?: string;
+  /** Omit on pages without a transaction scope so the menu loads all visible health. */
+  transactionHealth?: TransactionHealth | null;
   children: ReactNode;
 };
 
@@ -65,6 +69,7 @@ export default function AppShell({
   title,
   description,
   overviewHref = "/home",
+  transactionHealth,
   children,
 }: AppShellProps) {
   return (
@@ -100,6 +105,7 @@ export default function AppShell({
           </nav>
 
           <div className="ml-auto flex flex-wrap items-center gap-1">
+            <WorkspaceTransactionHealth health={transactionHealth} />
             {account.admin ? (
               <Link className="finance-nav-utility finance-nav-utility-accent" href="/admin">
                 Admin

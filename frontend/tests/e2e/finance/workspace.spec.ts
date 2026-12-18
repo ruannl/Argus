@@ -331,6 +331,11 @@ for (const theme of ["light", "dark"]) {
         ]) {
           await expect(nav.getByRole("link", { name, exact: true })).toBeVisible();
         }
+        await expect(
+          page.getByRole("img", {
+            name: /50% complete\. 1 of 2 visible transactions need attention/,
+          }),
+        ).toHaveText("50%");
         await fits(page);
         const frame = await page.evaluate(() => {
           const header = document.querySelector(".finance-shell")?.getBoundingClientRect();

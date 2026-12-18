@@ -124,6 +124,7 @@ const pageData: TransactionPage = {
     excluded: { count: 0, money_in: "0.00", money_out: "0.00", absolute: "0.00" },
   },
   suggestions: [],
+  transaction_health: { total: 1, attention: 0, unconfirmed: 0, uncategorised: 0 },
 };
 
 const prepared: TransactionOperation = {
@@ -301,6 +302,36 @@ describe("transactions workspace", () => {
     expect(screen.getByText("Row one")).toBeInTheDocument();
     expect(screen.getByText("-10.00 ZAR")).toBeInTheDocument();
     expect(screen.queryByText("No transactions yet")).not.toBeInTheDocument();
+  });
+
+  it("shows scoped transaction health and refreshes it with the list query", async () => {
+    const user = userEvent.setup();
+    renderWorkspace({
+      initialPage: {
+        ...pageData,
+        transaction_health: { total: 4, attention: 1, unconfirmed: 1, uncategorised: 0 },
+      },
+    });
+    expect(
+      screen.getByRole("img", {
+        name: /75% complete\. 1 of 4 visible transactions need attention/,
+      }),
+    ).toHaveTextContent("75%");
+
+    vi.mocked(queryTransactionsAction).mockResolvedValue({
+      ok: true,
+      value: {
+        ...pageData,
+        transaction_health: { total: 4, attention: 0, unconfirmed: 0, uncategorised: 0 },
+      },
+    });
+    await user.click(screen.getByRole("button", { name: "Hidden" }));
+
+    expect(
+      await screen.findByRole("img", {
+        name: /100% complete\. All 4 visible transactions have a confirmed, categorised assignment/,
+      }),
+    ).toHaveTextContent("100%");
   });
 
   it("shows a dedicated Tags column with assigned and archived tags", () => {

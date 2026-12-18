@@ -59,11 +59,23 @@ public sealed class TransactionStore(IDbContextFactory<ArgusDbContext> contextFa
             : await TransactionReadQueries.ReadRowsAsync(context, customerId, plan.Filter, plan.SortBy, plan.SortDirection, plan.PageSize, offset, includeVisibility: true, cancellationToken);
 
         TransactionMoneyTotals moneyTotals = await MoneyTotalsAsync(context, customerId, plan.Filter, cancellationToken);
+        TransactionHealthResponse health = await TransactionQuery.HealthAsync(context, customerId, plan.Filter, cancellationToken);
         TransactionSuggestionResponse[] suggestions = await PageSuggestionsAsync(context, customerId, rows, cancellationToken);
 
         await scope.CommitAsync(cancellationToken);
 
-        return new TransactionPageResult(rows.Select(row => row.Response).ToArray(), inventory, visible, hidden, matchingTotal, filteredTotal, plan.Page, plan.PageSize, plan.SortBy, plan.SortDirection, moneyTotals, suggestions);
+        return new TransactionPageResult(rows.Select(row => row.Response).ToArray(), inventory, visible, hidden, matchingTotal, filteredTotal, plan.Page, plan.PageSize, plan.SortBy, plan.SortDirection, moneyTotals, suggestions, health);
+    }
+
+    public async Task<TransactionHealthResponse> HealthAsync(FinanceAuthority authority, CancellationToken cancellationToken = default)
+    {
+        Guid customerId = authority.CustomerId;
+        await using var scope = await CustomerDbScope.OpenAsync(
+            _contextFactory, authority, IsolationLevel.RepeatableRead, exclusiveCustomerLock: false, workspaceTimeouts: false, cancellationToken);
+        TransactionHealthResponse health = await TransactionQuery.HealthAsync(scope.Context, customerId, TransactionFilter.Default, cancellationToken);
+        await scope.CommitAsync(cancellationToken);
+
+        return health;
     }
 
     /// <summary>

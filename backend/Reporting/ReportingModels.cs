@@ -403,6 +403,7 @@ public sealed record ReportResponse(string Status,
                                     ReportSetupResponse? Setup,
                                     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
                                     ReportExpenseGroupBreakdownResponse? ExpenseGroupBreakdown,
+                                    TransactionHealthResponse? TransactionHealth,
                                     string[] PolicyLabels);
 
 // --- Salary cycle responses -------------------------------------------------

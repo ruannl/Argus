@@ -19,6 +19,7 @@ public sealed class TransactionApi(FinanceGuard guard,
 
     public void Map(WebApplication app)
     {
+        app.MapGet("/v1/finance/transactions/health", HealthAsync).Observe("transactions.health");
         app.MapPost("/v1/finance/transactions/query", QueryAsync).Observe("transactions.query");
         app.MapPatch("/v1/finance/transactions/{id:guid}", PatchAsync).Observe("transactions.update");
         app.MapGet("/v1/finance/transactions/{id:guid}", GetAsync).Observe("transactions.current");
@@ -77,6 +78,19 @@ public sealed class TransactionApi(FinanceGuard guard,
             PostgresErrorCodes.QueryCanceled;
 
     // --- Reads -------------------------------------------------------------
+
+    private Task<IResult> HealthAsync(HttpContext context, CancellationToken cancellationToken) =>
+        GuardedAsync(context, async () =>
+        {
+            (FinanceAuthority? authority, IResult? failure) = await AuthenticateAsync(context, cancellationToken);
+            if (failure is not null)
+            {
+                return failure;
+            }
+
+            TransactionHealthResponse health = await store.HealthAsync(authority!, cancellationToken);
+            return Results.Json(health);
+        }, "transactions_health");
 
     private Task<IResult> QueryAsync(HttpContext context, CancellationToken cancellationToken) =>
         GuardedAsync(context, async () =>

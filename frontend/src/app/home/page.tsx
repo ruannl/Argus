@@ -97,6 +97,7 @@ export default async function HomePage({
           activeNav="overview"
           description="Summary and charts built from your imported statements."
           title="Overview"
+          transactionHealth={null}
         >
           <InvalidState />
         </AppShell>
@@ -143,6 +144,7 @@ export default async function HomePage({
           activeNav="overview"
           description="Summary and charts built from your imported statements, with a path to every matching transaction."
           title="Overview"
+          transactionHealth={reportResult.report.transaction_health}
         >
           <OverviewWorkspace
             accounts={reportResult.inventory.accounts}
@@ -166,6 +168,7 @@ export default async function HomePage({
         activeNav="overview"
         description="Summary and charts built from your imported statements."
         title="Overview"
+        transactionHealth={null}
       >
         <section className="mt-8 rounded-[2rem] border border-warning-line bg-warning-soft p-6">
           <h2 className="text-xl font-semibold text-warning-ink">Overview unavailable</h2>

@@ -517,6 +517,7 @@ function readyReport(overrides: Partial<ReportResponse> = {}): ReportResponse {
     category_changes: null,
     setup: null,
     policy_labels: ["Net is Money in minus Money out."],
+    transaction_health: { total: 6, attention: 1, unconfirmed: 0, uncategorised: 1 },
     ...overrides,
   };
 }
@@ -615,6 +616,7 @@ function setupReport(): ReportResponse {
     trend: null,
     category_trend: null,
     coverage: null,
+    transaction_health: null,
     setup: {
       reason: "no_salary_boundaries",
       inventory_empty: false,
@@ -668,6 +670,11 @@ describe("home page", () => {
       "href",
       "/settings",
     );
+    expect(
+      screen.getByRole("img", {
+        name: /83% complete\. 1 of 6 visible transactions need attention/,
+      }),
+    ).toHaveTextContent("83%");
 
     expect(screen.queryByText("customer@example.test")).not.toBeInTheDocument();
     expect(redirect).not.toHaveBeenCalled();

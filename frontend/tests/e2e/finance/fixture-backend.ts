@@ -206,6 +206,7 @@ const transactions: TransactionPage = {
       has_more_suggestions: false,
     },
   ],
+  transaction_health: { total: 2, attention: 1, unconfirmed: 1, uncategorised: 0 },
 };
 const statement = {
   id: ids.statement,
@@ -647,6 +648,7 @@ const report: ReportResponse = {
   category_changes: null,
   setup: null,
   policy_labels: [],
+  transaction_health: { total: 2, attention: 1, unconfirmed: 1, uncategorised: 0 },
 };
 
 const fullCoverage = {
@@ -1267,6 +1269,12 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
         },
       });
     }
+    if (path === "/v1/finance/transactions/health") {
+      if (scenario === "error") return send({ error: "unavailable" }, 503);
+      if (scenario === "empty")
+        return send({ total: 0, attention: 0, unconfirmed: 0, uncategorised: 0 });
+      return send(transactions.transaction_health);
+    }
     if (path === "/v1/finance/transactions/query") {
       if (scenario === "pending") await new Promise((resolve) => setTimeout(resolve, 1500));
       if (scenario === "error") return send({ error: "unavailable" }, 503);
@@ -1278,6 +1286,7 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
           inventory_count: 0,
           matching_total: 0,
           matching_visible_count: 0,
+          transaction_health: { total: 0, attention: 0, unconfirmed: 0, uncategorised: 0 },
         });
       return send(transactions);
     }
