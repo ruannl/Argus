@@ -48,8 +48,10 @@ environment may have leaked.
 ## Resend API key
 
 1. Create a new key in Resend and verify the sender domain.
-2. Update `ARGUS_RESEND_API_KEY` and `ARGUS_RESEND_FROM` and
-   restart the backend.
+2. Update `ARGUS_RESEND_API_KEY` and `ARGUS_RESEND_FROM`; remove the
+   local-development `ARGUS_DEV_MAIL_OUTBOX` setting if present (the backend
+   refuses a real key and the local outbox together), then restart the
+   backend.
 3. Delete the old key. Delivery failures are logged, never surfaced to
    account flows, so monitor backend logs after rotating.
 

@@ -5,6 +5,9 @@
 !**/.env.example
 !**/.env.*.example
 
+# Local development mail capture: contains one-time verification/reset links.
+.dev-mail/
+
 # Node / Next.js
 node_modules/
 .next/

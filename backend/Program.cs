@@ -139,7 +139,7 @@ builder.Services.AddSingleton<Policy>();
 builder.Services.AddSingleton<RateLimiter>();
 builder.Services.AddSingleton<FinanceGuard>();
 builder.Services.AddSingleton<IPwnedScreener, HibpScreener>();
-builder.Services.AddSingleton<IMailer, ResendMailer>();
+MailerRegistration.AddAccountMailer(builder.Services, settings.DevMailOutboxPath);
 builder.Services.AddSingleton<AccountApi>();
 builder.Services.AddSingleton<FinanceApi>();
 builder.Services.AddSingleton<CategoryGroupApi>();

@@ -29,7 +29,8 @@ The bootstrap:
 4. writes a runtime-only `backend/.env`, an ignored `backend/.env.maintenance`
    for the migrator URL, and `frontend/.env`; it generates the application
    secret, the billing webhook secret and the Auth.js secret, and writes the
-   development Resend placeholder;
+   development Resend placeholder. While that placeholder is in use it also
+   sets `ARGUS_DEV_MAIL_OUTBOX=.dev-mail/outbox.jsonl` for local mail capture;
 5. runs `dotnet run -- migrate` and `dotnet run -- seed` in separate maintenance
    children that receive only the migrator URL.
 
@@ -62,11 +63,24 @@ The bootstrap prints the seeded account passwords. Sign in at
 - `dev@example.test` — admin and lifetime account;
 - `user@example.test` — verified subscriber.
 
-For signup, enter an email address, open the verification link, and then
+For signup, enter an email address and open the verification link, then
 choose the password. Opening the link alone does not activate the account.
+With the default bootstrap placeholder, verification, password-reset,
+already-registered and suspicious-sign-in mail is appended as JSON lines to
+the git-ignored `backend/.dev-mail/outbox.jsonl` instead of being sent. The
+newest verification or password-reset link is also written on its own line to
+`backend/.dev-mail/latest-link.txt`; open that URL directly. Do not click URLs
+inside the raw JSON fields in `outbox.jsonl`, because trailing JSON characters
+can become part of the URL and make the link appear invalid. Both files
+contain live one-time links, so do not share them or commit them. The outbox
+capture exists only in Debug local development builds; Release builds reject
+`ARGUS_DEV_MAIL_OUTBOX`. The backend does not log verification or reset links.
+
 To exercise signup or password reset with a real mailbox, configure a valid
-Resend key and verified sender. The development placeholder does not deliver
-mail, and the backend does not log verification or reset links.
+Resend key and verified sender and remove `ARGUS_DEV_MAIL_OUTBOX`. The
+backend refuses to start with both a real key and the local outbox, or when
+the outbox is enabled with a non-loopback frontend origin or non-local
+database.
 
 ## Step 4: verify the installation
 
@@ -220,5 +234,6 @@ only a structured report, not child output, browser snapshots or traces.
   still matches.
 - **Backend refuses to start with a configuration error** — it is
   fail-closed: a missing or short `ARGUS_API_SECRET`, an invalid
-  `ARGUS_FRONTEND_URL`, or a non-local database URL without a password
-  and TLS is rejected on purpose.
+  `ARGUS_FRONTEND_URL`, a non-local database URL without a password
+  and TLS, or `ARGUS_DEV_MAIL_OUTBOX` outside loopback local development
+  with the development Resend placeholder is rejected on purpose.
