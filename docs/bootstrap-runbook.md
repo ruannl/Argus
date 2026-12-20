@@ -72,8 +72,9 @@ newest verification or password-reset link is also written on its own line to
 `backend/.dev-mail/latest-link.txt`; open that URL directly. Do not click URLs
 inside the raw JSON fields in `outbox.jsonl`, because trailing JSON characters
 can become part of the URL and make the link appear invalid. Both files
-contain live one-time links, so do not share them or commit them. The backend
-does not log verification or reset links.
+contain live one-time links, so do not share them or commit them. The outbox
+capture exists only in Debug local development builds; Release builds reject
+`ARGUS_DEV_MAIL_OUTBOX`. The backend does not log verification or reset links.
 
 To exercise signup or password reset with a real mailbox, configure a valid
 Resend key and verified sender and remove `ARGUS_DEV_MAIL_OUTBOX`. The

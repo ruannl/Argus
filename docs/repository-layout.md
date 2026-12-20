@@ -115,9 +115,11 @@ outgoing account mail to the git-ignored `backend/.dev-mail/outbox.jsonl` when
 `ARGUS_DEV_MAIL_OUTBOX` is set, so signup and password reset can be completed
 without a mailbox. The newest verification or password-reset link is also
 written alone to `backend/.dev-mail/latest-link.txt` for direct opening. The
+capture is compiled only in Debug local development builds and its
 configuration is rejected unless the Resend key is the development
 placeholder, `ARGUS_FRONTEND_URL` is a loopback origin and `ARGUS_DATABASE_URL`
-is local. The outbox contains live one-time links and is never sent to Resend.
+is local; Release builds reject the setting. The outbox contains live one-time
+links and is never sent to Resend.
 
 | Method | Path                                               | Purpose                                                                          |
 | ------ | -------------------------------------------------- | -------------------------------------------------------------------------------- |

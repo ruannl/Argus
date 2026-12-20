@@ -36,12 +36,14 @@ public sealed class AppSettings
         Justification = "Local development default; ARGUS_DATABASE_URL overrides it.")]
     public const string DefaultDatabaseUrl = "postgres://postgres@127.0.0.1:5432/argus";
 
+#if DEBUG
     /// <summary>
     /// The placeholder written by the development bootstrap. The local
     /// development outbox is only allowed with this placeholder, a loopback
     /// frontend origin and a local database; real delivery uses a real key.
     /// </summary>
     internal const string DevelopmentResendApiKey = "dev-placeholder-key-not-for-production";
+#endif
 
     private static readonly string[] _allowedLogLevels = ["trace", "debug", "info", "warn", "error"];
     private static readonly string[] _allowedLogFormats = ["pretty", "json"];
@@ -98,7 +100,11 @@ public sealed class AppSettings
         string? devMailOutboxPath = null;
         if (Raw("DEV_MAIL_OUTBOX") is { } devMailOutbox)
         {
+#if DEBUG
             devMailOutboxPath = ValidateDevMailOutbox(devMailOutbox, resendApiKey, frontendUrl, databaseUrl);
+#else
+            throw new InvalidOperationException($"{Brand.EnvPrefix}DEV_MAIL_OUTBOX is only available in Debug local development builds");
+#endif
         }
 
         string billingSecret = Required("BILLING_WEBHOOK_SECRET");
@@ -153,6 +159,7 @@ public sealed class AppSettings
         };
     }
 
+#if DEBUG
     private static string ValidateDevMailOutbox(string value, string resendApiKey, string frontendUrl, string databaseUrl)
     {
         string path = value.Trim();
@@ -198,6 +205,7 @@ public sealed class AppSettings
 
         return fullPath;
     }
+#endif
 
     private static bool IsLocalHost(string host) =>
         host.ToLowerInvariant() is "localhost" or "127.0.0.1" or "::1" or "[::1]";

@@ -132,8 +132,9 @@ must carry a password and require TLS.
   account mail (including verification and reset links) is captured in the
   git-ignored `backend/.dev-mail/outbox.jsonl`, and the newest actionable link
   is written alone to `backend/.dev-mail/latest-link.txt`; remove that setting
-  when using a real key. The backend rejects the outbox outside loopback local
-  development.
+  when using a real key. The capture exists only in Debug local development
+  builds; Release builds reject it, and it also requires a loopback frontend
+  origin and local database.
 - `ARGUS_SEED_DEV_PASSWORD` and `ARGUS_SEED_USER_PASSWORD` pin the seeded
   account passwords. Set them before the first bootstrap run. Re-running the
   bootstrap never resets an existing account.

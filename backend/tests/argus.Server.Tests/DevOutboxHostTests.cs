@@ -1,3 +1,4 @@
+#if DEBUG
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -169,3 +170,4 @@ public sealed class DevOutboxHostTests
         public Task<bool?> IsPwnedAsync(string password, CancellationToken cancellationToken = default) => Task.FromResult<bool?>(false);
     }
 }
+#endif

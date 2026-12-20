@@ -1,3 +1,4 @@
+#if DEBUG
 using System.Text.Json;
 using argus.Server.Configuration;
 using argus.Server.Mail;
@@ -116,3 +117,4 @@ public sealed class DevOutboxMailerTests
         BillingWebhookSecret = new string('c', 32),
     };
 }
+#endif

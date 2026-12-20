@@ -1,3 +1,4 @@
+#if DEBUG
 using System.Collections;
 using argus.Server.Configuration;
 
@@ -174,3 +175,4 @@ public sealed class DevMailConfigurationTests
         }
     }
 }
+#endif

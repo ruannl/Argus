@@ -1,3 +1,4 @@
+#if DEBUG
 using System.Text;
 using System.Text.Json;
 using argus.Server.Configuration;
@@ -125,10 +126,10 @@ public sealed class DevOutboxMailer : IMailer
         }
 
         byte[] bytes = Encoding.UTF8.GetBytes(content);
-        // Intentional local-development capture: AppSettings requires the development
-        // placeholder key, a loopback frontend origin and a local database, and the
-        // outbox file is owner-only and git-ignored.
-        // codeql[cs/cleartext-storage-of-sensitive-information]
+        // Intentional local-development capture: this type is compiled only in
+        // Debug builds and AppSettings requires the development placeholder key,
+        // a loopback frontend origin and a local database. The outbox file is
+        // owner-only and git-ignored.
         await stream.WriteAsync(bytes, cancellationToken);
         await stream.FlushAsync(cancellationToken);
     }
@@ -141,3 +142,4 @@ public sealed class DevOutboxMailer : IMailer
                                          string Html,
                                          string? Link);
 }
+#endif
