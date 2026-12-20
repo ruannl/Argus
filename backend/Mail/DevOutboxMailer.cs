@@ -125,6 +125,10 @@ public sealed class DevOutboxMailer : IMailer
         }
 
         byte[] bytes = Encoding.UTF8.GetBytes(content);
+        // Intentional local-development capture: AppSettings requires the development
+        // placeholder key, a loopback frontend origin and a local database, and the
+        // outbox file is owner-only and git-ignored.
+        // codeql[cs/cleartext-storage-of-sensitive-information]
         await stream.WriteAsync(bytes, cancellationToken);
         await stream.FlushAsync(cancellationToken);
     }
