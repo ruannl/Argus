@@ -128,6 +128,12 @@ must carry a password and require TLS.
 - `ARGUS_RESEND_API_KEY` and `ARGUS_RESEND_FROM` enable real email delivery.
   The bootstrap writes a development placeholder, so local development starts
   without a real key; real delivery needs your own key and a verified sender.
+  With the placeholder, the bootstrap also sets `ARGUS_DEV_MAIL_OUTBOX` so
+  account mail (including verification and reset links) is captured in the
+  git-ignored `backend/.dev-mail/outbox.jsonl`, and the newest actionable link
+  is written alone to `backend/.dev-mail/latest-link.txt`; remove that setting
+  when using a real key. The backend rejects the outbox outside loopback local
+  development.
 - `ARGUS_SEED_DEV_PASSWORD` and `ARGUS_SEED_USER_PASSWORD` pin the seeded
   account passwords. Set them before the first bootstrap run. Re-running the
   bootstrap never resets an existing account.

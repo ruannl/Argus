@@ -31,7 +31,7 @@ commands with the working directory inside the relevant tree.
 │   ├── Budgets/              strict plan JSON, amounts, revisions and error codes
 │   ├── Http/                 error bodies, trust checks, account, finance, budget,
 │   │                         import and transaction endpoints, bounded bodies
-│   ├── Mail/                 Resend mailer
+│   ├── Mail/                 Resend mailer and local-development outbox mailer
 │   ├── Billing/              HMAC webhook verification and event parsing
 │   ├── OperationalHealth/    optional telemetry collector, storage, launch and clock guards
 │   ├── Seed.cs               idempotent dev-account seeding under an owner context
@@ -109,6 +109,15 @@ credentials and the backend password-reset contract are unchanged. Release the
 frontend and backend together: older clients submit a password to the wrong
 endpoint, and an older backend would still allow token-only activation until it
 stops serving traffic.
+
+In local development with the bootstrap placeholder, the backend can write
+outgoing account mail to the git-ignored `backend/.dev-mail/outbox.jsonl` when
+`ARGUS_DEV_MAIL_OUTBOX` is set, so signup and password reset can be completed
+without a mailbox. The newest verification or password-reset link is also
+written alone to `backend/.dev-mail/latest-link.txt` for direct opening. The
+configuration is rejected unless the Resend key is the development
+placeholder, `ARGUS_FRONTEND_URL` is a loopback origin and `ARGUS_DATABASE_URL`
+is local. The outbox contains live one-time links and is never sent to Resend.
 
 | Method | Path                                               | Purpose                                                                          |
 | ------ | -------------------------------------------------- | -------------------------------------------------------------------------------- |
