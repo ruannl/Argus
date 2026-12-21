@@ -165,6 +165,27 @@
 > replaces the words "on the Overview" in the planning-surface amendment above;
 > the plan's behaviour, its comparison rules and every exclusion there remain in
 > force.
+>
+> **Default-category amendment (2026-12-20, operator-directed):** New
+> workspaces seed a standardized set of 18 default categories plus the system
+> `Uncategorised` bucket: Expense `Groceries`, `Dining out`, `Transport`,
+> `Housing`, `Utilities`, `Health`, `Insurance`, `Education`, `Shopping`,
+> `Entertainment`, `Subscriptions`, `Travel`, `Fees and charges`, and
+> `Other expenses`; Income `Salary` and `Other income`; Transfer `Transfers`;
+> Excluded `Excluded`. This replaces the earlier overlapping housing categories
+> (`Housing and rent`, `Home loan`, `Levies`) with `Housing`, renames
+> `Dining and takeaways` to `Dining out` and `Education and school fees` to
+> `Education`, and adds `Insurance`. Existing seeded workspaces are upgraded
+> once by the default-category backfill migration: untouched defaults are
+> renamed or merged as above (`Housing and rent`, `Home loan` and `Levies`
+> become `Housing`, carrying transactions, merchant aliases, pending review
+> selections, planned amounts and group memberships), untouched defaults take
+> the new order, and `Insurance` is added. Categories the customer renamed,
+> changed kind, archived or deleted are left alone, and a rename or merge is
+> skipped when its target name is already taken. The authenticated Overview
+> also shows a getting-started checklist until the workspace has an active
+> account and imported transactions, with links to add an account, import a
+> statement, and review categories and tags.
 
 ## 1. Executive summary
 
@@ -631,7 +652,7 @@ On small screens, the same four destinations must remain reachable. Tables shoul
 
 ### 6.5 Categories, merchant tags, and categorisation
 
-- **CAT-1:** Argus seeds a default category set on first use and provides a system Uncategorised bucket. The set includes Groceries, Dining and takeaways, Transport, Housing and rent, Home loan, Levies, Utilities, Health, Education and school fees, Shopping, Entertainment, Subscriptions, Fees and charges, Travel, Other expenses, Salary, Other income, Transfers, and Excluded. Default categories can be renamed or archived; Uncategorised is a system concept and cannot be deleted.
+- **CAT-1:** Argus seeds a default category set on first use and provides a system Uncategorised bucket. Under the 2026-12-20 default-category amendment, the set is Groceries, Dining out, Transport, Housing, Utilities, Health, Insurance, Education, Shopping, Entertainment, Subscriptions, Travel, Fees and charges, Other expenses, Salary, Other income, Transfers, and Excluded. The default-category backfill applies the same renames, housing merge, ordering and Insurance to untouched defaults in already-seeded workspaces while leaving renamed, kind-changed, archived or deleted categories alone and skipping a rename or merge whose target name is already taken. Default categories can be renamed or archived; Uncategorised is a system concept and cannot be deleted.
 - **CAT-2:** A user can create, rename, archive, and restore categories. Deleting a category is not the same as archiving it: deletion requires confirmation and moves its transactions to Uncategorised.
 - **CAT-3:** Every category has a visible kind: Income, Expense, Transfer, or Excluded. The kind determines whether the category participates in the overview and how it is grouped. Changing a kind changes reported totals and requires a warning.
 - **CAT-4:** Archived categories remain visible on historical transactions but cannot be chosen for new assignments.

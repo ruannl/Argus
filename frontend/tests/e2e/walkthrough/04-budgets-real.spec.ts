@@ -66,7 +66,7 @@ test("real stack saves a budget, refuses a stale save, links transactions and re
   await openEditor(staleTab);
 
   await setAmount(page, "Groceries", "5100");
-  await setAmount(page, "Dining and takeaways", "1200");
+  await setAmount(page, "Dining out", "1200");
   await setAmount(page, "Travel", "800");
   await save(page);
   await expect(budgetsRegion(page).getByText("Plan saved.")).toBeVisible();
@@ -123,11 +123,9 @@ test("real stack saves a budget, refuses a stale save, links transactions and re
 
   await page.goto("/settings");
   await page.getByRole("tab", { name: "Categories" }).click();
-  const diningRow = page.getByRole("row").filter({ hasText: "Dining and takeaways" });
-  await diningRow.getByRole("button", { name: "Edit Dining and takeaways" }).click();
-  const editor = page
-    .locator('[id^="category-editor-"]')
-    .filter({ hasText: "Dining and takeaways" });
+  const diningRow = page.getByRole("row").filter({ hasText: "Dining out" });
+  await diningRow.getByRole("button", { name: "Edit Dining out" }).click();
+  const editor = page.locator('[id^="category-editor-"]').filter({ hasText: "Dining out" });
   await editor.getByText("Delete category", { exact: true }).click();
   await expect(editor.getByText(/current planned amount is/)).toBeVisible();
   await expect(editor.getByText("R 1 200.00")).toBeVisible();
@@ -136,7 +134,7 @@ test("real stack saves a budget, refuses a stale save, links transactions and re
 
   await page.goto("/budgets?mode=calendar&preset=month_to_date");
   await expect(
-    budgetsRegion(page).getByRole("heading", { level: 4, name: "Dining and takeaways" }),
+    budgetsRegion(page).getByRole("heading", { level: 4, name: "Dining out" }),
   ).not.toBeVisible();
   await expect(
     budgetsRegion(page).getByRole("heading", { level: 4, name: "Uncategorised" }),

@@ -8,7 +8,7 @@ vi.mock("@/lib/server/budget-actions", () => ({
 }));
 
 import OverviewWorkspace from "@/app/home/overview-workspace";
-import type { ReportResponse } from "@/lib/server/backend-client";
+import type { Category, FinancialAccount, ReportResponse } from "@/lib/server/backend-client";
 
 const descriptor = {
   start_date: "2026-10-01",
@@ -545,5 +545,161 @@ describe("overview category breakdown", () => {
       Boolean(later.compareDocumentPosition(earlier) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(follows(high, mid)).toBe(true);
     expect(follows(mid, low)).toBe(true);
+  });
+
+  const activeAccount: FinancialAccount = {
+    id: "66666666-6666-4666-8666-666666666666",
+    display_name: "Cheque account",
+    institution: "Example Bank",
+    currency: "ZAR",
+    is_archived: false,
+    transaction_count: 0,
+    created_at: "2026-11-01T00:00:00Z",
+    updated_at: "2026-11-01T00:00:00Z",
+  };
+  const starterCategories: Category[] = [
+    {
+      id: "77777777-7777-4777-8777-777777777777",
+      display_name: "Uncategorised",
+      kind: "Uncategorised",
+      is_system: true,
+      is_default: true,
+      is_archived: false,
+      transaction_count: 0,
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+    },
+    {
+      id: "88888888-8888-4888-8888-888888888888",
+      display_name: "Groceries",
+      kind: "Expense",
+      is_system: false,
+      is_default: true,
+      is_archived: false,
+      transaction_count: 0,
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+    },
+    {
+      id: "99999999-9999-4999-8999-999999999999",
+      display_name: "Transport",
+      kind: "Expense",
+      is_system: false,
+      is_default: true,
+      is_archived: false,
+      transaction_count: 0,
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+    },
+  ];
+  const emptyReport = {
+    ...report,
+    status: "setup_required",
+    period: null,
+    comparison: null,
+    current: null,
+    prior: null,
+    categories: null,
+    tags: null,
+    trend: null,
+    category_trend: null,
+    coverage: null,
+    transaction_health: null,
+    setup: {
+      reason: "no_salary_boundaries",
+      inventory_empty: true,
+      message: "Import a statement first, then confirm a salary receipt date.",
+      alternatives: ["calendar", "custom"],
+    },
+  } as unknown as ReportResponse;
+
+  it("guides an empty workspace through its first account, import, categories and tags", () => {
+    render(
+      <OverviewWorkspace
+        accounts={[]}
+        categories={starterCategories}
+        error={null}
+        report={emptyReport}
+        starts={[]}
+        state={{
+          view: "overview",
+          mode: "salary_cycle",
+        }}
+        tags={[]}
+      />,
+    );
+
+    expect(
+      screen.getByRole("heading", { name: "Set up your Argus workspace" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Add an account" })).toHaveAttribute(
+      "href",
+      "/settings?tab=accounts",
+    );
+    expect(screen.getByRole("link", { name: "Import a statement" })).toHaveAttribute(
+      "href",
+      "/imports",
+    );
+    expect(screen.getByRole("link", { name: "Review categories" })).toHaveAttribute(
+      "href",
+      "/settings?tab=categories",
+    );
+    expect(screen.getByRole("link", { name: "Manage tags" })).toHaveAttribute(
+      "href",
+      "/settings?tab=merchant-tags",
+    );
+    expect(screen.getByText(/Your workspace starts with 2 default categories/)).toBeInTheDocument();
+    expect(screen.getByText(/Merchant tags are optional and start empty/)).toBeInTheDocument();
+    expect(screen.queryByText("Set up salary-cycle reporting")).not.toBeInTheDocument();
+  });
+
+  it("marks the account step done and prompts the first import once an account exists", () => {
+    render(
+      <OverviewWorkspace
+        accounts={[activeAccount]}
+        categories={starterCategories}
+        error={null}
+        report={emptyReport}
+        starts={[]}
+        state={{
+          view: "overview",
+          mode: "salary_cycle",
+        }}
+        tags={[]}
+      />,
+    );
+
+    expect(
+      screen.getByRole("heading", { name: "Set up your Argus workspace" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Done")).toBeInTheDocument();
+    expect(screen.getByText("Next")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Manage accounts" })).toHaveAttribute(
+      "href",
+      "/settings?tab=accounts",
+    );
+  });
+
+  it("hides getting-started guidance once an account and imported transactions exist", () => {
+    render(
+      <OverviewWorkspace
+        accounts={[activeAccount]}
+        categories={starterCategories}
+        error={null}
+        report={report}
+        starts={[]}
+        state={{
+          view: "overview",
+          mode: "calendar",
+          preset: "month",
+          month: "2026-10",
+        }}
+        tags={[]}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("heading", { name: "Set up your Argus workspace" }),
+    ).not.toBeInTheDocument();
   });
 });

@@ -950,7 +950,7 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
                 .Single(item => item.GetProperty("display_name").GetString() == name)
                 .GetProperty("id").GetGuid();
         var groceries = CategoryId("Groceries");
-        var dining = CategoryId("Dining and takeaways");
+        var dining = CategoryId("Dining out");
         var travel = CategoryId("Travel");
 
         var tagResponse = await SendAsync(Post("/v1/finance/merchant-tags", Json(new { display_name = "Multi scope tag" }), session: session));
@@ -1042,7 +1042,7 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
                 .Single(item => item.GetProperty("display_name").GetString() == name)
                 .GetProperty("id").GetGuid();
         var groceries = CategoryId("Groceries");
-        var dining = CategoryId("Dining and takeaways");
+        var dining = CategoryId("Dining out");
         var travel = CategoryId("Travel");
 
         var tagResponse = await SendAsync(Post("/v1/finance/merchant-tags", Json(new { display_name = "Category scope tag" }), session: session));
@@ -1232,7 +1232,7 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
             categoryBody.GetProperty("categories").EnumerateArray()
                 .Single(item => item.GetProperty("display_name").GetString() == name)
                 .GetProperty("id").GetGuid();
-        var dining = CategoryId("Dining and takeaways");
+        var dining = CategoryId("Dining out");
         var uncategorised = CategoryId("Uncategorised");
 
         var config = new
