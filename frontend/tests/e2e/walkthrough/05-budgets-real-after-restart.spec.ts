@@ -64,9 +64,7 @@ test("the committed plan survives an external backend restart", async ({ page })
     .getByLabel("Planned amount for Travel", { exact: true })
     .inputValue();
   await budgets.getByRole("button", { name: "Close editor" }).click();
-  await expect(
-    budgets.getByRole("heading", { level: 4, name: "Dining and takeaways" }),
-  ).not.toBeVisible();
+  await expect(budgets.getByRole("heading", { level: 4, name: "Dining out" })).not.toBeVisible();
   await expect(budgets.getByRole("heading", { level: 4, name: "Uncategorised" })).toBeVisible();
   await expect(
     budgets.getByText(

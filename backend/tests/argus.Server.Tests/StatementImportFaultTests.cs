@@ -195,7 +195,7 @@ public sealed class StatementImportFaultTests
             categoryBody.GetProperty("categories").EnumerateArray()
                 .Single(item => item.GetProperty("display_name").GetString() == name)
                 .GetProperty("id").GetGuid();
-        var dining = CategoryId("Dining and takeaways");
+        var dining = CategoryId("Dining out");
         var travel = CategoryId("Travel");
 
         var patch = await client.SendAsync(Request(

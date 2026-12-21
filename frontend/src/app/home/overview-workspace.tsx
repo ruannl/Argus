@@ -11,6 +11,7 @@ import { reportingHref } from "@/lib/reporting-state";
 import { compareMoneyDescending, formatMoney } from "@/lib/money-format";
 
 import CategoryTrendChart from "./category-trend-chart";
+import GettingStarted from "./getting-started";
 import PeriodControls from "./period-controls";
 import {
   categoryDetailHref,
@@ -1224,6 +1225,7 @@ export default function OverviewWorkspace({
             {startsError}
           </p>
         ) : null}
+        <GettingStarted accounts={accounts} categories={categories} report={report} tags={tags} />
         <PeriodControls
           accounts={accounts}
           categories={categories}
@@ -1234,7 +1236,9 @@ export default function OverviewWorkspace({
           today={report.today}
         />
 
-        {!ready ? <StatusPanel report={report} state={state} /> : null}
+        {!ready && !(report.status === "setup_required" && report.setup?.inventory_empty) ? (
+          <StatusPanel report={report} state={state} />
+        ) : null}
 
         {state.view === "overview" ? (
           report.category_trend ? (

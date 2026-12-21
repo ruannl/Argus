@@ -14,28 +14,27 @@ public static class CategoryDefaults
     [
         ("Uncategorised", "Uncategorised", true, 0),
         ("Groceries", "Expense", false, 1),
-        ("Dining and takeaways", "Expense", false, 2),
+        ("Dining out", "Expense", false, 2),
         ("Transport", "Expense", false, 3),
-        ("Housing and rent", "Expense", false, 4),
-        ("Home loan", "Expense", false, 5),
-        ("Levies", "Expense", false, 6),
-        ("Utilities", "Expense", false, 7),
-        ("Health", "Expense", false, 8),
-        ("Education and school fees", "Expense", false, 9),
-        ("Shopping", "Expense", false, 10),
-        ("Entertainment", "Expense", false, 11),
-        ("Subscriptions", "Expense", false, 12),
+        ("Housing", "Expense", false, 4),
+        ("Utilities", "Expense", false, 5),
+        ("Health", "Expense", false, 6),
+        ("Insurance", "Expense", false, 7),
+        ("Education", "Expense", false, 8),
+        ("Shopping", "Expense", false, 9),
+        ("Entertainment", "Expense", false, 10),
+        ("Subscriptions", "Expense", false, 11),
+        ("Travel", "Expense", false, 12),
         ("Fees and charges", "Expense", false, 13),
-        ("Travel", "Expense", false, 14),
-        ("Other expenses", "Expense", false, 15),
-        ("Salary", "Income", false, 16),
-        ("Other income", "Income", false, 17),
-        ("Transfers", "Transfer", false, 18),
-        ("Excluded", "Excluded", false, 19),
+        ("Other expenses", "Expense", false, 14),
+        ("Salary", "Income", false, 15),
+        ("Other income", "Income", false, 16),
+        ("Transfers", "Transfer", false, 17),
+        ("Excluded", "Excluded", false, 18),
     ];
 
     /// <summary>
-    /// Seeds the system bucket and the 19 default categories exactly once per
+    /// Seeds the system bucket and the 18 default categories exactly once per
     /// customer. When <paramref name="customerLocked"/> is false this method
     /// takes the customer row lock itself; request scopes enter with the
     /// exclusive lock already held.
