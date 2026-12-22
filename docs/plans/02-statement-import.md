@@ -2299,18 +2299,25 @@ Description 20rem, Amount 6rem, Tags 8.5rem, Category 10rem, Status 5.5rem and
 Actions 5.5rem. The 20rem description remains much wider than the pre-change
 automatic column but is 4rem narrower than the earlier 24rem request; that
 reduction is what brings Status and Actions inside the desktop frame. Above
-70rem viewport width the table frame also cancels the page's horizontal padding
-and removes its 100% width cap, letting the table use the full 6xl container
-width. At and below 70rem viewport width the review table instead reuses the
-stacked labelled-row layout, so no value or control is clipped. An authenticated
-Playwright 1440px assertion now checks that the Actions cell's right edge stays
-inside the table frame. Review decisions, validation, category defaults and tag
-intent are unaffected.
-`npm run format:check`, `npm run lint`, **370** tests in 40 files, the production
-build, and the full authenticated Playwright suite (**18 passed**, including
-light/dark 320px, 375px and 1440px journeys and the stacked review layout) all
-pass. These are local component/build and synthetic-backend results, not a live
-import or deployment.
+70rem viewport width the table frame previously cancelled the page's horizontal
+padding and removed its 100% width cap (superseded by the 2026-12-22 alignment
+correction below). At and below 70rem viewport width the review table instead
+reuses the stacked labelled-row layout, so no value or control is clipped. An
+authenticated Playwright 1440px assertion now checks that the Actions cell's
+right edge stays inside the table frame. Review decisions, validation, category
+defaults and tag intent are unaffected. `npm run format:check`, `npm run lint`,
+**370** tests in 40 files, the production build, and the full authenticated
+Playwright suite (**18 passed**, including light/dark 320px, 375px and 1440px
+journeys and the stacked review layout) all pass. These are local
+component/build and synthetic-backend results, not a live import or deployment.
+
+**Post-review table-alignment correction (2026-12-22).** The review table frame
+now keeps the page's horizontal alignment and width cap at every viewport width
+so it lines up with the summary cards and Quick category section above it. Above
+70rem the frame no longer cancels the page padding; at and below 70rem the
+stacked labelled-row layout is unchanged. An authenticated Playwright assertion
+checks that the review table frame shares the Quick category section's left and
+right edges.
 
 **Phase 4 — private sample acceptance and operating evidence.** Dependency:
 Phases 1–3 results and the operator's approved private access/evidence procedure.

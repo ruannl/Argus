@@ -1676,7 +1676,7 @@ export default function ReviewWorkspace({
             </div>
           </section>
 
-          <div className={`${TABLE_WRAPPER_CLASS} finance-review-table-frame`}>
+          <div className={TABLE_WRAPPER_CLASS}>
             <table
               role="table"
               aria-label="Import review rows"

@@ -816,6 +816,20 @@ for (const theme of ["light", "dark"]) {
               return cell.getBoundingClientRect().right <= frame.getBoundingClientRect().right;
             });
             expect(lastCellFitsFrame).toBe(true);
+            const reviewFrameAligns = await page.evaluate(() => {
+              const frame = document
+                .querySelector('table[aria-label="Import review rows"]')
+                ?.closest(".finance-table-frame");
+              const quick = document.querySelector('section[aria-label="Quick category"]');
+              if (!frame || !quick) return false;
+              const frameRect = frame.getBoundingClientRect();
+              const quickRect = quick.getBoundingClientRect();
+              return (
+                Math.abs(frameRect.left - quickRect.left) <= 1 &&
+                Math.abs(frameRect.right - quickRect.right) <= 1
+              );
+            });
+            expect(reviewFrameAligns).toBe(true);
           }
         }
         if (
