@@ -2917,7 +2917,7 @@ export async function getImportReview(
   sessionToken: string,
   reviewId: string,
   page = 1,
-  pageSize = 100,
+  pageSize = 200,
   sortDirection: "asc" | "desc" = "desc",
   possibleDuplicatesOnly = false,
   untaggedOnly = false,
@@ -3096,7 +3096,7 @@ export async function getImportStatement(
   sessionToken: string,
   statementId: string,
   page = 1,
-  pageSize = 100,
+  pageSize = 200,
 ): Promise<ImportRequestResult<ImportStatementDetail>> {
   return importRequest<ImportStatementDetail>(
     "imports.current",

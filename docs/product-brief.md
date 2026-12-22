@@ -215,6 +215,23 @@
 > Categories the customer renamed, changed kind, or archived are left alone,
 > and a rename is skipped when its target name is already taken.
 >
+> **Default-category additions amendment (2026-12-22, operator-requested
+> additions):** The default-category revision above is extended with seven
+> categories: Expense `Internet`, `Phone / mobile`, `Home security`,
+> `Childcare`, `Pets`, and `Debt repayments`, and Transfer
+> `Savings and investments`, making 37 default categories plus the system
+> `Uncategorised` bucket. The seeded `Housing` worked-example group and its
+> members are unchanged. Settings suggested expense groups are `Transport`,
+> `Health`, `Insurance`, `Connectivity`, `Everyday`, and `Admin`;
+> `Connectivity` contains `Internet` and `Phone / mobile`, `Everyday` also
+> contains `Childcare`, `Pets`, and `Home security`, and `Admin` also contains
+> `Debt repayments`. `Savings and investments` is a Transfer category and is
+> not part of an expense group. Migration `0020_default_category_additions`
+> adds missing new defaults to existing seeded workspaces when the name is
+> free, updates the display order of untouched active defaults, and leaves
+> renamed, kind-changed, archived, custom, or already-grouped categories,
+> existing groups, and their memberships unchanged.
+>
 > **Suggested retailer-tag amendment (2026-12-22, operator-directed):** The
 > Settings Tags tab offers an opt-in Suggested tags section listing Checkers,
 > Shoprite, Pick n Pay, Woolworths, Spar, Boxer, Clicks, Dis-Chem, Takealot,
@@ -745,7 +762,7 @@ On small screens, the same four destinations must remain reachable. Tables shoul
 
 ### 6.5 Categories, merchant tags, and categorisation
 
-- **CAT-1:** Argus seeds a default category set on first use and provides a system Uncategorised bucket. Under the 2026-12-22 default-category revision amendment, the set is Rent / bond repayment, Rates and taxes, Levies, Utilities, Home maintenance, Fuel, Public transport and rides, Vehicle maintenance, Parking and tolls, Medical aid, Medical insurance, Medical expenses, Short-term insurance, Life and funeral cover, Groceries, Dining out, Clothing, Personal care, Household goods, Education, Entertainment, Subscriptions, Travel, Gifts and donations, Bank fees and charges, Other expenses, Salary, Other income, Transfers, and Excluded. New workspaces seed `Housing` as the worked-example expense group containing Rent / bond repayment, Rates and taxes, Levies, Utilities, and Home maintenance, and Settings offers opt-in suggested groups Transport, Health, Insurance, Everyday, and Admin that each add one group and assign only matching active default Expense categories not already grouped while leaving existing groups and customized categories alone. The default-category revision migration applies the renames, missing additions, obsolete-default archiving, revised ordering and Housing example to existing seeded workspaces while leaving renamed, kind-changed, archived or customized categories alone and skipping a rename whose target name is already taken. Default categories can be renamed or archived; Uncategorised is a system concept and cannot be deleted.
+- **CAT-1:** Argus seeds a default category set on first use and provides a system Uncategorised bucket. Under the 2026-12-22 default-category revision and additions amendments, the set is Rent / bond repayment, Rates and taxes, Levies, Utilities, Home maintenance, Internet, Phone / mobile, Home security, Fuel, Public transport and rides, Vehicle maintenance, Parking and tolls, Medical aid, Medical insurance, Medical expenses, Short-term insurance, Life and funeral cover, Groceries, Dining out, Clothing, Personal care, Household goods, Childcare, Pets, Education, Entertainment, Subscriptions, Travel, Gifts and donations, Debt repayments, Bank fees and charges, Other expenses, Salary, Other income, Transfers, Savings and investments, and Excluded. New workspaces seed `Housing` as the worked-example expense group containing Rent / bond repayment, Rates and taxes, Levies, Utilities, and Home maintenance, and Settings offers opt-in suggested groups Transport, Health, Insurance, Connectivity, Everyday, and Admin that each add one group and assign only matching active default Expense categories not already grouped while leaving existing groups and customized categories alone. The default-category revision and addition migrations apply the renames, missing additions, obsolete-default archiving, revised ordering and Housing example to existing seeded workspaces while leaving renamed, kind-changed, archived or customized categories alone and skipping a rename or addition whose target name is already taken. Default categories can be renamed or archived; Uncategorised is a system concept and cannot be deleted.
 - **CAT-2:** A user can create, rename, archive, and restore categories. Deleting a category is not the same as archiving it: deletion requires confirmation and moves its transactions to Uncategorised.
 - **CAT-3:** Every category has a visible kind: Income, Expense, Transfer, or Excluded. The kind determines whether the category participates in the overview and how it is grouped. Changing a kind changes reported totals and requires a warning.
 - **CAT-4:** Archived categories remain visible on historical transactions but cannot be chosen for new assignments.

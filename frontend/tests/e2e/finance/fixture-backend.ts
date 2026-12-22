@@ -50,18 +50,36 @@ const groupCategoryIds = {
   fuel: "aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
   parking: "aaaaaaa2-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
   groceries: "aaaaaaa3-aaaa-4aaa-8aaa-aaaaaaaaaaa3",
+  internet: "aaaaaaa4-aaaa-4aaa-8aaa-aaaaaaaaaaa4",
+  phone: "aaaaaaa5-aaaa-4aaa-8aaa-aaaaaaaaaaa5",
+  childcare: "aaaaaaa6-aaaa-4aaa-8aaa-aaaaaaaaaaa6",
+  pets: "aaaaaaa7-aaaa-4aaa-8aaa-aaaaaaaaaaa7",
+  homeSecurity: "aaaaaaa8-aaaa-4aaa-8aaa-aaaaaaaaaaa8",
+  debtRepayments: "aaaaaaa9-aaaa-4aaa-8aaa-aaaaaaaaaaa9",
 };
 
 const groupCategories = [
   { id: groupCategoryIds.fuel, display_name: "Fuel", is_archived: false },
   { id: groupCategoryIds.parking, display_name: "Parking and tolls", is_archived: false },
   { id: groupCategoryIds.groceries, display_name: "Groceries", is_archived: false },
+  { id: groupCategoryIds.internet, display_name: "Internet", is_archived: false },
+  { id: groupCategoryIds.phone, display_name: "Phone / mobile", is_archived: false },
+  { id: groupCategoryIds.childcare, display_name: "Childcare", is_archived: false },
+  { id: groupCategoryIds.pets, display_name: "Pets", is_archived: false },
+  { id: groupCategoryIds.homeSecurity, display_name: "Home security", is_archived: false },
+  { id: groupCategoryIds.debtRepayments, display_name: "Debt repayments", is_archived: false },
 ];
 
 const groupAmounts: Record<string, string> = {
   [groupCategoryIds.fuel]: "900.00",
   [groupCategoryIds.parking]: "100.00",
   [groupCategoryIds.groceries]: "200.00",
+  [groupCategoryIds.internet]: "0.00",
+  [groupCategoryIds.phone]: "0.00",
+  [groupCategoryIds.childcare]: "0.00",
+  [groupCategoryIds.pets]: "0.00",
+  [groupCategoryIds.homeSecurity]: "0.00",
+  [groupCategoryIds.debtRepayments]: "0.00",
 };
 
 let groups: Array<{ id: string; display_name: string }> = [];
@@ -75,6 +93,7 @@ const suggestedGroupDefinitions = [
   },
   { display_name: "Health", categories: ["Medical aid", "Medical insurance", "Medical expenses"] },
   { display_name: "Insurance", categories: ["Short-term insurance", "Life and funeral cover"] },
+  { display_name: "Connectivity", categories: ["Internet", "Phone / mobile"] },
   {
     display_name: "Everyday",
     categories: [
@@ -83,6 +102,9 @@ const suggestedGroupDefinitions = [
       "Clothing",
       "Personal care",
       "Household goods",
+      "Childcare",
+      "Pets",
+      "Home security",
       "Education",
       "Entertainment",
       "Subscriptions",
@@ -90,7 +112,10 @@ const suggestedGroupDefinitions = [
       "Gifts and donations",
     ],
   },
-  { display_name: "Admin", categories: ["Bank fees and charges", "Other expenses"] },
+  {
+    display_name: "Admin",
+    categories: ["Debt repayments", "Bank fees and charges", "Other expenses"],
+  },
 ];
 
 function categoryGroupSnapshot(): CategoryGroupSnapshot {

@@ -230,8 +230,10 @@ only. The original filename is not displayed in the UI.
    mapping. It creates a `Prepared` review with a version, summary hash,
    duplicate snapshot, and 24-hour expiry. No transactions exist yet.
 3. **Review** reads the durable rows, oldest transaction date first by default.
-   The list can be narrowed to repeats in file, possible duplicates, rows
-   excluding duplicates (suppressed exact duplicates, overrides, within-file
+   The review table and statement detail request the backend's maximum page
+   size of 200 rows by default; the review still offers 25, 50, 100, 150 or
+   200 rows per page. The list can be narrowed to repeats in file, possible
+   duplicates, rows excluding duplicates (suppressed exact duplicates, overrides, within-file
    repeats and near matches), or untagged rows; these filters combine with the
    date order. It can also be narrowed by a case-insensitive literal substring
    of the description through a private POST query; the filter text never

@@ -512,7 +512,7 @@ public sealed class CategoryGroupContractTests(KitFactory factory) : BudgetTestB
         JsonElement seeded = await ListSnapshotAsync(session);
         Assert.Equal("1", seeded.GetProperty("revision").GetString());
         JsonElement suggestions = seeded.GetProperty("suggested_groups");
-        Assert.Equal(5, suggestions.GetArrayLength());
+        Assert.Equal(6, suggestions.GetArrayLength());
         Assert.All(
             suggestions.EnumerateArray(),
             suggestion => Assert.False(suggestion.GetProperty("already_exists").GetBoolean()));
@@ -521,6 +521,26 @@ public sealed class CategoryGroupContractTests(KitFactory factory) : BudgetTestB
             suggestion => suggestion.GetProperty("display_name").GetString() == "Transport" &&
                           suggestion.GetProperty("categories").EnumerateArray()
                               .Any(category => category.GetString() == "Fuel"));
+        Assert.Contains(
+            suggestions.EnumerateArray(),
+            suggestion => suggestion.GetProperty("display_name").GetString() == "Connectivity" &&
+                          suggestion.GetProperty("categories").EnumerateArray()
+                              .Select(category => category.GetString())
+                              .SequenceEqual(["Internet", "Phone / mobile"]));
+        Assert.Contains(
+            suggestions.EnumerateArray(),
+            suggestion => suggestion.GetProperty("display_name").GetString() == "Admin" &&
+                          suggestion.GetProperty("categories").EnumerateArray()
+                              .Select(category => category.GetString())
+                              .SequenceEqual(["Debt repayments", "Bank fees and charges", "Other expenses"]));
+        Assert.All(
+            new[] { "Childcare", "Pets", "Home security" },
+            categoryName => Assert.Contains(
+                suggestions.EnumerateArray()
+                    .Single(suggestion => suggestion.GetProperty("display_name").GetString() == "Everyday")
+                    .GetProperty("categories")
+                    .EnumerateArray(),
+                category => category.GetString() == categoryName));
 
         HttpResponseMessage missingName = await SendAsync(Post(
             $"{GroupsPath}/suggested",
@@ -571,7 +591,7 @@ public sealed class CategoryGroupContractTests(KitFactory factory) : BudgetTestB
         Assert.Equal(2, againBody.GetProperty("groups").GetArrayLength());
 
         string revision = "2";
-        foreach (string groupName in new[] { "Health", "Insurance", "Everyday", "Admin" })
+        foreach (string groupName in new[] { "Health", "Insurance", "Connectivity", "Everyday", "Admin" })
         {
             HttpResponseMessage response = await ApplySuggestedGroupAsync(session, groupName, revision);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -579,9 +599,9 @@ public sealed class CategoryGroupContractTests(KitFactory factory) : BudgetTestB
             revision = body.GetProperty("revision").GetString()!;
         }
         JsonElement complete = await ListSnapshotAsync(session);
-        Assert.Equal("6", complete.GetProperty("revision").GetString());
-        Assert.Equal(6, complete.GetProperty("groups").GetArrayLength());
-        Assert.Equal(6L, await GroupRowsAsync(customerId));
+        Assert.Equal("7", complete.GetProperty("revision").GetString());
+        Assert.Equal(7, complete.GetProperty("groups").GetArrayLength());
+        Assert.Equal(7L, await GroupRowsAsync(customerId));
         Assert.All(
             complete.GetProperty("suggested_groups").EnumerateArray(),
             suggestion => Assert.True(suggestion.GetProperty("already_exists").GetBoolean()));
@@ -590,6 +610,11 @@ public sealed class CategoryGroupContractTests(KitFactory factory) : BudgetTestB
             category => Assert.NotEqual(JsonValueKind.Null, category.GetProperty("group_id").ValueKind));
         Guid everyday = GroupIdByName(complete, "Everyday");
         Assert.Equal(everyday, CategoryRow(complete, await CategoryIdAsync(session, "Groceries")).GetProperty("group_id").GetGuid());
+        Guid connectivity = GroupIdByName(complete, "Connectivity");
+        Assert.Equal(connectivity, CategoryRow(complete, await CategoryIdAsync(session, "Internet")).GetProperty("group_id").GetGuid());
+        Assert.Equal(connectivity, CategoryRow(complete, await CategoryIdAsync(session, "Phone / mobile")).GetProperty("group_id").GetGuid());
+        Guid admin = GroupIdByName(complete, "Admin");
+        Assert.Equal(admin, CategoryRow(complete, await CategoryIdAsync(session, "Debt repayments")).GetProperty("group_id").GetGuid());
     }
 
     [Fact]

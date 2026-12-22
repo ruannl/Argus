@@ -62,7 +62,7 @@ export default async function StatementPage({
     const { id } = await params;
     const { page: pageParam } = await searchParams;
     const page = Math.max(1, Number.parseInt(pageParam ?? "1", 10) || 1);
-    const result = await getImportStatement(token, id, page, 50);
+    const result = await getImportStatement(token, id, page, 200);
     if (!result.ok) markOperationFailure(result.authRequired ? "unauthorized" : result.kind);
 
     return (

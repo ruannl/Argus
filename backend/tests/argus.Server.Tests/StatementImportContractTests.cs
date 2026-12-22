@@ -160,6 +160,7 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
         var detailBody = await BodyAsync(detail);
         Assert.Equal(3, detailBody.GetProperty("rows").GetArrayLength());
+        Assert.Equal(200, detailBody.GetProperty("page_size").GetInt32());
         Assert.Equal(3, detailBody.GetProperty("expected_transaction_count").GetInt32());
         Assert.Equal(0L, await CountRowsAsync("import_reviews"));
     }
@@ -205,6 +206,10 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         var file = StatementFixtureBuilder.BuildFnbCsv(120, chequeAccount: false).Bytes;
         var review = await PrepareAsync(session, accountId, file, new DateOnly(2024, 1, 1), new DateOnly(2024, 12, 31));
         var reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
+
+        var defaultPage = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+        Assert.Equal(120, Rows(defaultPage).Length);
+        Assert.Equal(200, defaultPage.GetProperty("page").GetProperty("page_size").GetInt32());
 
         var first = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}?page=1&page_size=100", session: session)));
         Assert.Equal(100, Rows(first).Length);

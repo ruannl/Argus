@@ -161,7 +161,14 @@ test("adds the opt-in suggested expense groups individually", async ({ page }) =
   await expect(page.getByRole("button", { name: "Add suggested groups" })).toHaveCount(0);
 
   const groupsTable = page.getByRole("table", { name: "Expense groups" });
-  for (const groupName of ["Transport", "Health", "Insurance", "Everyday", "Admin"]) {
+  for (const groupName of [
+    "Transport",
+    "Health",
+    "Insurance",
+    "Connectivity",
+    "Everyday",
+    "Admin",
+  ]) {
     const add = page.getByRole("button", { name: `Add suggested group ${groupName}` });
     await add.click();
     await expect(add).toHaveCount(0);
@@ -171,7 +178,13 @@ test("adds the opt-in suggested expense groups individually", async ({ page }) =
   await expect(groupsTable.getByLabel("Categories in Transport")).toContainText(
     "Parking and tolls",
   );
+  await expect(groupsTable.getByLabel("Categories in Connectivity")).toContainText("Internet");
+  await expect(groupsTable.getByLabel("Categories in Connectivity")).toContainText(
+    "Phone / mobile",
+  );
   await expect(groupsTable.getByLabel("Categories in Everyday")).toContainText("Groceries");
+  await expect(groupsTable.getByLabel("Categories in Everyday")).toContainText("Childcare");
+  await expect(groupsTable.getByLabel("Categories in Admin")).toContainText("Debt repayments");
   await expect(page.getByText("All suggested expense groups are already present.")).toBeVisible();
 });
 

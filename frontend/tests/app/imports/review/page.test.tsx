@@ -406,7 +406,7 @@ describe("import review page", () => {
     const table = screen.getByRole("table", { name: "Import review rows" });
     expect(pages.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(pages).getByLabelText("Sort by date")).toHaveValue("asc");
-    expect(within(pages).getByLabelText("Rows per page")).toHaveValue("50");
+    expect(within(pages).getByLabelText("Rows per page")).toHaveValue("200");
     expect(
       within(pages).getByText(/rows currently included across the review/),
     ).toBeInTheDocument();
@@ -768,7 +768,7 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "asc",
       true,
       false,
@@ -795,7 +795,7 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "asc",
       false,
       true,
@@ -829,7 +829,7 @@ describe("import review page", () => {
 
     expect(queryImportReviewAction).toHaveBeenCalledWith("review-id", {
       page: 1,
-      page_size: 50,
+      page_size: 200,
       sort_direction: "asc",
       untagged: true,
       description: "Spar",
@@ -842,7 +842,7 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "asc",
       false,
       true,
@@ -894,7 +894,7 @@ describe("import review page", () => {
     render(
       await ReviewPage({
         params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
+        searchParams: Promise.resolve({ page_size: "50" }),
       }),
     );
 
@@ -1136,7 +1136,7 @@ describe("import review page", () => {
   it("defaults to the oldest transaction first", async () => {
     vi.mocked(getImportReview).mockResolvedValue({
       ok: true,
-      value: { summary, page: { rows, total: 4, page: 1, page_size: 50 } },
+      value: { summary, page: { rows, total: 4, page: 1, page_size: 200 } },
     });
 
     render(
@@ -1150,7 +1150,7 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "asc",
       false,
       false,
@@ -1196,7 +1196,7 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "asc",
       false,
       false,
@@ -1223,7 +1223,7 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "asc",
       false,
       false,
@@ -1276,7 +1276,7 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "desc",
       false,
       false,
@@ -1286,10 +1286,10 @@ describe("import review page", () => {
     expect(screen.getByLabelText("Sort by date")).toHaveValue("desc");
   });
 
-  it("falls back to 50 rows per page for an unsupported size", async () => {
+  it("defaults to 200 rows per page for an unsupported size", async () => {
     vi.mocked(getImportReview).mockResolvedValue({
       ok: true,
-      value: { summary, page: { rows, total: 4, page: 1, page_size: 50 } },
+      value: { summary, page: { rows, total: 4, page: 1, page_size: 200 } },
     });
 
     render(
@@ -1303,14 +1303,14 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "asc",
       false,
       false,
       false,
       false,
     );
-    expect(screen.getByLabelText("Rows per page")).toHaveValue("50");
+    expect(screen.getByLabelText("Rows per page")).toHaveValue("200");
   });
 
   it("removes a row that stops matching the untagged filter", async () => {
@@ -2130,7 +2130,7 @@ describe("import review page", () => {
     expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute(
       "href",
       `/login?returnTo=${encodeURIComponent(
-        "/imports/review/review-id?page=1&page_size=50&sort_direction=asc",
+        "/imports/review/review-id?page=1&page_size=200&sort_direction=asc",
       )}`,
     );
     expect(testRouter.push).not.toHaveBeenCalled();
@@ -3286,7 +3286,7 @@ describe("import review page", () => {
       expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute(
         "href",
         `/login?returnTo=${encodeURIComponent(
-          "/imports/review/review-id?page=1&page_size=50&sort_direction=asc",
+          "/imports/review/review-id?page=1&page_size=200&sort_direction=asc",
         )}`,
       ),
     );
