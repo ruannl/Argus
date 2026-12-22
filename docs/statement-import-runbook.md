@@ -248,12 +248,19 @@ only. The original filename is not displayed in the UI.
    family (same leading merchant token or compound brand suffix such as
    Woolworths or Spar/SuperSpar). When a category is determined from the
    customer's aliases or confirmed history, the review preselects it as an
-   unconfirmed default. The table keeps compact tag/category summaries; open
-   Classify on a row to see suggestions, change or clear its category, manage
-   tags, or create a new tag or category and assign it immediately. The
-   customer can change or clear the selection before commit. A deliberate
-   review decision is confirmed at commit; an untouched suggestion stays
-   unconfirmed and can be changed or deferred in Transactions after import.
+   unconfirmed default. The table keeps compact tag/category summaries; when
+   no tag or category is selected and a suggestion applies, the summary shows a
+   direct Use action in place of None or Uncategorised. Open Classify on any
+   row to see all suggestions, change or clear its category, manage tags, or
+   create a new tag or category and assign it immediately. During an
+   open review, explicit categories saved on categorisable rows also offer a
+   separate temporary suggestion for untouched rows in the same merchant
+   family (exact key, leading token, or compound suffix such as Spar/SuperSpar);
+   the suggestion is never preselected or applied automatically and conflicting
+   similar-row choices suppress it. The customer can change or clear the
+   selection before commit. A deliberate review decision is confirmed at
+   commit; an untouched suggestion stays unconfirmed and can be changed or
+   deferred in Transactions after import.
 4. **Refresh** recomputes duplicate state under the account lock. It preserves
    skips and selected tag IDs, but resets overrides and group decisions that
    depend on changed duplicate state; the customer must renew confirmation.

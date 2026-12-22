@@ -262,8 +262,23 @@
 > The table keeps compact summaries in the Tags and Category columns, while
 > the full tag suggestions, category selection, Clear/Restore controls and
 > inline tag/category creation live in an expanded Classify panel for each
-> row. Suggestions remain advisory and row-scoped; there is no bulk category
-> assignment in import review.
+> row. When no tag or category is selected and a suggestion applies, the
+> summary replaces the None or Uncategorised placeholder with a direct Use
+> action; Classify remains available on every row. Suggestions remain advisory
+> and row-scoped; there is no bulk category assignment in import review.
+>
+> **Same-review category suggestion amendment (2026-12-22,
+> operator-directed):** While an import review is open, an explicit category
+> saved on one categorisable row may be offered as a temporary advisory
+> suggestion for another untouched row in the same review that matches the
+> same merchant family (exact merchant key, leading token, or compound suffix
+> such as Spar/SuperSpar). It is shown separately from confirmed-history
+> suggestions, is never preselected or applied automatically, and requires an
+> explicit Use action. Untouched defaults, cleared, skipped, invalid and
+> archived choices do not feed it, conflicting choices produce no suggestion,
+> and the hint is not durable history until the import is committed. Explicit
+> review choices still commit as confirmed categories and feed later
+> suggestions.
 
 ## 1. Executive summary
 

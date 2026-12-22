@@ -33,6 +33,10 @@ import type {
 } from "@/lib/server/backend-client";
 
 import { sortByDisplayName } from "@/lib/display-order";
+import {
+  sameReviewCategorySuggestions,
+  type ReviewCategoryChoiceHint,
+} from "@/lib/import-review-category-suggestions";
 import { IMPORT_REVIEW_DESCRIPTION_FILTER_MAX_SCALARS } from "@/lib/import-review-view";
 import { suggestionEvidenceLabel } from "@/lib/suggestion-evidence";
 
@@ -153,6 +157,22 @@ function decideRow(row: ImportReviewRow, decision: ImportReviewDecision): Import
   };
 }
 
+function categoryChoiceHintsFromRows(
+  rows: readonly ImportReviewRow[],
+): Record<string, ReviewCategoryChoiceHint> {
+  const hints: Record<string, ReviewCategoryChoiceHint> = {};
+  for (const row of rows) {
+    if (categorisable(row) && row.category_decided && row.selected_category_id !== null) {
+      hints[row.row_id] = {
+        rowId: row.row_id,
+        description: row.description,
+        categoryId: row.selected_category_id,
+      };
+    }
+  }
+  return hints;
+}
+
 function reviewHref(
   reviewId: string,
   page: number,
@@ -206,9 +226,17 @@ export default function ReviewWorkspace({
   const [descriptionFilter, setDescriptionFilter] = useState("");
   const [tagList, setTagList] = useState(tags);
   const [categoryList, setCategoryList] = useState(categories);
+  const [categoryChoiceHints, setCategoryChoiceHints] = useState<
+    Record<string, ReviewCategoryChoiceHint>
+  >(() => categoryChoiceHintsFromRows(rows));
   const categoriesById = new Map(categoryList.map((category) => [category.id, category]));
   const assignableCategories = sortByDisplayName(
     categoryList.filter((category) => !category.is_archived && category.kind !== "Uncategorised"),
+  );
+  const sameReviewSuggestions = sameReviewCategorySuggestions(
+    rows,
+    categoriesById,
+    Object.values(categoryChoiceHints),
   );
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
@@ -326,6 +354,7 @@ export default function ReviewWorkspace({
       setViewPageSize(review.page.page_size);
       setDescriptionInput("");
       setDescriptionFilter("");
+      setCategoryChoiceHints(categoryChoiceHintsFromRows(review.page.rows));
       setMemoryTuple(null);
       setMutationBlocked(false);
       setAuthRequired(false);
@@ -669,6 +698,37 @@ export default function ReviewWorkspace({
     setMessage({ tone: "error", text: result.message });
   }
 
+  function recordReviewCategoryHint(row: ImportReviewRow) {
+    setCategoryChoiceHints((current) => {
+      const shouldRecord =
+        categorisable(row) && row.category_decided && row.selected_category_id !== null;
+      const existing = current[row.row_id];
+      if (!shouldRecord) {
+        if (existing === undefined) {
+          return current;
+        }
+        const next = { ...current };
+        delete next[row.row_id];
+        return next;
+      }
+      if (
+        existing !== undefined &&
+        existing.categoryId === row.selected_category_id &&
+        existing.description === row.description
+      ) {
+        return current;
+      }
+      return {
+        ...current,
+        [row.row_id]: {
+          rowId: row.row_id,
+          description: row.description,
+          categoryId: row.selected_category_id!,
+        },
+      };
+    });
+  }
+
   function patch(
     decision: ImportReviewDecision,
     statementOverride?: boolean,
@@ -679,12 +739,19 @@ export default function ReviewWorkspace({
   ) {
     if (inFlightRef.current || viewPending) return;
     const expectedVersion = versionRef.current;
+    const changedRow =
+      decision.within_file_action === undefined
+        ? (rows.find((row) => row.row_id === decision.row_id) ?? null)
+        : null;
     const refreshAfter = (possibleOnly || untaggedOnly) && options?.membershipChange !== false;
     const localRefresh = refreshAfter && descriptionFilter !== "";
     void run(
       () => patchImportReviewAction(summary.id, expectedVersion, [decision], statementOverride),
       () => {
         applyDecision(decision);
+        if (changedRow !== null) {
+          recordReviewCategoryHint(decideRow(changedRow, decision));
+        }
         if (options?.successMessage) {
           setMessage({ tone: "status", text: options.successMessage });
         }
@@ -1557,6 +1624,7 @@ export default function ReviewWorkspace({
                   const suggestionName = suggestionCategory?.display_name ?? "suggested category";
                   const categoryEvidence = suggestionEvidenceLabel(row.suggested_category_evidence);
                   const tagEvidenceByTag = row.suggested_tag_evidence ?? {};
+                  const sameReviewSuggestion = sameReviewSuggestions.get(row.row_id);
                   const suggestedTagNames = suggestions.map((tag) => tag.display_name).join(", ");
                   const suggestedTagTooltipId = `review-row-suggestions-${row.row_id}`;
                   const categorySummaryLabel = selectedCategory
@@ -1570,11 +1638,13 @@ export default function ReviewWorkspace({
                     ? "Unavailable — classify to fix"
                     : !row.category_decided && row.selected_category_id !== null
                       ? `Suggested${categoryEvidence ? ` · ${categoryEvidence}` : ""}`
-                      : row.category_decided && row.selected_category_id !== null
-                        ? "Saved for import"
-                        : row.category_decided
-                          ? "Cleared"
-                          : "No category evidence";
+                      : sameReviewSuggestion
+                        ? "Suggested in this import"
+                        : row.category_decided && row.selected_category_id !== null
+                          ? "Saved for import"
+                          : row.category_decided
+                            ? "Cleared"
+                            : "No category evidence";
 
                   return (
                     <Fragment key={row.row_id}>
@@ -1610,9 +1680,21 @@ export default function ReviewWorkspace({
                         <td data-label="Tags" className={TD_CLASS}>
                           <div className="flex flex-wrap gap-1 text-xs">
                             {selected.length === 0 ? (
-                              <span className="rounded-full border border-warning-line bg-surface px-2 py-0.5 font-semibold text-ink">
-                                None
-                              </span>
+                              suggestions.length > 0 ? (
+                                <button
+                                  aria-label={`Use suggested tag ${suggestions[0].display_name} for row ${rowNumber}`}
+                                  className="max-w-full rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-semibold break-words text-suggestion-ink disabled:opacity-60"
+                                  disabled={busy || mutationBlocked}
+                                  onClick={() => addTag(row, suggestions[0].id)}
+                                  type="button"
+                                >
+                                  Use {suggestions[0].display_name}
+                                </button>
+                              ) : (
+                                <span className="rounded-full border border-warning-line bg-surface px-2 py-0.5 font-semibold text-ink">
+                                  None
+                                </span>
+                              )
                             ) : null}
                             {selected.slice(0, 2).map(({ id, tag }) => (
                               <span
@@ -1652,22 +1734,36 @@ export default function ReviewWorkspace({
                         </td>
                         <td data-label="Category" className={TD_CLASS}>
                           <div className="flex flex-col items-start gap-1 text-xs">
-                            <span
-                              className={
-                                row.selected_category_id === null
-                                  ? "max-w-full break-words rounded-full border border-warning-line bg-surface px-2 py-0.5 font-semibold text-ink"
-                                  : row.category_decided
-                                    ? "max-w-full break-words rounded-full border border-line bg-page px-2 py-0.5 font-semibold text-ink"
-                                    : "max-w-full break-words rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-semibold text-suggestion-ink"
-                              }
-                            >
-                              {categorySummaryLabel}
-                            </span>
+                            {sameReviewSuggestion ? (
+                              <button
+                                aria-label={`Use suggested category ${sameReviewSuggestion.categoryName} for row ${rowNumber}`}
+                                className="max-w-full break-words rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-bold text-suggestion-ink disabled:opacity-60"
+                                disabled={busy || mutationBlocked || categoriesUnavailable}
+                                onClick={() => changeCategory(row, sameReviewSuggestion.categoryId)}
+                                type="button"
+                              >
+                                Use {sameReviewSuggestion.categoryName}
+                              </button>
+                            ) : (
+                              <span
+                                className={
+                                  row.selected_category_id === null
+                                    ? "max-w-full break-words rounded-full border border-warning-line bg-surface px-2 py-0.5 font-semibold text-ink"
+                                    : row.category_decided
+                                      ? "max-w-full break-words rounded-full border border-line bg-page px-2 py-0.5 font-semibold text-ink"
+                                      : "max-w-full break-words rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-semibold text-suggestion-ink"
+                                }
+                              >
+                                {categorySummaryLabel}
+                              </span>
+                            )}
                             <span
                               className={
                                 categoryMissing
                                   ? "text-[11px] font-semibold text-warning-ink"
-                                  : "text-[11px] font-medium text-muted"
+                                  : sameReviewSuggestion
+                                    ? "text-[11px] font-semibold text-suggestion-line"
+                                    : "text-[11px] font-medium text-muted"
                               }
                             >
                               {categorySummaryText}
@@ -1976,18 +2072,40 @@ export default function ReviewWorkspace({
                                     </span>
                                   ) : null}
                                 </div>
+                                {sameReviewSuggestion ? (
+                                  <div className="mt-2 rounded-lg border border-suggestion-line bg-suggestion-soft p-2">
+                                    <p className="text-xs font-semibold text-suggestion-ink">
+                                      Chosen for{" "}
+                                      {sameReviewSuggestion.sourceCount === 1
+                                        ? "a similar row"
+                                        : `${sameReviewSuggestion.sourceCount} similar rows`}{" "}
+                                      in this import
+                                    </p>
+                                    <button
+                                      aria-label={`Use ${sameReviewSuggestion.categoryName} for row ${rowNumber}`}
+                                      className="mt-2 w-fit rounded-full border border-suggestion-line bg-surface px-3 py-1.5 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                                      disabled={busy || categoriesUnavailable || mutationBlocked}
+                                      onClick={() =>
+                                        changeCategory(row, sameReviewSuggestion.categoryId)
+                                      }
+                                      type="button"
+                                    >
+                                      Use {sameReviewSuggestion.categoryName}
+                                    </button>
+                                  </div>
+                                ) : null}
                                 {row.suggested_category_id !== null &&
                                 !row.category_decided &&
                                 suggestionAvailable &&
                                 canCategorise ? (
                                   <button
-                                    aria-label={`Accept ${suggestionName} for row ${rowNumber}`}
+                                    aria-label={`Use ${suggestionName} for row ${rowNumber}`}
                                     className="mt-2 w-fit rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1.5 text-xs font-bold text-suggestion-ink disabled:opacity-60"
                                     disabled={busy || categoriesUnavailable || mutationBlocked}
                                     onClick={() => acceptSuggestion(row)}
                                     type="button"
                                   >
-                                    Accept {suggestionName}
+                                    Use {suggestionName}
                                   </button>
                                 ) : null}
                                 {row.suggested_category_id !== null &&
