@@ -380,7 +380,14 @@ describe("transactions workspace", () => {
       initialPage: {
         ...pageData,
         suggestions: [
-          { transaction_id: "txn-1", suggested_tags: suggested, has_more_suggestions: true },
+          {
+            transaction_id: "txn-1",
+            suggested_tags: suggested,
+            has_more_suggestions: true,
+            suggested_tag_evidence: {
+              "tag-3": { kind: "tag_name", used_count: null, total_count: null },
+            },
+          },
         ],
       },
     });
@@ -388,6 +395,7 @@ describe("transactions workspace", () => {
     expect(
       screen.getByRole("button", { name: /Add suggested tag Suggested one/ }),
     ).toBeInTheDocument();
+    expect(screen.getByText("Matched tag name in description")).toBeInTheDocument();
     expect(screen.getByText("Suggested: Suggested two")).toBeInTheDocument();
     expect(screen.getByText("Suggested: Suggested three")).toBeInTheDocument();
     expect(screen.queryByText("Suggested: Hidden fourth")).not.toBeInTheDocument();
@@ -579,6 +587,9 @@ describe("transactions workspace", () => {
           { id: "tag-suggested", display_name: "Suggested Cafe", is_archived: false },
           { id: "tag-coffee", display_name: "Already assigned", is_archived: false },
         ],
+        suggested_tag_evidence: {
+          "tag-suggested": { kind: "history", used_count: 2, total_count: 5 },
+        },
         has_more_suggestions: false,
         source_page: null,
         source_row_number: 1,
@@ -618,6 +629,7 @@ describe("transactions workspace", () => {
     const suggestion = await screen.findByRole("button", {
       name: "Add suggested tag Suggested Cafe",
     });
+    expect(screen.getByText("Used for 2 of 5 similar transactions")).toBeInTheDocument();
     expect(saveTransactionAction).not.toHaveBeenCalled();
     expect(
       screen.queryByRole("button", { name: "Add suggested tag Already assigned" }),
@@ -648,7 +660,11 @@ describe("transactions workspace", () => {
     };
     vi.mocked(loadTransactionAction).mockResolvedValue({
       ok: true,
-      value: { ...detailFor(unconfirmed), suggested_category: suggestedTravel },
+      value: {
+        ...detailFor(unconfirmed),
+        suggested_category: suggestedTravel,
+        suggested_category_evidence: { kind: "alias", used_count: null, total_count: null },
+      },
     });
     vi.mocked(saveTransactionAction).mockResolvedValue({
       ok: true,
@@ -678,7 +694,8 @@ describe("transactions workspace", () => {
       name: "Use suggested category Travel",
     });
     expect(saveTransactionAction).not.toHaveBeenCalled();
-    expect(screen.getByText(/comes from your aliases or history/)).toBeInTheDocument();
+    expect(screen.getByText(/is suggested \(Alias match\)/)).toBeInTheDocument();
+    expect(screen.getByText("Alias match")).toBeInTheDocument();
 
     await user.click(suggestion);
 

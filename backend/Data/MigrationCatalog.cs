@@ -24,8 +24,10 @@ public static class MigrationCatalog
 
     public const string DefaultCategoryRevisionEfId = "20261222120000_0018_default_category_revision";
 
+    public const string ReviewSuggestionEvidenceEfId = "20261222130000_0019_review_suggestion_evidence";
+
     public static readonly IReadOnlyList<string> EfIds =
-        [.. LegacyMigrations.All.Select(migration => migration.EfId), CustomerRowSecurityEfId, SalaryCyclesEfId, SavingsGoalsEfId, SavingsGoalLedgerEfId, CategoryBudgetPlansEfId, CategoryGroupsEfId, DefaultCategoryBackfillEfId, DefaultCategoryRevisionEfId];
+        [.. LegacyMigrations.All.Select(migration => migration.EfId), CustomerRowSecurityEfId, SalaryCyclesEfId, SavingsGoalsEfId, SavingsGoalLedgerEfId, CategoryBudgetPlansEfId, CategoryGroupsEfId, DefaultCategoryBackfillEfId, DefaultCategoryRevisionEfId, ReviewSuggestionEvidenceEfId];
 
     public static readonly IReadOnlyList<string> LegacyNames =
         LegacyMigrations.All.Select(migration => migration.LegacyName).ToArray();
@@ -34,7 +36,7 @@ public static class MigrationCatalog
 
     public const int FirstIsolationPrefix = 11;
 
-    public const int LatestPrefix = 18;
+    public const int LatestPrefix = 19;
 
     public static bool IsLegacyEfId(string id) =>
         LegacyMigrations.OrderForEfId(id) is not null;

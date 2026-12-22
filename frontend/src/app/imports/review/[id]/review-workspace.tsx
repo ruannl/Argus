@@ -32,6 +32,7 @@ import type {
 } from "@/lib/server/backend-client";
 
 import { sortByDisplayName } from "@/lib/display-order";
+import { suggestionEvidenceLabel } from "@/lib/suggestion-evidence";
 
 import CommitRecovery from "./commit-recovery";
 import {
@@ -1765,6 +1766,8 @@ export default function ReviewWorkspace({
                     !suggestionCategory.is_archived &&
                     suggestionCategory.kind !== "Uncategorised";
                   const suggestionName = suggestionCategory?.display_name ?? "suggested category";
+                  const categoryEvidence = suggestionEvidenceLabel(row.suggested_category_evidence);
+                  const tagEvidenceByTag = row.suggested_tag_evidence ?? {};
 
                   return (
                     <Fragment key={row.row_id}>
@@ -1833,19 +1836,31 @@ export default function ReviewWorkspace({
                           </div>
 
                           {suggestions.length > 0 ? (
-                            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+                            <div className="mt-2 flex flex-wrap items-start gap-1.5 text-xs">
                               <span className="font-semibold text-muted">Suggestions:</span>
-                              {suggestions.map((tag) => (
-                                <button
-                                  className="max-w-full rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold break-words text-suggestion-ink disabled:opacity-60"
-                                  disabled={busy}
-                                  key={tag.id}
-                                  onClick={() => addTag(row, tag.id)}
-                                  type="button"
-                                >
-                                  Add {tag.display_name}
-                                </button>
-                              ))}
+                              {suggestions.map((tag) => {
+                                const evidence = suggestionEvidenceLabel(tagEvidenceByTag[tag.id]);
+                                return (
+                                  <span
+                                    className="inline-flex max-w-full flex-col items-start gap-0.5"
+                                    key={tag.id}
+                                  >
+                                    <button
+                                      className="max-w-full rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold break-words text-suggestion-ink disabled:opacity-60"
+                                      disabled={busy}
+                                      onClick={() => addTag(row, tag.id)}
+                                      type="button"
+                                    >
+                                      Add {tag.display_name}
+                                    </button>
+                                    {evidence ? (
+                                      <span className="text-[10px] leading-4 font-medium text-muted">
+                                        {evidence}
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                );
+                              })}
                             </div>
                           ) : null}
 
@@ -1935,7 +1950,9 @@ export default function ReviewWorkspace({
                               {!row.category_decided && row.selected_category_id !== null ? (
                                 <>
                                   <span className="font-semibold text-suggestion-ink">
-                                    Suggested from your history or alias
+                                    {categoryEvidence
+                                      ? `Suggested · ${categoryEvidence}`
+                                      : "Suggested from your history or alias"}
                                   </span>
                                   <span className="font-semibold text-muted">Not confirmed</span>
                                 </>

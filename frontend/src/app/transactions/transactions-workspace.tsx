@@ -42,6 +42,7 @@ import type {
 import { accountFilterLabel } from "@/lib/account-label";
 import { formatCategoryLabel } from "@/lib/category-label";
 import { sortByDisplayName } from "@/lib/display-order";
+import { suggestionEvidenceLabel } from "@/lib/suggestion-evidence";
 import { formatMoney } from "@/lib/money-format";
 
 import { visibleTags } from "./classification-order";
@@ -1008,6 +1009,8 @@ export default function TransactionsWorkspace({
           tags: result.value.suggested_tags,
           category: result.value.suggested_category ?? null,
           hasMore: result.value.has_more_suggestions,
+          tagEvidence: result.value.suggested_tag_evidence ?? {},
+          categoryEvidence: result.value.suggested_category_evidence ?? null,
         };
       } else {
         failed = true;
@@ -1322,6 +1325,11 @@ export default function TransactionsWorkspace({
     const assigned = new Set(row.merchant_tags.map((tag) => tag.id));
     return suggestion.suggested_tags.filter((tag) => !assigned.has(tag.id)).slice(0, 3);
   }
+  function suggestedTagEvidenceFor(row: TransactionRow, tagId: string): string | null {
+    return suggestionEvidenceLabel(
+      suggestionsByTransaction.get(row.id)?.suggested_tag_evidence?.[tagId],
+    );
+  }
   function suggestedCategoryFor(row: TransactionRow): TransactionCategoryRef | null {
     const suggestion = suggestionsByTransaction.get(row.id)?.suggested_category ?? null;
     if (
@@ -1333,6 +1341,11 @@ export default function TransactionsWorkspace({
       return null;
     }
     return suggestion;
+  }
+  function suggestedCategoryEvidenceFor(row: TransactionRow): string | null {
+    return suggestionEvidenceLabel(
+      suggestionsByTransaction.get(row.id)?.suggested_category_evidence,
+    );
   }
 
   const preparedAction = prepared?.action ?? null;
@@ -2119,6 +2132,7 @@ export default function TransactionsWorkspace({
                     {rows.map((row) => {
                       const badge = hiddenBadge(row);
                       const categorySuggestion = suggestedCategoryFor(row);
+                      const categorySuggestionEvidence = suggestedCategoryEvidenceFor(row);
                       const isSelected = selection.has(row.id);
                       return (
                         <Fragment key={row.id}>
@@ -2176,25 +2190,35 @@ export default function TransactionsWorkspace({
                                 {suggestedTagsFor(row).map((tag) => {
                                   const key = `${row.id}:${tag.id}`;
                                   const adding = addingSuggestionKey === key;
+                                  const evidence = suggestedTagEvidenceFor(row, tag.id);
                                   return (
-                                    <button
-                                      aria-label={`Add suggested tag ${tag.display_name} for ${row.description || "this transaction"}`}
-                                      className={`${CLASSIFICATION_CHIP_CLASS} suggested-tag-chip border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink disabled:opacity-60`}
-                                      disabled={
-                                        inventoryFailed ||
-                                        loading ||
-                                        addingSuggestionKey !== null ||
-                                        confirmingRowId !== null ||
-                                        acceptingCategoryRowId !== null ||
-                                        inlineSavingRowId !== null
-                                      }
+                                    <span
+                                      className="inline-flex max-w-full flex-col items-start gap-0.5"
                                       key={tag.id}
-                                      onClick={() => void acceptRowSuggestedTag(row, tag)}
-                                      title="Add this suggested tag. The inline editor stays available for other changes."
-                                      type="button"
                                     >
-                                      {adding ? "Adding…" : `Suggested: ${tag.display_name}`}
-                                    </button>
+                                      <button
+                                        aria-label={`Add suggested tag ${tag.display_name} for ${row.description || "this transaction"}`}
+                                        className={`${CLASSIFICATION_CHIP_CLASS} suggested-tag-chip border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink disabled:opacity-60`}
+                                        disabled={
+                                          inventoryFailed ||
+                                          loading ||
+                                          addingSuggestionKey !== null ||
+                                          confirmingRowId !== null ||
+                                          acceptingCategoryRowId !== null ||
+                                          inlineSavingRowId !== null
+                                        }
+                                        onClick={() => void acceptRowSuggestedTag(row, tag)}
+                                        title="Add this suggested tag. The inline editor stays available for other changes."
+                                        type="button"
+                                      >
+                                        {adding ? "Adding…" : `Suggested: ${tag.display_name}`}
+                                      </button>
+                                      {evidence ? (
+                                        <span className="text-[10px] leading-4 font-medium text-muted">
+                                          {evidence}
+                                        </span>
+                                      ) : null}
+                                    </span>
                                   );
                                 })}
                               </div>
@@ -2228,27 +2252,34 @@ export default function TransactionsWorkspace({
                                   <span className="sr-only">Confirmed</span>
                                 ) : null}
                                 {categorySuggestion ? (
-                                  <button
-                                    aria-label={`Accept suggested category ${categorySuggestion.display_name} for ${row.description || "this transaction"}`}
-                                    className={`${CLASSIFICATION_CHIP_CLASS} suggested-category-chip border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink disabled:opacity-60`}
-                                    disabled={
-                                      inventoryFailed ||
-                                      loading ||
-                                      addingSuggestionKey !== null ||
-                                      confirmingRowId !== null ||
-                                      acceptingCategoryRowId !== null ||
-                                      inlineSavingRowId !== null
-                                    }
-                                    onClick={() =>
-                                      void acceptRowSuggestedCategory(row, categorySuggestion)
-                                    }
-                                    title="Accept this suggested category. The inline editor stays available for other changes."
-                                    type="button"
-                                  >
-                                    {acceptingCategoryRowId === row.id
-                                      ? "Accepting…"
-                                      : `Suggested: ${categorySuggestion.display_name}`}
-                                  </button>
+                                  <span className="inline-flex max-w-full flex-col items-start gap-0.5">
+                                    <button
+                                      aria-label={`Accept suggested category ${categorySuggestion.display_name} for ${row.description || "this transaction"}`}
+                                      className={`${CLASSIFICATION_CHIP_CLASS} suggested-category-chip border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink disabled:opacity-60`}
+                                      disabled={
+                                        inventoryFailed ||
+                                        loading ||
+                                        addingSuggestionKey !== null ||
+                                        confirmingRowId !== null ||
+                                        acceptingCategoryRowId !== null ||
+                                        inlineSavingRowId !== null
+                                      }
+                                      onClick={() =>
+                                        void acceptRowSuggestedCategory(row, categorySuggestion)
+                                      }
+                                      title="Accept this suggested category. The inline editor stays available for other changes."
+                                      type="button"
+                                    >
+                                      {acceptingCategoryRowId === row.id
+                                        ? "Accepting…"
+                                        : `Suggested: ${categorySuggestion.display_name}`}
+                                    </button>
+                                    {categorySuggestionEvidence ? (
+                                      <span className="text-[10px] leading-4 font-medium text-muted">
+                                        {categorySuggestionEvidence}
+                                      </span>
+                                    ) : null}
+                                  </span>
                                 ) : null}
                                 {!row.category_confirmed &&
                                 row.category.kind !== "Uncategorised" ? (

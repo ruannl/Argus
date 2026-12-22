@@ -473,6 +473,11 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
         Assert.True(body.GetProperty("has_more_suggestions").GetBoolean());
         Assert.DoesNotContain(suggestions, tag => tag.GetProperty("id").GetGuid() == assigned);
         Assert.Equal(suggestions.Select(tag => tag.GetProperty("display_name").GetString()).Order().ToArray(), suggestions.Select(tag => tag.GetProperty("display_name").GetString()).ToArray());
+        Guid firstSuggestedId = suggestions[0].GetProperty("id").GetGuid();
+        JsonElement firstEvidence = body.GetProperty("suggested_tag_evidence").GetProperty(firstSuggestedId.ToString());
+        Assert.Equal("tag_name", firstEvidence.GetProperty("kind").GetString());
+        Assert.Equal(JsonValueKind.Null, firstEvidence.GetProperty("used_count").ValueKind);
+        Assert.Equal(JsonValueKind.Null, firstEvidence.GetProperty("total_count").ValueKind);
     }
 
     [Fact]
@@ -491,11 +496,28 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
         var suggested = body.GetProperty("suggested_tags").EnumerateArray().ToArray();
         Assert.Contains(suggested, tag => tag.GetProperty("id").GetGuid() == woolworthsTag);
         Assert.Equal(expenseId, body.GetProperty("suggested_category").GetProperty("id").GetGuid());
+        JsonElement tagEvidence = body.GetProperty("suggested_tag_evidence").GetProperty(woolworthsTag.ToString());
+        Assert.Equal("history", tagEvidence.GetProperty("kind").GetString());
+        Assert.Equal(1, tagEvidence.GetProperty("used_count").GetInt32());
+        Assert.Equal(2, tagEvidence.GetProperty("total_count").GetInt32());
+        JsonElement categoryEvidence = body.GetProperty("suggested_category_evidence");
+        Assert.Equal("history", categoryEvidence.GetProperty("kind").GetString());
+        Assert.Equal(1, categoryEvidence.GetProperty("used_count").GetInt32());
+        Assert.Equal(2, categoryEvidence.GetProperty("total_count").GetInt32());
 
         var page = await QueryAsync(session, new { page = 1, page_size = 25 });
         var pageSuggestion = page.GetProperty("suggestions").EnumerateArray()
             .Single(item => item.GetProperty("transaction_id").GetGuid() == rowId);
         Assert.Equal(expenseId, pageSuggestion.GetProperty("suggested_category").GetProperty("id").GetGuid());
+        Assert.Equal(
+            "history",
+            pageSuggestion.GetProperty("suggested_tag_evidence")
+                .GetProperty(woolworthsTag.ToString())
+                .GetProperty("kind")
+                .GetString());
+        Assert.Equal(
+            "history",
+            pageSuggestion.GetProperty("suggested_category_evidence").GetProperty("kind").GetString());
     }
 
     [Fact]
@@ -552,6 +574,15 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
         var suggested = body.GetProperty("suggested_tags").EnumerateArray().ToArray();
         Assert.Contains(suggested, tag => tag.GetProperty("id").GetGuid() == pharmacyTag);
         Assert.Equal(pharmacyCategory, body.GetProperty("suggested_category").GetProperty("id").GetGuid());
+        Assert.Equal(
+            "alias",
+            body.GetProperty("suggested_tag_evidence")
+                .GetProperty(pharmacyTag.ToString())
+                .GetProperty("kind")
+                .GetString());
+        Assert.Equal(
+            "alias",
+            body.GetProperty("suggested_category_evidence").GetProperty("kind").GetString());
     }
 
     [Fact]
@@ -598,6 +629,22 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
         Assert.Equal(
             new[] { spar },
             TagSuggestions.Match("kwikspar dely road", [(spar, ["spar"])]));
+        Assert.DoesNotContain(
+            TagSuggestions.MatchWithQuality("superspar menlyn ma", [(spar, ["spar"])]),
+            match => match.Exact);
+        Assert.All(
+            TagSuggestions.MatchWithQuality("spar menlyn ma", [(spar, ["spar"])]),
+            match => Assert.True(match.Exact));
+        SuggestionResult partialSuggestion = MerchantSuggestions.Build(
+            "superspar menlyn ma", [(spar, ["spar"])], SuggestionData.Empty);
+        Assert.Equal(
+            SuggestionEvidenceKinds.TagNamePartial,
+            partialSuggestion.TagEvidence[spar].Kind);
+        SuggestionResult exactSuggestion = MerchantSuggestions.Build(
+            "spar menlyn ma", [(spar, ["spar"])], SuggestionData.Empty);
+        Assert.Equal(
+            SuggestionEvidenceKinds.TagName,
+            exactSuggestion.TagEvidence[spar].Kind);
 
         // Exact words rank above a truncation-only match.
         var exact = Guid.NewGuid();

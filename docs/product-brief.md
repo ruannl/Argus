@@ -222,6 +222,15 @@
 > creation; existing tag names are skipped, no tags are seeded automatically,
 > and added tags remain editable, archivable and deletable like any other
 > tag.
+>
+> **Suggestion-evidence amendment (2026-12-22, operator-directed):** Suggested
+> tags and suggested categories show their supporting evidence instead of a
+> numeric accuracy percentage: alias match, prior history with the matching
+> count out of similar transactions, an exact tag-name match in the
+> description, or a partial tag-name match in the description. Prepared import
+> reviews store the evidence with their suggestions so later alias or history
+> changes do not rewrite an already-prepared review; refresh recalculates it.
+> Evidence is advisory and never applies a suggestion automatically.
 
 ## 1. Executive summary
 

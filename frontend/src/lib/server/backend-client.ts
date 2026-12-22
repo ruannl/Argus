@@ -3,6 +3,7 @@ import { isSnapshot, type Snapshot } from "@/app/admin/operational-health/contra
 
 import { BUDGET_IMPACT_HEADER, PRODUCT_TOKEN } from "@/lib/brand";
 import { isTransactionHealth, type TransactionHealth } from "@/lib/transaction-health";
+import type { SuggestionEvidence } from "@/lib/suggestion-evidence";
 import { markCustomer, observeCall } from "./operational-health/observations";
 import {
   isGoalEntryPage,
@@ -1871,6 +1872,8 @@ export type TransactionSuggestion = {
   suggested_tags: TransactionTagRef[];
   suggested_category?: TransactionCategoryRef | null;
   has_more_suggestions: boolean;
+  suggested_tag_evidence?: Record<string, SuggestionEvidence>;
+  suggested_category_evidence?: SuggestionEvidence | null;
 };
 
 export type TransactionPage = {
@@ -1912,6 +1915,8 @@ export type TransactionDetail = {
   has_more_suggestions: boolean;
   source_page: number | null;
   source_row_number: number;
+  suggested_tag_evidence?: Record<string, SuggestionEvidence>;
+  suggested_category_evidence?: SuggestionEvidence | null;
 };
 
 export type TransactionChanges = {
@@ -2421,6 +2426,8 @@ export type ImportReviewRow = {
   suggested_category_id: string | null;
   selected_category_id: string | null;
   category_decided: boolean;
+  suggested_tag_evidence?: Record<string, SuggestionEvidence>;
+  suggested_category_evidence?: SuggestionEvidence | null;
 };
 
 export type ImportReviewSummary = {

@@ -1002,6 +1002,10 @@ describe("import review page", () => {
       suggested_category_id: groceries.id,
       selected_category_id: groceries.id,
       category_decided: false,
+      suggested_tag_evidence: {
+        "tag-id": { kind: "tag_name" as const, used_count: null, total_count: null },
+      },
+      suggested_category_evidence: { kind: "history" as const, used_count: 6, total_count: 8 },
     };
     vi.mocked(listCategories).mockResolvedValue({
       ok: true,
@@ -1027,7 +1031,10 @@ describe("import review page", () => {
       }),
     );
 
-    expect(screen.getByText("Suggested from your history or alias")).toBeInTheDocument();
+    expect(
+      screen.getByText("Suggested · Used for 6 of 8 similar transactions"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Matched tag name in description")).toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText("Category for row 1"), travel.id);
     await waitFor(() =>
       expect(patchImportReviewAction).toHaveBeenLastCalledWith(

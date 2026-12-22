@@ -549,10 +549,12 @@ public sealed class ImportReviewRowConfiguration : IEntityTypeConfiguration<Impo
         builder.Property(row => row.Skip).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
         builder.Property(row => row.Override).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
         builder.Property(row => row.SuggestedTagIds).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();
+        builder.Property(row => row.SuggestedTagEvidence).HasColumnType("jsonb").HasDefaultValueSql("'{}'::jsonb").IsRequired();
         builder.Property(row => row.SelectedTagIds).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();
         builder.Property(row => row.CreatedAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.Property(row => row.UpdatedAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.Property(row => row.SuggestedCategoryId).HasColumnType("uuid");
+        builder.Property(row => row.SuggestedCategoryEvidence).HasColumnType("jsonb");
         builder.Property(row => row.SelectedCategoryId).HasColumnType("uuid");
         builder.Property(row => row.CategoryDecided).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
         builder.HasAlternateKey(row => new { row.ReviewId, row.RowId }).HasName("import_review_rows_review_id_row_id_key");

@@ -39,7 +39,11 @@ public static class TagSuggestions
         return false;
     }
 
-    public static IEnumerable<Guid> Match(string normalizedDescription, IReadOnlyList<(Guid Id, string[] Tokens)> tags)
+    public static IEnumerable<Guid> Match(string normalizedDescription, IReadOnlyList<(Guid Id, string[] Tokens)> tags) =>
+        MatchWithQuality(normalizedDescription, tags).Select(match => match.Id);
+
+    public static IEnumerable<(Guid Id, bool Exact)> MatchWithQuality(string normalizedDescription,
+                                                                      IReadOnlyList<(Guid Id, string[] Tokens)> tags)
     {
         if (string.IsNullOrWhiteSpace(normalizedDescription))
         {
@@ -47,7 +51,7 @@ public static class TagSuggestions
         }
 
         string[] descriptionTokens = normalizedDescription.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var matches = new List<(Guid Id, int Score, int Order)>();
+        var matches = new List<(Guid Id, int Score, int Order, bool Exact)>();
         for (int order = 0; order < tags.Count; order++)
         {
             (Guid id, string[] tagTokens) = tags[order];
@@ -68,15 +72,18 @@ public static class TagSuggestions
 
             if (bestScore > 0)
             {
-                matches.Add((id, bestScore, order));
+                matches.Add((id, bestScore, order, bestScore == tagTokens.Length * 2));
             }
         }
 
         // Prefer tags with more exact words over tags matched only through a
-        // truncated word. Equal scores keep the caller's deterministic order.
-        foreach ((Guid id, _, _) in matches.OrderByDescending(match => match.Score).ThenBy(match => match.Order))
+        // truncated or compound word. Equal scores keep the caller's
+        // deterministic order.
+        foreach ((Guid id, _, _, bool exact) in matches
+                     .OrderByDescending(match => match.Score)
+                     .ThenBy(match => match.Order))
         {
-            yield return id;
+            yield return (id, exact);
         }
     }
 

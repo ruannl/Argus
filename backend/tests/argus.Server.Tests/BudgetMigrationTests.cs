@@ -178,7 +178,7 @@ public sealed class BudgetMigrationTests
 
             await using (var context = new ArgusDbContext(PersistenceOptions.Build(ownerUrl)))
             {
-                Assert.Equal(18, (await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None)).EffectivePrefix);
+                Assert.Equal(19, (await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None)).EffectivePrefix);
             }
         }
         finally

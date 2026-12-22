@@ -95,6 +95,8 @@ public static class SchemaValidator
         ["import_review_rows.suggested_category_id"] = 9,
         ["import_review_rows.selected_category_id"] = 9,
         ["import_review_rows.category_decided"] = 9,
+        ["import_review_rows.suggested_tag_evidence"] = 19,
+        ["import_review_rows.suggested_category_evidence"] = 19,
     };
 
     private static readonly Dictionary<string, int> _indexPrefixes = new(StringComparer.Ordinal)

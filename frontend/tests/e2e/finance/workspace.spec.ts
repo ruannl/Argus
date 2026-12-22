@@ -800,7 +800,8 @@ for (const theme of ["light", "dark"]) {
         if (route.includes("review/")) {
           await expect(page.getByText("Blocks import", { exact: true })).toBeVisible();
           await expect(page.getByRole("button", { name: "Commit import" })).toBeDisabled();
-          await expect(page.getByText("Suggested from your history or alias")).toBeVisible();
+          await expect(page.getByText("Suggested · Alias match")).toBeVisible();
+          await expect(page.getByText("Matched tag name in description")).toBeVisible();
           const pages = page.getByRole("navigation", { name: "Review pages" });
           const rowsTable = page.getByRole("table", { name: "Import review rows" });
           expect(await pages.evaluate((node) => node.getBoundingClientRect().top)).toBeLessThan(

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using argus.Server.Data;
+using argus.Server.Finance;
 using argus.Server.Imports;
 using argus.Server.OperationalHealth;
 using argus.Server.Security;
@@ -689,7 +690,9 @@ public sealed record ReviewRowResponse(Guid RowId,
                                        Guid[] SelectedTagIds,
                                        Guid? SuggestedCategoryId,
                                        Guid? SelectedCategoryId,
-                                       bool CategoryDecided)
+                                       bool CategoryDecided,
+                                       IReadOnlyDictionary<Guid, SuggestionEvidence> SuggestedTagEvidence,
+                                       SuggestionEvidence? SuggestedCategoryEvidence)
 {
     public static ReviewRowResponse From(ImportReviewRowRecord row) => new(
         row.RowId,
@@ -715,7 +718,9 @@ public sealed record ReviewRowResponse(Guid RowId,
         row.SelectedTagIds.ToArray(),
         row.SuggestedCategoryId,
         row.SelectedCategoryId,
-        row.CategoryDecided);
+        row.CategoryDecided,
+        row.SuggestedTagEvidence ?? new Dictionary<Guid, SuggestionEvidence>(),
+        row.SuggestedCategoryEvidence);
 }
 
 public sealed record NearCandidateResponse(string CandidateId,

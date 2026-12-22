@@ -332,7 +332,11 @@ const review: ImportReviewDetail = {
         override: false,
         suggested_tag_ids: [ids.tag],
         selected_tag_ids: [],
+        suggested_tag_evidence: {
+          [ids.tag]: { kind: "tag_name", used_count: null, total_count: null },
+        },
         suggested_category_id: ids.category,
+        suggested_category_evidence: { kind: "alias", used_count: null, total_count: null },
         selected_category_id: ids.category,
         category_decided: false,
       },

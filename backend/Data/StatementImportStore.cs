@@ -54,7 +54,9 @@ public sealed record ImportReviewRowRecord(Guid RowId,
                                            Guid[] SelectedTagIds,
                                            Guid? SuggestedCategoryId,
                                            Guid? SelectedCategoryId,
-                                           bool CategoryDecided);
+                                           bool CategoryDecided,
+                                           IReadOnlyDictionary<Guid, SuggestionEvidence>? SuggestedTagEvidence = null,
+                                           SuggestionEvidence? SuggestedCategoryEvidence = null);
 
 public sealed record ImportReviewSummaryRecord(Guid Id,
                                                Guid FinancialAccountId,
@@ -912,6 +914,7 @@ public sealed class StatementImportStore
                 {
                     WithinFileState = oldRow.WithinFileGroup is null ? "none" : "skip",
                     SuggestedCategoryId = fresh.SuggestedCategoryId,
+                    SuggestedCategoryEvidence = fresh.SuggestedCategoryEvidence,
                     SelectedCategoryId = oldRow.CategoryDecided ? oldRow.SelectedCategoryId : fresh.SuggestedCategoryId,
                 };
             }
@@ -922,6 +925,7 @@ public sealed class StatementImportStore
                     ? oldRow with
                     {
                         SuggestedCategoryId = fresh.SuggestedCategoryId,
+                        SuggestedCategoryEvidence = fresh.SuggestedCategoryEvidence,
                         SelectedCategoryId = oldRow.CategoryDecided ? oldRow.SelectedCategoryId : fresh.SuggestedCategoryId,
                     }
                     : fresh with
@@ -1356,8 +1360,15 @@ public sealed class StatementImportStore
             foreach (var tagId in result.TagIds.Take(MerchantSuggestions.MaxSuggestions))
             {
                 snapshot.SuggestedTagIds.Add(tagId);
+                if (result.TagEvidence.TryGetValue(tagId, out SuggestionEvidence? tagEvidence))
+                {
+                    snapshot.SuggestedTagEvidence[tagId] = tagEvidence;
+                }
             }
             snapshot.SuggestedCategoryId = result.CategoryId;
+            snapshot.SuggestedCategoryEvidence = result.CategoryId is Guid categoryId && result.CategoryEvidence is not null
+                ? result.CategoryEvidence
+                : null;
         }
 
         var rows = new List<ImportReviewRowRecord>(parsedRows.Count);
@@ -1407,7 +1418,9 @@ public sealed class StatementImportStore
                 [],
                 snapshot.SuggestedCategoryId,
                 snapshot.SuggestedCategoryId,
-                false));
+                false,
+                snapshot.SuggestedTagEvidence.Count == 0 ? null : snapshot.SuggestedTagEvidence,
+                snapshot.SuggestedCategoryEvidence));
         }
 
         return new DuplicateSnapshot(rows);
@@ -1750,7 +1763,9 @@ public sealed class StatementImportStore
                    override AS "Override",
                    suggested_tag_ids::text AS "SuggestedTagIds",
                    selected_tag_ids::text AS "SelectedTagIds",
+                   suggested_tag_evidence::text AS "SuggestedTagEvidence",
                    suggested_category_id AS "SuggestedCategoryId",
+                   suggested_category_evidence::text AS "SuggestedCategoryEvidence",
                    selected_category_id AS "SelectedCategoryId",
                    category_decided AS "CategoryDecided"
             FROM import_review_rows
@@ -1811,7 +1826,27 @@ public sealed class StatementImportStore
         JsonSerializer.Deserialize<Guid[]>(row.SelectedTagIds, _storageJson) ?? [],
         row.SuggestedCategoryId,
         row.SelectedCategoryId,
-        row.CategoryDecided);
+        row.CategoryDecided,
+        ReadTagEvidence(row.SuggestedTagEvidence),
+        ReadCategoryEvidence(row.SuggestedCategoryEvidence));
+
+    private static Dictionary<Guid, SuggestionEvidence>? ReadTagEvidence(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        Dictionary<Guid, SuggestionEvidence> parsed =
+            JsonSerializer.Deserialize<Dictionary<Guid, SuggestionEvidence>>(json, _storageJson) ?? [];
+
+        return parsed.Count == 0 ? null : parsed;
+    }
+
+    private static SuggestionEvidence? ReadCategoryEvidence(string? json) =>
+        string.IsNullOrWhiteSpace(json)
+            ? null
+            : JsonSerializer.Deserialize<SuggestionEvidence>(json, _storageJson);
 
     private static async Task<int> CountReviewRowsAsync(ArgusDbContext context,
                                                         Guid reviewId,
@@ -1915,7 +1950,8 @@ public sealed class StatementImportStore
                 source_id_value, validation_codes, warnings, duplicate_state, duplicate_reasons,
                 matching_transaction_ids, matching_import_ids, near_candidates, near_candidate_total,
                 within_file_group, within_file_state, skip, override, suggested_tag_ids, selected_tag_ids,
-                suggested_category_id, selected_category_id, category_decided, created_at, updated_at)
+                suggested_tag_evidence, suggested_category_id, suggested_category_evidence,
+                selected_category_id, category_decided, created_at, updated_at)
             SELECT t.row_id, t.review_id, t.customer_id, t.source_line, t.source_page, t.source_row_number,
                    CAST(t.raw_values AS jsonb), t.transaction_date, t.description, t.normalized_description,
                    t.amount_cents, t.source_id_namespace, t.source_id_value,
@@ -1924,7 +1960,9 @@ public sealed class StatementImportStore
                    CAST(t.matching_import_ids AS jsonb), CAST(t.near_candidates AS jsonb),
                    t.near_candidate_total, t.within_file_group, t.within_file_state, t.skip, t.override,
                    CAST(t.suggested_tag_ids AS jsonb), CAST(t.selected_tag_ids AS jsonb),
-                   t.suggested_category_id, t.selected_category_id, t.category_decided, t.created_at, t.updated_at
+                   CAST(t.suggested_tag_evidence AS jsonb), t.suggested_category_id,
+                   CAST(t.suggested_category_evidence AS jsonb), t.selected_category_id,
+                   t.category_decided, t.created_at, t.updated_at
             FROM unnest(
                 CAST({batch.Select(row => row.RowId).ToArray()} AS uuid[]),
                 CAST({Enumerable.Repeat(reviewId, count).ToArray()} AS uuid[]),
@@ -1953,7 +1991,9 @@ public sealed class StatementImportStore
                 CAST({batch.Select(row => row.Override).ToArray()} AS boolean[]),
                 CAST({batch.Select(row => JsonSerializer.Serialize(row.SuggestedTagIds, _storageJson)).ToArray()} AS text[]),
                 CAST({batch.Select(row => JsonSerializer.Serialize(row.SelectedTagIds, _storageJson)).ToArray()} AS text[]),
+                CAST({batch.Select(row => JsonSerializer.Serialize(row.SuggestedTagEvidence ?? new Dictionary<Guid, SuggestionEvidence>(), _storageJson)).ToArray()} AS text[]),
                 CAST({batch.Select(row => row.SuggestedCategoryId).ToArray()} AS uuid[]),
+                CAST({batch.Select(row => row.SuggestedCategoryEvidence is null ? null : JsonSerializer.Serialize(row.SuggestedCategoryEvidence, _storageJson)).ToArray()} AS text[]),
                 CAST({batch.Select(row => row.SelectedCategoryId).ToArray()} AS uuid[]),
                 CAST({batch.Select(row => row.CategoryDecided).ToArray()} AS boolean[]),
                 CAST({Enumerable.Repeat(now, count).ToArray()} AS timestamptz[]),
@@ -1964,7 +2004,8 @@ public sealed class StatementImportStore
                 source_id_value, validation_codes, warnings, duplicate_state, duplicate_reasons,
                 matching_transaction_ids, matching_import_ids, near_candidates, near_candidate_total,
                 within_file_group, within_file_state, skip, override, suggested_tag_ids, selected_tag_ids,
-                suggested_category_id, selected_category_id, category_decided, created_at, updated_at)
+                suggested_tag_evidence, suggested_category_id, suggested_category_evidence,
+                selected_category_id, category_decided, created_at, updated_at)
             """, cancellationToken);
     }
 
@@ -1997,7 +2038,11 @@ public sealed class StatementImportStore
         Override = row.Override,
         SuggestedTagIds = ToJsonDocument(row.SuggestedTagIds),
         SelectedTagIds = ToJsonDocument(row.SelectedTagIds),
+        SuggestedTagEvidence = ToJsonDocument(row.SuggestedTagEvidence ?? new Dictionary<Guid, SuggestionEvidence>()),
         SuggestedCategoryId = row.SuggestedCategoryId,
+        SuggestedCategoryEvidence = row.SuggestedCategoryEvidence is null
+            ? null
+            : ToJsonDocument(row.SuggestedCategoryEvidence),
         SelectedCategoryId = row.SelectedCategoryId,
         CategoryDecided = row.CategoryDecided,
         CreatedAt = now,
@@ -2166,6 +2211,12 @@ public sealed class StatementImportStore
         string matchingImportIds = JsonSerializer.Serialize(row.MatchingImportIds, _storageJson);
         string nearCandidates = JsonSerializer.Serialize(row.NearCandidates, _storageJson);
         string suggestedTagIds = JsonSerializer.Serialize(row.SuggestedTagIds, _storageJson);
+        string suggestedTagEvidence = JsonSerializer.Serialize(
+            row.SuggestedTagEvidence ?? new Dictionary<Guid, SuggestionEvidence>(),
+            _storageJson);
+        string? suggestedCategoryEvidence = row.SuggestedCategoryEvidence is null
+            ? null
+            : JsonSerializer.Serialize(row.SuggestedCategoryEvidence, _storageJson);
         await context.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE import_review_rows
             SET duplicate_state = {row.DuplicateState},
@@ -2178,7 +2229,9 @@ public sealed class StatementImportStore
                 within_file_state = {row.WithinFileState},
                 override = {row.Override},
                 suggested_tag_ids = CAST({suggestedTagIds} AS jsonb),
+                suggested_tag_evidence = CAST({suggestedTagEvidence} AS jsonb),
                 suggested_category_id = {row.SuggestedCategoryId},
+                suggested_category_evidence = CAST({suggestedCategoryEvidence} AS jsonb),
                 selected_category_id = {row.SelectedCategoryId},
                 category_decided = {row.CategoryDecided},
                 updated_at = NOW()
@@ -3483,7 +3536,9 @@ public sealed class StatementImportStore
         public List<Guid> MatchingImportIds { get; } = [];
         public List<Candidate> NearCandidates { get; } = [];
         public List<Guid> SuggestedTagIds { get; } = [];
+        public Dictionary<Guid, SuggestionEvidence> SuggestedTagEvidence { get; } = [];
         public Guid? SuggestedCategoryId { get; set; }
+        public SuggestionEvidence? SuggestedCategoryEvidence { get; set; }
         public string? WithinFileGroup { get; set; }
         public string WithinFileState { get; set; } = "none";
     }
@@ -3570,7 +3625,9 @@ public sealed class StatementImportStore
         public bool Override { get; set; }
         public string SuggestedTagIds { get; set; } = "[]";
         public string SelectedTagIds { get; set; } = "[]";
+        public string SuggestedTagEvidence { get; set; } = "{}";
         public Guid? SuggestedCategoryId { get; set; }
+        public string? SuggestedCategoryEvidence { get; set; }
         public Guid? SelectedCategoryId { get; set; }
         public bool CategoryDecided { get; set; }
     }

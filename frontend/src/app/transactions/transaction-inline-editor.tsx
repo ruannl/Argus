@@ -13,11 +13,14 @@ import type {
 
 import { formatCategoryLabel } from "@/lib/category-label";
 import { sortByDisplayName } from "@/lib/display-order";
+import { suggestionEvidenceLabel, type SuggestionEvidence } from "@/lib/suggestion-evidence";
 
 export type TransactionRowSuggestions = {
   tags: TransactionTagRef[];
   category: TransactionCategoryRef | null;
   hasMore: boolean;
+  tagEvidence?: Record<string, SuggestionEvidence>;
+  categoryEvidence?: SuggestionEvidence | null;
 };
 
 type TransactionInlineEditorProps = {
@@ -83,6 +86,8 @@ export default function TransactionInlineEditor({
     )
     .slice(0, 8);
   const suggestedCategory = suggestions?.category ?? null;
+  const suggestedCategoryEvidence = suggestionEvidenceLabel(suggestions?.categoryEvidence);
+  const suggestedTagEvidence = suggestions?.tagEvidence ?? {};
   // Mirror the detail rule: offer a category only while the row is
   // unconfirmed or still Uncategorised, and only when the suggestion is an
   // active category that differs from the current selection.
@@ -341,21 +346,33 @@ export default function TransactionInlineEditor({
                   Every suggested tag is already assigned or selected.
                 </p>
               ) : (
-                <div className="mt-1 flex flex-wrap gap-2">
-                  {visibleSuggestions.map((suggestion) => (
-                    <button
-                      aria-label={`Add suggested tag ${suggestion.display_name}`}
-                      className="inline-suggestion-chip rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
-                      disabled={controlsDisabled || acceptingId !== null}
-                      key={suggestion.id}
-                      onClick={() => void acceptSuggestion(suggestion)}
-                      type="button"
-                    >
-                      {acceptingId === suggestion.id
-                        ? "Adding…"
-                        : `Suggested: ${suggestion.display_name}`}
-                    </button>
-                  ))}
+                <div className="mt-1 flex flex-wrap items-start gap-2">
+                  {visibleSuggestions.map((suggestion) => {
+                    const evidence = suggestionEvidenceLabel(suggestedTagEvidence[suggestion.id]);
+                    return (
+                      <span
+                        className="inline-flex max-w-full flex-col items-start gap-0.5"
+                        key={suggestion.id}
+                      >
+                        <button
+                          aria-label={`Add suggested tag ${suggestion.display_name}`}
+                          className="inline-suggestion-chip rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                          disabled={controlsDisabled || acceptingId !== null}
+                          onClick={() => void acceptSuggestion(suggestion)}
+                          type="button"
+                        >
+                          {acceptingId === suggestion.id
+                            ? "Adding…"
+                            : `Suggested: ${suggestion.display_name}`}
+                        </button>
+                        {evidence ? (
+                          <span className="text-[10px] leading-4 font-medium text-muted">
+                            {evidence}
+                          </span>
+                        ) : null}
+                      </span>
+                    );
+                  })}
                 </div>
               )}
               {suggestions.hasMore ? (
@@ -430,19 +447,27 @@ export default function TransactionInlineEditor({
                 Suggested classification for {row.description || "this transaction"}
               </h4>
               <p className="mt-1 text-xs leading-5 text-muted">
-                “{categorySuggestion.display_name}” comes from your aliases or history. Nothing is
-                applied until you save the inline change.
+                {suggestedCategoryEvidence
+                  ? `“${categorySuggestion.display_name}” is suggested (${suggestedCategoryEvidence}). Nothing is applied until you save the inline change.`
+                  : `“${categorySuggestion.display_name}” comes from your aliases or history. Nothing is applied until you save the inline change.`}
               </p>
-              <div className="mt-1 flex flex-wrap gap-2">
-                <button
-                  aria-label={`Use suggested category ${categorySuggestion.display_name}`}
-                  className="inline-suggestion-chip rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
-                  disabled={controlsDisabled}
-                  onClick={stageSuggestedCategory}
-                  type="button"
-                >
-                  Suggested: {formatCategoryLabel(categorySuggestion)}
-                </button>
+              <div className="mt-1 flex flex-wrap items-start gap-2">
+                <span className="inline-flex max-w-full flex-col items-start gap-0.5">
+                  <button
+                    aria-label={`Use suggested category ${categorySuggestion.display_name}`}
+                    className="inline-suggestion-chip rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                    disabled={controlsDisabled}
+                    onClick={stageSuggestedCategory}
+                    type="button"
+                  >
+                    Suggested: {formatCategoryLabel(categorySuggestion)}
+                  </button>
+                  {suggestedCategoryEvidence ? (
+                    <span className="text-[10px] leading-4 font-medium text-muted">
+                      {suggestedCategoryEvidence}
+                    </span>
+                  ) : null}
+                </span>
               </div>
             </section>
           ) : null}

@@ -17,10 +17,27 @@ public static class SuggestionLoader
     {
         var tagCounts = new Dictionary<string, Dictionary<Guid, int>>(StringComparer.Ordinal);
         var categoryCounts = new Dictionary<string, Dictionary<Guid, (string Name, int Count)>>(StringComparer.Ordinal);
+        var totalCounts = new Dictionary<string, int>(StringComparer.Ordinal);
 
         string[] keys = merchantKeys.Where(key => !string.IsNullOrWhiteSpace(key)).Distinct(StringComparer.Ordinal).ToArray();
         if (keys.Length > 0)
         {
+            var totalRows = await context.Transactions
+                .AsNoTracking()
+                .Where(transaction => transaction.CustomerId == customerId &&
+                                      transaction.MerchantKey != null &&
+                                      keys.Contains(transaction.MerchantKey))
+                .GroupBy(transaction => transaction.MerchantKey!)
+                .Select(grouped => new
+                {
+                    MerchantKey = grouped.Key,
+                    Count = grouped.Count(),
+                }).ToListAsync(cancellationToken);
+            foreach (var row in totalRows)
+            {
+                totalCounts[row.MerchantKey] = row.Count;
+            }
+
             var tagRows = await (
                 from transaction in context.Transactions
                 join link in context.TransactionMerchantTags
@@ -84,16 +101,23 @@ public static class SuggestionLoader
                 ? new Dictionary<Guid, int>(counts)
                 : new Dictionary<Guid, int>();
             Guid? category = null;
-            if (categoryCounts.TryGetValue(key, out Dictionary<Guid, (string Name, int Count)>? categories))
+            int categoryCount = 0;
+            if (categoryCounts.TryGetValue(key, out Dictionary<Guid, (string Name, int Count)>? categories) &&
+                categories.Count > 0)
             {
-                category = categories
+                KeyValuePair<Guid, (string Name, int Count)> top = categories
                     .OrderByDescending(entry => entry.Value.Count)
                     .ThenBy(entry => entry.Value.Name, StringComparer.Ordinal)
                     .ThenBy(entry => entry.Key)
-                    .Select(entry => (Guid?)entry.Key)
-                    .FirstOrDefault();
+                    .First();
+                category = top.Key;
+                categoryCount = top.Value.Count;
             }
-            history[key] = new HistoryRule(tags, category);
+            history[key] = new HistoryRule(
+                tags,
+                category,
+                categoryCount,
+                totalCounts.GetValueOrDefault(key));
         }
 
         return new SuggestionData(history, await LoadAliasesAsync(context, customerId, cancellationToken));

@@ -901,6 +901,12 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         var nonMatchingRow = rows.Single(row => row.GetProperty("description").GetString() == "WoolworthsX groceries");
         Assert.Contains(tagId.ToString(), suggestedRow.GetProperty("suggested_tag_ids").EnumerateArray().Select(value => value.GetString()));
         Assert.DoesNotContain(tagId.ToString(), nonMatchingRow.GetProperty("suggested_tag_ids").EnumerateArray().Select(value => value.GetString()));
+        Assert.Equal(
+            "tag_name",
+            suggestedRow.GetProperty("suggested_tag_evidence")
+                .GetProperty(tagId.ToString())
+                .GetProperty("kind")
+                .GetString());
         Assert.Empty(suggestedRow.GetProperty("selected_tag_ids").EnumerateArray());
     }
 
@@ -935,8 +941,15 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         var csv = "Date,Description,Amount\n2025-01-02,SERENE APTEEK 410586*5387 02 OCT,-100.00\n";
         var review = await PrepareAsync(session, accountId, System.Text.Encoding.UTF8.GetBytes(csv), new DateOnly(2025, 1, 1), new DateOnly(2025, 1, 31), sourceKind: "generic_csv", parserConfig: config);
 
-        var suggested = Rows(review).Single().GetProperty("suggested_tag_ids").EnumerateArray().Select(value => value.GetString()).ToArray();
+        var reviewRow = Rows(review).Single();
+        var suggested = reviewRow.GetProperty("suggested_tag_ids").EnumerateArray().Select(value => value.GetString()).ToArray();
         Assert.Contains(tagId.ToString(), suggested);
+        Assert.Equal(
+            "alias",
+            reviewRow.GetProperty("suggested_tag_evidence")
+                .GetProperty(tagId.ToString())
+                .GetProperty("kind")
+                .GetString());
     }
 
     [Fact]
@@ -2319,6 +2332,10 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
             Assert.Equal(groceriesId, row.GetProperty("suggested_category_id").GetGuid());
             Assert.Equal(groceriesId, row.GetProperty("selected_category_id").GetGuid());
             Assert.False(row.GetProperty("category_decided").GetBoolean());
+            JsonElement evidence = row.GetProperty("suggested_category_evidence");
+            Assert.Equal("history", evidence.GetProperty("kind").GetString());
+            Assert.Equal(1, evidence.GetProperty("used_count").GetInt32());
+            Assert.Equal(1, evidence.GetProperty("total_count").GetInt32());
         });
 
         var alpha = secondRows.Single(row => row.GetProperty("description").GetString() == "Synthetic merchant alpha");

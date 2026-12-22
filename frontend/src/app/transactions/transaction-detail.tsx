@@ -16,6 +16,7 @@ import type {
 
 import { formatCategoryLabel } from "@/lib/category-label";
 import { sortByDisplayName } from "@/lib/display-order";
+import { suggestionEvidenceLabel } from "@/lib/suggestion-evidence";
 
 type TransactionDetailViewProps = {
   initialDetail: TransactionDetail;
@@ -323,6 +324,12 @@ export default function TransactionDetailView({
     );
   }
 
+  const suggestedCategoryEvidence = suggestionEvidenceLabel(detail.suggested_category_evidence);
+  const suggestedTagEvidence = detail.suggested_tag_evidence ?? {};
+  const suggestedCategoryNote = suggestedCategoryEvidence
+    ? ` — ${suggestedCategoryEvidence}`
+    : " from your history or alias";
+
   return (
     <section
       aria-labelledby="transaction-detail-title"
@@ -471,8 +478,8 @@ export default function TransactionDetailView({
           </h3>
           <p className="mt-1 text-sm leading-6 text-suggestion-ink">
             {detail.suggested_category.id === transaction.category.id
-              ? `“${detail.suggested_category.display_name}” is suggested from your history or alias. Confirm it or choose another category.`
-              : `“${detail.suggested_category.display_name}” is suggested from your history or alias, while this transaction is categorised as “${transaction.category.display_name}”. Use the suggestion, confirm the current category, or choose another.`}
+              ? `“${detail.suggested_category.display_name}” is suggested${suggestedCategoryNote}. Confirm it or choose another category.`
+              : `“${detail.suggested_category.display_name}” is suggested${suggestedCategoryNote}, while this transaction is categorised as “${transaction.category.display_name}”. Use the suggestion, confirm the current category, or choose another.`}
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             {detail.suggested_category.id !== transaction.category.id ? (
@@ -546,6 +553,7 @@ export default function TransactionDetailView({
                 type="button"
               >
                 Suggested: {detail.suggested_category.display_name}
+                {suggestedCategoryEvidence ? ` · ${suggestedCategoryEvidence}` : ""}
               </button>
             ) : null}
           </div>
@@ -689,17 +697,24 @@ export default function TransactionDetailView({
           ) : null}
           {detail.suggested_tags
             .filter((tag) => !tag.is_archived)
-            .map((tag) => (
-              <button
-                className="rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
-                disabled={busy || classificationDisabled || requiresReload}
-                key={tag.id}
-                onClick={() => void acceptSuggestion(tag.id)}
-                type="button"
-              >
-                Suggested: {tag.display_name} — add
-              </button>
-            ))}
+            .map((tag) => {
+              const evidence = suggestionEvidenceLabel(suggestedTagEvidence[tag.id]);
+              return (
+                <span className="inline-flex max-w-full flex-col items-start gap-0.5" key={tag.id}>
+                  <button
+                    className="rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                    disabled={busy || classificationDisabled || requiresReload}
+                    onClick={() => void acceptSuggestion(tag.id)}
+                    type="button"
+                  >
+                    Suggested: {tag.display_name} — add
+                  </button>
+                  {evidence ? (
+                    <span className="text-[10px] leading-4 font-medium text-muted">{evidence}</span>
+                  ) : null}
+                </span>
+              );
+            })}
         </div>
         {detail.has_more_suggestions ? (
           <p className="mt-2 text-xs text-muted">
