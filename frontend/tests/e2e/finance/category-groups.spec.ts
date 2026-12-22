@@ -150,6 +150,31 @@ test("expense groups reconcile the summary and survive moving and removing group
   await expect(breakdown.getByText("Groceries").first()).toBeVisible();
 });
 
+test("adds the opt-in suggested expense groups individually", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await login(page, "light");
+  await scenario(page, "category-groups");
+
+  await page.goto("/settings?tab=category-groups");
+  await expect(page.getByRole("heading", { name: "Suggested groups" })).toBeVisible();
+  await expect(page.getByText("Medical aid · Medical insurance · Medical expenses")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add suggested groups" })).toHaveCount(0);
+
+  const groupsTable = page.getByRole("table", { name: "Expense groups" });
+  for (const groupName of ["Transport", "Health", "Insurance", "Everyday", "Admin"]) {
+    const add = page.getByRole("button", { name: `Add suggested group ${groupName}` });
+    await add.click();
+    await expect(add).toHaveCount(0);
+  }
+  await expect(page.getByText(/Suggested expense group added/)).toBeVisible();
+  await expect(groupsTable.getByLabel("Categories in Transport")).toContainText("Fuel");
+  await expect(groupsTable.getByLabel("Categories in Transport")).toContainText(
+    "Parking and tolls",
+  );
+  await expect(groupsTable.getByLabel("Categories in Everyday")).toContainText("Groceries");
+  await expect(page.getByText("All suggested expense groups are already present.")).toBeVisible();
+});
+
 test("grouped summary stays within a narrow viewport", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 900 });
   await login(page, "light");

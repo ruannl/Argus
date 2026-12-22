@@ -21,6 +21,7 @@ vi.mock("@/lib/server/backend-client", () => ({
 }));
 
 vi.mock("@/lib/server/category-group-actions", () => ({
+  applySuggestedCategoryGroupAction: vi.fn(),
   createCategoryGroupAction: vi.fn(),
   deleteCategoryGroupAction: vi.fn(),
   reloadCategoryGroupsAction: vi.fn(),
@@ -75,6 +76,7 @@ import {
   updateCategoryAction,
 } from "@/lib/server/finance-actions";
 import {
+  applySuggestedCategoryGroupAction,
   createCategoryGroupAction,
   deleteCategoryGroupAction,
   reloadCategoryGroupsAction,
@@ -170,6 +172,24 @@ const transportGroup = {
   display_name: "Transport",
 };
 
+const suggestedGroups = [
+  {
+    display_name: "Transport",
+    already_exists: true,
+    categories: ["Fuel", "Public transport and rides", "Vehicle maintenance", "Parking and tolls"],
+  },
+  {
+    display_name: "Health",
+    already_exists: false,
+    categories: ["Medical aid", "Medical insurance", "Medical expenses"],
+  },
+  {
+    display_name: "Insurance",
+    already_exists: false,
+    categories: ["Short-term insurance", "Life and funeral cover"],
+  },
+];
+
 const groupSnapshot = {
   revision: "2",
   groups: [transportGroup],
@@ -187,6 +207,7 @@ const groupSnapshot = {
       group_id: null,
     },
   ],
+  suggested_groups: suggestedGroups,
 };
 
 const duplicateGroupSnapshot = {
@@ -211,6 +232,7 @@ function manyCategorySnapshot() {
         group_id: index === 0 ? transportGroup.id : null,
       };
     }),
+    suggested_groups: [],
   };
 }
 
@@ -274,6 +296,7 @@ function manyGroupsSnapshot() {
       };
     }),
     categories: [],
+    suggested_groups: [],
   };
 }
 
@@ -325,6 +348,7 @@ describe("settings page", () => {
     vi.mocked(listMerchantTags).mockReset();
     vi.mocked(createCategoryGroupAction).mockReset();
     vi.mocked(deleteCategoryGroupAction).mockReset();
+    vi.mocked(applySuggestedCategoryGroupAction).mockReset();
     vi.mocked(reloadCategoryGroupsAction).mockReset();
     vi.mocked(setCategoryGroupMembershipAction).mockReset();
     vi.mocked(archiveCategoryAction).mockReset();
@@ -340,7 +364,7 @@ describe("settings page", () => {
     });
     vi.mocked(listCategoryGroups).mockResolvedValue({
       ok: true,
-      value: { revision: "0", groups: [], categories: [] },
+      value: { revision: "0", groups: [], categories: [], suggested_groups: [] },
     });
     window.history.replaceState(null, "", "/settings");
   });
@@ -973,6 +997,55 @@ describe("settings page", () => {
     expect(within(panel).getByLabelText("Group for Travel")).toHaveValue("");
   });
 
+  it("adds one suggested expense group at the revision last presented", async () => {
+    signedIn();
+    loadedWorkspace();
+    vi.mocked(applySuggestedCategoryGroupAction).mockResolvedValue({
+      ok: true,
+      message:
+        "Suggested expense group added. Existing groups and customized categories were left alone.",
+      value: {
+        ...groupSnapshot,
+        revision: "3",
+        groups: [
+          ...groupSnapshot.groups,
+          { id: "22222222-2222-4222-8222-222222222222", display_name: "Health" },
+        ],
+        suggested_groups: suggestedGroups.map((group) =>
+          group.display_name === "Health" ? { ...group, already_exists: true } : group,
+        ),
+      },
+    });
+    const user = userEvent.setup();
+
+    render(await SettingsPage());
+    await openTab(user, "Expense groups");
+    const panel = activePanel();
+    expect(within(panel).getByRole("heading", { name: "Suggested groups" })).toBeInTheDocument();
+    expect(within(panel).getByText(/Medical aid/)).toBeInTheDocument();
+    expect(within(panel).getByText("Health", { selector: "p" }).closest("li")).toHaveClass(
+      "border-dashed",
+      "border-suggestion-line",
+      "bg-suggestion-soft",
+      "text-suggestion-ink",
+    );
+    expect(within(panel).queryByRole("button", { name: "Add suggested groups" })).toBeNull();
+    expect(
+      within(panel).getByRole("button", { name: "Add suggested group Insurance" }),
+    ).toBeVisible();
+
+    await user.click(within(panel).getByRole("button", { name: "Add suggested group Health" }));
+
+    await waitFor(() =>
+      expect(within(panel).getByText(/Suggested expense group added/)).toBeInTheDocument(),
+    );
+    const form = vi.mocked(applySuggestedCategoryGroupAction).mock.calls[0][0];
+    expect(form.get("display_name")).toBe("Health");
+    expect(form.get("expected_revision")).toBe("2");
+    expect(within(panel).getAllByText("Health").length).toBeGreaterThan(0);
+    expect(within(panel).queryByRole("button", { name: "Add suggested group Health" })).toBeNull();
+  });
+
   it("filters and pages the category membership table", async () => {
     signedIn();
     loadedWorkspace();
@@ -1230,12 +1303,13 @@ describe("settings page", () => {
           group_id: transportGroup.id,
         },
       ],
+      suggested_groups: [],
     };
     vi.mocked(listCategoryGroups).mockResolvedValue({ ok: true, value: unicodeSnapshot });
     vi.mocked(deleteCategoryGroupAction).mockResolvedValue({
       ok: true,
       message: "Expense group removed. Its categories are now ungrouped.",
-      value: { revision: "2", groups: [], categories: [] },
+      value: { revision: "2", groups: [], categories: [], suggested_groups: [] },
     });
     const user = userEvent.setup();
 
@@ -1331,6 +1405,7 @@ describe("settings page", () => {
             group_id: null,
           },
         ],
+        suggested_groups: suggestedGroups,
       },
     });
     view.rerender(await SettingsPage());
@@ -1354,6 +1429,7 @@ describe("settings page", () => {
           ...category,
           group_id: null,
         })),
+        suggested_groups: suggestedGroups,
       },
     });
     const user = userEvent.setup();
@@ -1382,6 +1458,7 @@ describe("settings page", () => {
             group_id: transportGroup.id,
           },
         ],
+        suggested_groups: suggestedGroups,
       },
     });
     view.rerender(await SettingsPage());
@@ -1413,6 +1490,7 @@ describe("settings page", () => {
           ...category,
           group_id: null,
         })),
+        suggested_groups: suggestedGroups,
       },
     });
     const user = userEvent.setup();

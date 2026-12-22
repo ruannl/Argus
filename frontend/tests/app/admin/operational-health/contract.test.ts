@@ -11,4 +11,9 @@ describe("operational health contract", () => {
     };
     expect(isSnapshot(snapshot)).toBe(true);
   });
+
+  it("accepts the suggested category group call and action labels", () => {
+    expect(operations).toContain("category_groups.apply_suggested");
+    expect(operations).toContain("action.category_groups.apply_suggested");
+  });
 });

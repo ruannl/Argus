@@ -8,6 +8,7 @@ import { sample } from "../../app/admin/operational-health/sample";
 import type { BudgetReportResponse } from "@/lib/server/backend-client";
 import {
   abandonTransactionOperation,
+  applySuggestedCategoryGroup,
   applyTransactionOperation,
   archiveCategory,
   archiveFinancialAccount,
@@ -1135,6 +1136,18 @@ describe("server finance client", () => {
         group_id: null,
       },
     ],
+    suggested_groups: [
+      {
+        display_name: "Transport",
+        already_exists: true,
+        categories: ["Fuel", "Public transport and rides"],
+      },
+      {
+        display_name: "Health",
+        already_exists: false,
+        categories: ["Medical aid", "Medical insurance", "Medical expenses"],
+      },
+    ],
   };
 
   it("lists and mutates expense groups with the presented revision", async () => {
@@ -1183,6 +1196,16 @@ describe("server finance client", () => {
       `http://backend.test/v1/finance/category-groups/${groupSnapshot.groups[0].id}`,
       writeInit("DELETE", { expected_revision: "3" }),
     );
+
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(groupSnapshot), { status: 200 }));
+    await applySuggestedCategoryGroup("opaque-session-token", {
+      display_name: "Health",
+      expected_revision: "3",
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "http://backend.test/v1/finance/category-groups/suggested",
+      writeInit("POST", { display_name: "Health", expected_revision: "3" }),
+    );
   });
 
   it("refuses an unusable group snapshot instead of reporting success", async () => {
@@ -1230,6 +1253,7 @@ describe("server finance client", () => {
           group_id: "00000000-0000-0000-0000-0000000000e1",
         },
       ],
+      suggested_groups: [],
     };
     fetchMock.mockResolvedValue(new Response(JSON.stringify(unicodeSnapshot), { status: 200 }));
 

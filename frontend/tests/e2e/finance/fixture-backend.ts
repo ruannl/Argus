@@ -68,6 +68,31 @@ let groups: Array<{ id: string; display_name: string }> = [];
 let groupMemberships = new Map<string, string>();
 let groupRevision = 0;
 
+const suggestedGroupDefinitions = [
+  {
+    display_name: "Transport",
+    categories: ["Fuel", "Public transport and rides", "Vehicle maintenance", "Parking and tolls"],
+  },
+  { display_name: "Health", categories: ["Medical aid", "Medical insurance", "Medical expenses"] },
+  { display_name: "Insurance", categories: ["Short-term insurance", "Life and funeral cover"] },
+  {
+    display_name: "Everyday",
+    categories: [
+      "Groceries",
+      "Dining out",
+      "Clothing",
+      "Personal care",
+      "Household goods",
+      "Education",
+      "Entertainment",
+      "Subscriptions",
+      "Travel",
+      "Gifts and donations",
+    ],
+  },
+  { display_name: "Admin", categories: ["Bank fees and charges", "Other expenses"] },
+];
+
 function categoryGroupSnapshot(): CategoryGroupSnapshot {
   return {
     revision: String(groupRevision),
@@ -75,6 +100,12 @@ function categoryGroupSnapshot(): CategoryGroupSnapshot {
     categories: groupCategories.map((row) => ({
       ...row,
       group_id: groupMemberships.get(row.id) ?? null,
+    })),
+    suggested_groups: suggestedGroupDefinitions.map((group) => ({
+      ...group,
+      already_exists: groups.some(
+        (existing) => existing.display_name.toLowerCase() === group.display_name.toLowerCase(),
+      ),
     })),
   };
 }
@@ -1001,6 +1032,35 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
       if (current !== groupId) {
         if (groupId === null) groupMemberships.delete(categoryId);
         else groupMemberships.set(categoryId, groupId);
+        groupRevision += 1;
+      }
+      return send(categoryGroupSnapshot());
+    }
+    if (path === "/v1/finance/category-groups/suggested" && req.method === "POST") {
+      if (String(body.expected_revision) !== String(groupRevision))
+        return send({ error: "category_group_version_conflict" }, 409);
+      const requested = String(body.display_name ?? "")
+        .trim()
+        .toLowerCase();
+      const suggestion = suggestedGroupDefinitions.find(
+        (item) => item.display_name.toLowerCase() === requested,
+      );
+      if (!suggestion) return send({ error: "invalid_request" }, 400);
+      if (
+        !groups.some(
+          (group) => group.display_name.toLowerCase() === suggestion.display_name.toLowerCase(),
+        )
+      ) {
+        const groupId = crypto.randomUUID();
+        groups.push({ id: groupId, display_name: suggestion.display_name });
+        for (const categoryName of suggestion.categories) {
+          const category = groupCategories.find(
+            (row) => row.display_name.toLowerCase() === categoryName.toLowerCase(),
+          );
+          if (category && !groupMemberships.has(category.id)) {
+            groupMemberships.set(category.id, groupId);
+          }
+        }
         groupRevision += 1;
       }
       return send(categoryGroupSnapshot());

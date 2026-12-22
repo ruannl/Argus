@@ -299,10 +299,17 @@ export type CategoryGroupCategory = {
   group_id: string | null;
 };
 
+export type SuggestedCategoryGroup = {
+  display_name: string;
+  already_exists: boolean;
+  categories: string[];
+};
+
 export type CategoryGroupSnapshot = {
   revision: string;
   groups: CategoryGroup[];
   categories: CategoryGroupCategory[];
+  suggested_groups: SuggestedCategoryGroup[];
 };
 
 export type DeleteMerchantTagResult = {
@@ -1095,6 +1102,21 @@ export async function setCategoryGroupMembership(
   );
 }
 
+export async function applySuggestedCategoryGroup(
+  sessionToken: string,
+  input: { display_name: string; expected_revision: string },
+): Promise<FinanceRequestResult<CategoryGroupSnapshot>> {
+  return financeRequest<CategoryGroupSnapshot>(
+    "category_groups.apply_suggested",
+    sessionToken,
+    "POST",
+    "/v1/finance/category-groups/suggested",
+    { display_name: input.display_name, expected_revision: input.expected_revision },
+    undefined,
+    isCategoryGroupSnapshot,
+  );
+}
+
 function isCategoryGroup(value: unknown): value is CategoryGroup {
   return (
     isRecord(value) &&
@@ -1112,6 +1134,17 @@ function isCategoryGroupCategory(value: unknown): value is CategoryGroupCategory
     value.display_name.length > 0 &&
     typeof value.is_archived === "boolean" &&
     (value.group_id === null || isCanonicalUuid(value.group_id))
+  );
+}
+
+function isSuggestedCategoryGroup(value: unknown): value is SuggestedCategoryGroup {
+  return (
+    isRecord(value) &&
+    typeof value.display_name === "string" &&
+    value.display_name.length > 0 &&
+    typeof value.already_exists === "boolean" &&
+    Array.isArray(value.categories) &&
+    value.categories.every((category) => typeof category === "string" && category.length > 0)
   );
 }
 
@@ -1136,11 +1169,16 @@ function isCategoryGroupSnapshot(value: unknown): value is CategoryGroupSnapshot
   if (
     !isCanonicalRevision(value.revision) ||
     !Array.isArray(value.groups) ||
-    !Array.isArray(value.categories)
+    !Array.isArray(value.categories) ||
+    !Array.isArray(value.suggested_groups)
   ) {
     return false;
   }
-  if (!value.groups.every(isCategoryGroup) || !value.categories.every(isCategoryGroupCategory)) {
+  if (
+    !value.groups.every(isCategoryGroup) ||
+    !value.categories.every(isCategoryGroupCategory) ||
+    !value.suggested_groups.every(isSuggestedCategoryGroup)
+  ) {
     return false;
   }
 
