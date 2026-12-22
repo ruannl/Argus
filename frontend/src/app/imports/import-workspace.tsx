@@ -111,7 +111,7 @@ export default function ImportWorkspace({
   const archivedAccounts = accounts.filter((account) => account.is_archived);
 
   const [accountId, setAccountId] = useState(activeAccounts[0]?.id ?? "");
-  const [sourceKind, setSourceKind] = useState<SourceKind>("fnb");
+  const [sourceKind, setSourceKind] = useState<SourceKind>("generic_csv");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [inspect, setInspect] = useState<ImportInspectResult | null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
