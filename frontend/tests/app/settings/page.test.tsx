@@ -959,6 +959,53 @@ describe("settings page", () => {
     );
   });
 
+  it("adds suggested retailer tags individually with suggestion styling", async () => {
+    signedIn();
+    loadedWorkspace();
+    const checkers = {
+      id: "tag-checkers",
+      display_name: "Checkers",
+      is_archived: false,
+      transaction_count: 0,
+      created_at: "2026-01-01T00:00:00.0000000Z",
+      updated_at: "2026-01-01T00:00:00.0000000Z",
+    };
+    vi.mocked(createMerchantTagAction).mockResolvedValue({
+      ok: true,
+      message: "Tag created.",
+      value: checkers,
+    });
+    const user = userEvent.setup();
+
+    render(await SettingsPage());
+    await openTab(user, "Tags");
+    const panel = activePanel();
+
+    expect(within(panel).getByRole("heading", { name: "Suggested tags" })).toBeInTheDocument();
+    expect(within(panel).getByText("Checkers").closest("li")).toHaveClass(
+      "w-full",
+      "border-dashed",
+      "border-suggestion-line",
+      "bg-suggestion-soft",
+      "text-suggestion-ink",
+      "sm:w-fit",
+    );
+    expect(within(panel).getByRole("button", { name: "Add suggested tag Checkers" })).toBeVisible();
+    expect(
+      within(panel).queryByRole("button", { name: "Add suggested tag Woolworths" }),
+    ).toBeNull();
+
+    await user.click(within(panel).getByRole("button", { name: "Add suggested tag Checkers" }));
+
+    await waitFor(() => expect(within(panel).getByText("Tag created.")).toBeInTheDocument());
+    const form = vi.mocked(createMerchantTagAction).mock.calls[0][0];
+    expect(form.get("display_name")).toBe("Checkers");
+    expect(within(panel).queryByRole("button", { name: "Add suggested tag Checkers" })).toBeNull();
+    expect(within(panel).getByRole("table", { name: "Merchant tags" })).toHaveTextContent(
+      "Checkers",
+    );
+  });
+
   it("shows success feedback after creating an account", async () => {
     signedIn();
     loadedWorkspace();

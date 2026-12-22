@@ -214,6 +214,14 @@
 > and `Housing` is seeded only where no group with that name already exists.
 > Categories the customer renamed, changed kind, or archived are left alone,
 > and a rename is skipped when its target name is already taken.
+>
+> **Suggested retailer-tag amendment (2026-12-22, operator-directed):** The
+> Settings Tags tab offers an opt-in Suggested tags section listing Checkers,
+> Shoprite, Pick n Pay, Woolworths, Spar, Boxer, Clicks, Dis-Chem, Takealot,
+> and Makro. Each suggested tag has its own Add action using ordinary tag
+> creation; existing tag names are skipped, no tags are seeded automatically,
+> and added tags remain editable, archivable and deletable like any other
+> tag.
 
 ## 1. Executive summary
 
