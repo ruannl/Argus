@@ -233,6 +233,15 @@ export default function ReviewWorkspace({
   const adoptedViewKeyRef = useRef(viewKey);
   const staleRefreshRef = useRef<string | null>(null);
   const targetingInvalidRef = useRef(false);
+  const descriptionFilterRef = useRef(descriptionFilter);
+  const viewPageRef = useRef(viewPage);
+  const queryDescriptionViewRef = useRef<
+    (
+      targetPage: number,
+      nextFilter: string,
+      options?: { preserveMessage?: boolean },
+    ) => Promise<void>
+  >(async () => {});
   const tagsById = new Map(tagList.map((tag) => [tag.id, tag]));
   const totalPages = Math.max(1, Math.ceil(viewTotal / viewPageSize));
   const invalidUnskipped = summary.invalid_unskipped_count > 0;
@@ -285,6 +294,12 @@ export default function ReviewWorkspace({
     );
   }
 
+  useEffect(() => {
+    descriptionFilterRef.current = descriptionFilter;
+    viewPageRef.current = viewPage;
+    queryDescriptionViewRef.current = queryDescriptionView;
+  });
+
   // The review page keeps one client owner across page, sort and filter
   // changes. The confirmed version wins; a newer version invalidates any
   // targeting made against the previous version, and a current read is the
@@ -333,6 +348,7 @@ export default function ReviewWorkspace({
 
     const versionChanged = incomingVersion > versionRef.current;
     const targetingInvalid = targetingInvalidRef.current;
+    const hasDescriptionFilter = !viewChanged && descriptionFilterRef.current !== "";
     versionRef.current = incomingVersion;
     hashRef.current = review.summary.summary_hash;
     adoptedViewKeyRef.current = viewKey;
@@ -342,12 +358,22 @@ export default function ReviewWorkspace({
     setSummary(review.summary);
     setVersion(incomingVersion);
     setHash(review.summary.summary_hash);
-    setRows(review.page.rows);
-    setViewTotal(review.page.total);
-    setViewPage(review.page.page);
-    setViewPageSize(review.page.page_size);
-    setDescriptionInput("");
-    setDescriptionFilter("");
+    if (!hasDescriptionFilter) {
+      setRows(review.page.rows);
+      setViewTotal(review.page.total);
+      setViewPage(review.page.page);
+      setViewPageSize(review.page.page_size);
+      if (viewChanged) {
+        setDescriptionInput("");
+        setDescriptionFilter("");
+      }
+    } else if (versionChanged) {
+      // An RSC refresh for the same view carries unfiltered rows; reapply
+      // the private description filter against the newer review snapshot.
+      void queryDescriptionViewRef.current(viewPageRef.current, descriptionFilterRef.current, {
+        preserveMessage: true,
+      });
+    }
     setMutationBlocked(false);
     setAuthRequired(false);
 

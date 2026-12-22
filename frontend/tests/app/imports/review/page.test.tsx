@@ -812,6 +812,59 @@ describe("import review page", () => {
     expect(testRouter.push).not.toHaveBeenCalled();
   });
 
+  it("keeps the private description filter after a same-view server refresh", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getImportReview)
+      .mockResolvedValueOnce({
+        ok: true,
+        value: { summary, page: { rows: [rows[0]], total: 1, page: 1, page_size: 50 } },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        value: {
+          summary: { ...summary, version: 4 },
+          page: { rows: [rows[0]], total: 1, page: 1, page_size: 50 },
+        },
+      });
+    vi.mocked(queryImportReviewAction).mockResolvedValue({
+      ok: true,
+      review: { summary, page: { rows: [rows[0]], total: 1, page: 1, page_size: 50 } },
+    });
+    vi.mocked(patchImportReviewAction).mockResolvedValue({
+      ok: true,
+      message: "Review updated.",
+      review: { ...summary, version: 4 },
+    });
+
+    const view = render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+    await user.type(screen.getByLabelText("Filter description"), "Woolworths");
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    await waitFor(() => expect(queryImportReviewAction).toHaveBeenCalledTimes(1));
+
+    await openClassification(user, 1);
+    await user.click(screen.getByRole("button", { name: "Use Woolworths" }));
+    await waitFor(() => expect(patchImportReviewAction).toHaveBeenCalledTimes(1));
+
+    view.rerender(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("Filter description")).toHaveValue("Woolworths"),
+    );
+    expect(
+      screen.getByText(/Showing 1 row whose description contains “Woolworths”/),
+    ).toBeInTheDocument();
+  });
+
   it("rejects a description filter longer than the backend bound without sending it", async () => {
     const user = userEvent.setup();
     vi.mocked(getImportReview).mockResolvedValue({
