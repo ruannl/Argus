@@ -233,7 +233,10 @@ only. The original filename is not displayed in the UI.
    The list can be narrowed to repeats in file, possible duplicates, rows
    excluding duplicates (suppressed exact duplicates, overrides, within-file
    repeats and near matches), or untagged rows; these filters combine with the
-   date order. Invalid rows must be skipped. Repeated identical rows
+   date order. It can also be narrowed by a case-insensitive literal substring
+   of the description through a private POST query; the filter text never
+   enters URLs, logs, browser storage or telemetry, and clears when the review
+   view reloads. Invalid rows must be skipped. Repeated identical rows
    require a keep-all, skip-all, or per-row decision. A row
    that matches an existing occurrence is suppressed unless explicitly
    overridden. Tag suggestions are unselected and combine the customer's

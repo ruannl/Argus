@@ -1488,6 +1488,75 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
     }
 
     [Fact]
+    public async Task ReviewDescriptionFilterIsLiteralBodyOnlyAndPrivate()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var header = "one\ntwo\nthree\nfour\nfive\nsix\nDate,Amount,Balance,Description\n";
+        var csv = header +
+            "2025/01/02,-10.00,0.00,SuperSpar Dely Road\n" +
+            "2025/01/03,-11.00,0.00,Spar Menlyn\n" +
+            "2025/01/04,-12.00,0.00,Woolworths Food\n" +
+            "2025/01/05,-13.00,0.00,100% Coffee\n" +
+            "2025/01/06,-14.00,0.00,PrivateCanary_7731\n";
+        var review = await PrepareAsync(session, accountId, System.Text.Encoding.UTF8.GetBytes(csv), new DateOnly(2025, 1, 1), new DateOnly(2025, 1, 31));
+        var reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
+
+        // The GET route carries only nonsensitive filters; description query
+        // parameters are ignored rather than treated as private search input.
+        var getAttempt = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}?description=PrivateCanary_7731", session: session)));
+        Assert.Equal(5, Rows(getAttempt).Length);
+        Assert.Equal(5, getAttempt.GetProperty("page").GetProperty("total").GetInt32());
+
+        async Task<JsonElement> QueryAsync(object body)
+        {
+            var response = await SendAsync(Post($"{ReviewsPath}/{reviewId}/query", Json(body), session: session));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+            return await BodyAsync(response);
+        }
+
+        var filtered = await QueryAsync(new { description = "  SPAR  " });
+        var filteredRows = Rows(filtered);
+        Assert.Equal(2, filteredRows.Length);
+        Assert.Equal(2, filtered.GetProperty("page").GetProperty("total").GetInt32());
+        Assert.Equal(
+            new[] { "SuperSpar Dely Road", "Spar Menlyn" },
+            filteredRows.Select(row => row.GetProperty("description").GetString()).ToArray());
+
+        var secondPage = await QueryAsync(new
+        {
+            page = 2,
+            page_size = 1,
+            sort_direction = "asc",
+            description = "spar",
+        });
+        Assert.Single(Rows(secondPage));
+        Assert.Equal("Spar Menlyn", Rows(secondPage)[0].GetProperty("description").GetString());
+        Assert.Equal(2, secondPage.GetProperty("page").GetProperty("total").GetInt32());
+
+        var literalPercent = await QueryAsync(new { description = "%" });
+        Assert.Single(Rows(literalPercent));
+        Assert.Equal("100% Coffee", Rows(literalPercent)[0].GetProperty("description").GetString());
+
+        var noMatch = await QueryAsync(new { description = "NoSuchMerchant" });
+        Assert.Empty(Rows(noMatch));
+        Assert.Equal(0, noMatch.GetProperty("page").GetProperty("total").GetInt32());
+
+        var canaryResponse = await QueryAsync(new { description = "PrivateCanary_7731" });
+        Assert.Single(Rows(canaryResponse));
+        Assert.False(Factory.LogCapture.Contains("PrivateCanary_7731"));
+
+        var tooLong = await SendAsync(Post($"{ReviewsPath}/{reviewId}/query", Json(new { description = new string('a', 201) }), session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
+        Assert.Equal("invalid_request", await ErrorKindAsync(tooLong));
+
+        var unknown = await SendAsync(Post($"{ReviewsPath}/{reviewId}/query", Json(new { description = "spar", unexpected = true }), session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
+        Assert.Equal("invalid_request", await ErrorKindAsync(unknown));
+    }
+
+    [Fact]
     public async Task ReviewCanFilterToPossibleDuplicates()
     {
         var (session, _) = await NewCustomerAsync();

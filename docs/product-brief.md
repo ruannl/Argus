@@ -231,6 +231,15 @@
 > reviews store the evidence with their suggestions so later alias or history
 > changes do not rewrite an already-prepared review; refresh recalculates it.
 > Evidence is advisory and never applies a suggestion automatically.
+>
+> **Import-review description-filter amendment (2026-12-22,
+> operator-directed):** The import review can narrow rows to those whose
+> description contains a case-insensitive literal substring, so the customer
+> can find similar entries and classify them together. The filter text is
+> private financial source text: it never enters URLs, logs, browser storage
+> or telemetry, travels only in a bounded POST request body, and is discarded
+> when the page reloads. Filtering is read-only and changes no decision,
+> validation, duplicate, count or commit semantics.
 
 ## 1. Executive summary
 

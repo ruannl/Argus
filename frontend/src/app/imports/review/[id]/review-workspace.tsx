@@ -19,6 +19,7 @@ import {
   abandonImportReviewAction,
   commitImportReviewAction,
   patchImportReviewAction,
+  queryImportReviewAction,
   refreshImportReviewAction,
 } from "@/lib/server/import-actions";
 import type { ImportActionResult } from "@/lib/server/import-actions";
@@ -32,6 +33,7 @@ import type {
 } from "@/lib/server/backend-client";
 
 import { sortByDisplayName } from "@/lib/display-order";
+import { IMPORT_REVIEW_DESCRIPTION_FILTER_MAX_SCALARS } from "@/lib/import-review-view";
 import { suggestionEvidenceLabel } from "@/lib/suggestion-evidence";
 
 import CommitRecovery from "./commit-recovery";
@@ -215,6 +217,11 @@ export default function ReviewWorkspace({
   const [version, setVersion] = useState(summary.version);
   const [hash, setHash] = useState(summary.summary_hash);
   const [rows, setRows] = useState(review.page.rows);
+  const [viewTotal, setViewTotal] = useState(review.page.total);
+  const [viewPage, setViewPage] = useState(review.page.page);
+  const [viewPageSize, setViewPageSize] = useState(review.page.page_size);
+  const [descriptionInput, setDescriptionInput] = useState("");
+  const [descriptionFilter, setDescriptionFilter] = useState("");
   const [tagList, setTagList] = useState(tags);
   const categoryList = categories;
   const categoriesById = new Map(categoryList.map((category) => [category.id, category]));
@@ -253,7 +260,7 @@ export default function ReviewWorkspace({
   const activationStartRef = useRef<string | null>(null);
   const suppressClickRef = useRef(false);
   const tagsById = new Map(tagList.map((tag) => [tag.id, tag]));
-  const totalPages = Math.max(1, Math.ceil(review.page.total / review.page.page_size));
+  const totalPages = Math.max(1, Math.ceil(viewTotal / viewPageSize));
   const invalidUnskipped = summary.invalid_unskipped_count > 0;
   const pendingGroups = summary.within_file_pending_count > 0;
   const hasReviewedOutcome = summary.imported_count > 0 || summary.suppressed_count > 0;
@@ -263,7 +270,7 @@ export default function ReviewWorkspace({
   const activeRowNumber =
     activeRow === null
       ? null
-      : (review.page.page - 1) * review.page.page_size +
+      : (viewPage - 1) * viewPageSize +
         rows.findIndex((row) => row.row_id === activeRow.row_id) +
         1;
   const selectionTarget = chooserMode === "selection" && selectedRowIds.length > 0;
@@ -345,6 +352,11 @@ export default function ReviewWorkspace({
       setVersion(incomingVersion);
       setHash(review.summary.summary_hash);
       setRows(review.page.rows);
+      setViewTotal(review.page.total);
+      setViewPage(review.page.page);
+      setViewPageSize(review.page.page_size);
+      setDescriptionInput("");
+      setDescriptionFilter("");
       setMemoryTuple(null);
       setMutationBlocked(false);
       setAuthRequired(false);
@@ -381,6 +393,11 @@ export default function ReviewWorkspace({
     setVersion(incomingVersion);
     setHash(review.summary.summary_hash);
     setRows(review.page.rows);
+    setViewTotal(review.page.total);
+    setViewPage(review.page.page);
+    setViewPageSize(review.page.page_size);
+    setDescriptionInput("");
+    setDescriptionFilter("");
     setMutationBlocked(false);
     setAuthRequired(false);
 
@@ -533,6 +550,113 @@ export default function ReviewWorkspace({
     }
   }
 
+  async function queryDescriptionView(
+    targetPage: number,
+    nextFilter: string,
+    options?: { preserveMessage?: boolean },
+  ): Promise<void> {
+    if (inFlightRef.current || viewPending) return;
+    const trimmed = nextFilter.trim();
+    if (Array.from(trimmed).length > IMPORT_REVIEW_DESCRIPTION_FILTER_MAX_SCALARS) {
+      setMessage({
+        tone: "error",
+        text: `Description filter must be ${IMPORT_REVIEW_DESCRIPTION_FILTER_MAX_SCALARS} characters or fewer.`,
+      });
+      return;
+    }
+    inFlightRef.current = true;
+    setBusy(true);
+    if (!options?.preserveMessage) {
+      setMessage(null);
+    }
+    try {
+      const result = await queryImportReviewAction(reviewIdRef.current, {
+        page: targetPage,
+        page_size: pageSize,
+        sort_direction: sortDirection,
+        ...(possibleOnly
+          ? { duplicates: "possible" as const }
+          : excludePossible
+            ? { duplicates: "exclude" as const }
+            : {}),
+        ...(repeatsInFile ? { repeats: "file" as const } : {}),
+        ...(untaggedOnly ? { untagged: true } : {}),
+        ...(trimmed ? { description: trimmed } : {}),
+      });
+      if (!result.ok) {
+        if (result.authRequired) {
+          targetingInvalidRef.current = true;
+          setAuthRequired(true);
+          setMutationBlocked(true);
+          setMessage({
+            tone: "error",
+            text: "Your session expired; the description filter could not be applied. Sign in again, then reload the review.",
+          });
+          return;
+        }
+        setMessage({ tone: "error", text: result.message });
+        return;
+      }
+      const detail = result.review;
+      if (detail.summary.id !== reviewIdRef.current) {
+        setMessage({
+          tone: "error",
+          text: "The response did not describe this review. Reload before editing or committing.",
+        });
+        setMutationBlocked(true);
+        return;
+      }
+      if (detail.summary.version < versionRef.current) {
+        setMessage({
+          tone: "status",
+          text: "A newer review state was already loaded; the filtered rows were not applied.",
+        });
+        return;
+      }
+      const versionChanged = detail.summary.version !== versionRef.current;
+      versionRef.current = detail.summary.version;
+      hashRef.current = detail.summary.summary_hash;
+      setSummary(detail.summary);
+      setVersion(detail.summary.version);
+      setHash(detail.summary.summary_hash);
+      setAuthRequired(false);
+      if (versionChanged) {
+        targetingInvalidRef.current = false;
+        setSelectedRowIds([]);
+        setSelectedLabels({});
+        setMessage({
+          tone: "status",
+          text: "The review changed. Select rows again before applying a category.",
+        });
+      }
+      setRows(detail.page.rows);
+      setViewPage(detail.page.page);
+      setViewTotal(detail.page.total);
+      setViewPageSize(detail.page.page_size);
+      setDescriptionFilter(trimmed);
+      setDescriptionInput(trimmed);
+      setChooserMode((current) => (current === "row" ? "idle" : current));
+      setActiveRowId(null);
+    } catch {
+      setMessage({
+        tone: "error",
+        text: "The description filter could not be loaded. Your review changes are unchanged; try again or reload the review.",
+      });
+    } finally {
+      inFlightRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function clearDescriptionFilter() {
+    if (inFlightRef.current || viewPending) return;
+    if (descriptionFilter === "") {
+      setDescriptionInput("");
+      return;
+    }
+    await queryDescriptionView(review.page.page, "");
+  }
+
   /**
    * Applies a successful decision to the visible rows. The review page used to
    * re-fetch the whole review after every decision, which doubled the finance
@@ -611,6 +735,7 @@ export default function ReviewWorkspace({
     const expectedVersion = versionRef.current;
     const viewKeyAtStart = viewKeyRef.current;
     const refreshAfter = (possibleOnly || untaggedOnly) && options?.membershipChange !== false;
+    const localRefresh = refreshAfter && descriptionFilter !== "";
     void run(
       () => patchImportReviewAction(summary.id, expectedVersion, [decision], statementOverride),
       () => {
@@ -635,11 +760,13 @@ export default function ReviewWorkspace({
       // Only changes that can alter filter membership need a new read. A
       // validated category-only acknowledgement is authoritative for its
       // rows and cannot change either filter.
-      refreshAfter,
+      refreshAfter && !localRefresh,
       true,
     ).then((result) => {
       if (result && !result.ok) {
         handlePatchFailure(result);
+      } else if (result?.ok && localRefresh) {
+        void queryDescriptionView(viewPage, descriptionFilter, { preserveMessage: true });
       }
     });
   }
@@ -1192,14 +1319,17 @@ export default function ReviewWorkspace({
   }
 
   async function refreshDuplicates() {
+    const localRefresh = descriptionFilter !== "";
     const result = await run(
       () => refreshImportReviewAction(summary.id, versionRef.current),
       undefined,
-      true,
+      !localRefresh,
       true,
     );
     if (result && !result.ok) {
       handlePatchFailure(result);
+    } else if (result?.ok && localRefresh) {
+      await queryDescriptionView(viewPage, descriptionFilter, { preserveMessage: true });
     }
   }
 
@@ -1451,30 +1581,100 @@ export default function ReviewWorkspace({
             </div>
           </div>
 
-          <nav aria-label="Review pages" className="mt-4 flex flex-wrap items-center gap-2">
-            {Array.from({ length: totalPages }, (_, index) => index + 1).map((pageNumber) => (
-              <Link
-                aria-current={pageNumber === review.page.page ? "page" : undefined}
-                className={
-                  pageNumber === review.page.page
-                    ? "rounded-full bg-ink px-3 py-1.5 text-xs font-bold text-page"
-                    : "rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink"
-                }
-                href={reviewHref(
-                  summary.id,
-                  pageNumber,
-                  pageSize,
-                  sortDirection,
-                  possibleOnly,
-                  excludePossible,
-                  repeatsInFile,
-                  untaggedOnly,
-                )}
-                key={pageNumber}
+          <form
+            className="mt-4 flex flex-wrap items-end gap-2 rounded-xl border border-line bg-surface p-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const trimmed = descriptionInput.trim();
+              if (trimmed === "" && descriptionFilter === "") return;
+              void queryDescriptionView(1, trimmed);
+            }}
+          >
+            <label
+              className="min-w-[14rem] flex-1 text-xs font-semibold text-ink"
+              htmlFor="review-description-filter"
+            >
+              Filter description
+              <input
+                className="mt-1 w-full rounded-lg border border-line bg-page px-3 py-1.5 text-sm font-normal text-ink outline-none focus:border-accent-text focus-visible:ring-2 focus-visible:ring-accent-ring"
+                disabled={busy || pendingCommit || mutationBlocked || viewPending}
+                id="review-description-filter"
+                onChange={(event) => setDescriptionInput(event.target.value)}
+                placeholder="One literal substring"
+                type="search"
+                value={descriptionInput}
+              />
+            </label>
+            <button
+              className="rounded-full border border-line bg-surface px-4 py-2 text-sm font-bold text-ink disabled:opacity-50"
+              disabled={
+                busy ||
+                pendingCommit ||
+                mutationBlocked ||
+                viewPending ||
+                (descriptionInput.trim() === "" && descriptionFilter === "")
+              }
+              type="submit"
+            >
+              Filter
+            </button>
+            {descriptionFilter !== "" ? (
+              <button
+                className="rounded-full border border-line px-4 py-2 text-sm font-bold text-ink disabled:opacity-50"
+                disabled={busy || pendingCommit || mutationBlocked || viewPending}
+                onClick={() => void clearDescriptionFilter()}
+                type="button"
               >
-                {pageNumber}
-              </Link>
-            ))}
+                Clear description filter
+              </button>
+            ) : null}
+            <p className="w-full text-xs text-muted" role="status">
+              {descriptionFilter !== ""
+                ? `Showing ${viewTotal} row${viewTotal === 1 ? "" : "s"} whose description contains “${descriptionFilter}”. This filter stays off the URL; changing sort, page size or another filter clears it.`
+                : "Filter rows by a case-insensitive literal substring. The text stays in this page only and is not added to the URL."}
+            </p>
+          </form>
+
+          <nav aria-label="Review pages" className="mt-4 flex flex-wrap items-center gap-2">
+            {Array.from({ length: totalPages }, (_, index) => index + 1).map((pageNumber) => {
+              const pageClass =
+                pageNumber === viewPage
+                  ? "rounded-full bg-ink px-3 py-1.5 text-xs font-bold text-page"
+                  : "rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink";
+              if (descriptionFilter !== "") {
+                return (
+                  <button
+                    aria-current={pageNumber === viewPage ? "page" : undefined}
+                    className={`${pageClass} disabled:opacity-60`}
+                    disabled={busy || pendingCommit || mutationBlocked || viewPending}
+                    key={pageNumber}
+                    onClick={() => void queryDescriptionView(pageNumber, descriptionFilter)}
+                    type="button"
+                  >
+                    {pageNumber}
+                  </button>
+                );
+              }
+              return (
+                <Link
+                  aria-current={pageNumber === viewPage ? "page" : undefined}
+                  className={pageClass}
+                  href={reviewHref(
+                    summary.id,
+                    pageNumber,
+                    pageSize,
+                    sortDirection,
+                    possibleOnly,
+                    excludePossible,
+                    repeatsInFile,
+                    untaggedOnly,
+                  )}
+                  key={pageNumber}
+                >
+                  {pageNumber}
+                </Link>
+              );
+            })}
             <span className="text-xs text-muted">
               {includedCount} row{includedCount === 1 ? "" : "s"} currently included across the
               review.
@@ -1737,7 +1937,7 @@ export default function ReviewWorkspace({
                   </tr>
                 ) : null}
                 {rows.map((row, index) => {
-                  const rowNumber = (review.page.page - 1) * review.page.page_size + index + 1;
+                  const rowNumber = (viewPage - 1) * viewPageSize + index + 1;
                   const suggestions = row.suggested_tag_ids
                     .filter((id) => !row.selected_tag_ids.includes(id))
                     .map((id) => tagsById.get(id))

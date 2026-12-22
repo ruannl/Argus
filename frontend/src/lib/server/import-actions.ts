@@ -10,12 +10,14 @@ import {
   markOperationFailure,
   observeOperation,
 } from "./operational-health/observations";
+import { IMPORT_REVIEW_DESCRIPTION_FILTER_MAX_SCALARS } from "@/lib/import-review-view";
 import {
   abandonImportReview,
   commitImportReview,
   deleteImportStatement,
   getImportReviewOwnership,
   patchImportReview,
+  queryImportReview,
   refreshImportReview,
   setImportVisibility,
 } from "@/lib/server/backend-client";
@@ -23,9 +25,20 @@ import type {
   ImportErrorKind,
   ImportRequestResult,
   ImportReviewDecision,
+  ImportReviewDetail,
+  ImportReviewQuery,
   ImportReviewSummary,
   ImportStatementSummary,
 } from "@/lib/server/backend-client";
+
+export type ImportReviewQueryResult =
+  | { ok: true; review: ImportReviewDetail }
+  | {
+      ok: false;
+      message: string;
+      errorKind?: ImportErrorKind;
+      authRequired?: boolean;
+    };
 
 export type ImportActionResult = {
   ok: boolean;
@@ -129,6 +142,84 @@ async function sessionToken(): Promise<string | null> {
     markOperationFailure();
     return null;
   }
+}
+
+function validReviewQuery(query: ImportReviewQuery): boolean {
+  if (query.page !== undefined && (!Number.isSafeInteger(query.page) || query.page < 1)) {
+    return false;
+  }
+  if (
+    query.page_size !== undefined &&
+    (!Number.isSafeInteger(query.page_size) || query.page_size < 1 || query.page_size > 200)
+  ) {
+    return false;
+  }
+  if (
+    query.sort_direction !== undefined &&
+    query.sort_direction !== "asc" &&
+    query.sort_direction !== "desc"
+  ) {
+    return false;
+  }
+  if (
+    query.duplicates !== undefined &&
+    query.duplicates !== "possible" &&
+    query.duplicates !== "exclude"
+  ) {
+    return false;
+  }
+  if (query.repeats !== undefined && query.repeats !== "file") {
+    return false;
+  }
+  if (query.untagged !== undefined && typeof query.untagged !== "boolean") {
+    return false;
+  }
+  if (
+    query.description !== undefined &&
+    (typeof query.description !== "string" ||
+      query.description.includes("\0") ||
+      Array.from(query.description).length > IMPORT_REVIEW_DESCRIPTION_FILTER_MAX_SCALARS)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export async function queryImportReviewAction(
+  reviewId: string,
+  query: ImportReviewQuery,
+): Promise<ImportReviewQueryResult> {
+  return observeOperation("action.imports.query_review", async () => {
+    if (!validReviewQuery(query)) {
+      return { ok: false, message: ERROR_MESSAGES.invalid_request, errorKind: "invalid_request" };
+    }
+    const token = await sessionToken();
+    if (!token) {
+      return {
+        ok: false,
+        message: SESSION_EXPIRED_MESSAGE,
+        errorKind: "unavailable",
+        authRequired: true,
+      };
+    }
+    try {
+      const result = await queryImportReview(token, reviewId, query);
+      if (!result.ok) {
+        if (result.authRequired) {
+          return {
+            ok: false,
+            message: SESSION_EXPIRED_MESSAGE,
+            errorKind: "unavailable",
+            authRequired: true,
+          };
+        }
+        return { ok: false, message: ERROR_MESSAGES[result.kind], errorKind: result.kind };
+      }
+      return { ok: true, review: result.value };
+    } catch {
+      return { ok: false, message: ERROR_MESSAGES.unavailable, errorKind: "unavailable" };
+    }
+  });
 }
 
 export async function patchImportReviewAction(

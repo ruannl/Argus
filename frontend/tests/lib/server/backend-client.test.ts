@@ -45,6 +45,7 @@ import {
   prepareImportReview,
   prepareTransactionOperation,
   queryBudget,
+  queryImportReview,
   queryReport,
   queryTransactions,
   renameCategoryGroup,
@@ -1397,6 +1398,26 @@ describe("server import client", () => {
       source_kind: "fnb",
     });
     expect(form.get("file")).toBeInstanceOf(Blob);
+  });
+
+  it("queries a review with private description text in the body only", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(review), { status: 200 }));
+    const query = {
+      page: 1,
+      page_size: 50,
+      sort_direction: "asc" as const,
+      description: "PrivateSpar_7731",
+    };
+
+    await expect(queryImportReview("opaque-session-token", "review-id", query)).resolves.toEqual({
+      ok: true,
+      value: review,
+    });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://backend.test/v1/finance/imports/reviews/review-id/query");
+    expect(String(url)).not.toContain("PrivateSpar");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual(query);
   });
 
   it("prepares a review through the multipart route", async () => {

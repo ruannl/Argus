@@ -22,6 +22,7 @@ vi.mock("@/lib/server/import-actions", () => ({
   abandonImportReviewAction: vi.fn(),
   commitImportReviewAction: vi.fn(),
   patchImportReviewAction: vi.fn(),
+  queryImportReviewAction: vi.fn(),
   refreshImportReviewAction: vi.fn(),
 }));
 
@@ -47,6 +48,7 @@ import {
   abandonImportReviewAction,
   commitImportReviewAction,
   patchImportReviewAction,
+  queryImportReviewAction,
   refreshImportReviewAction,
 } from "@/lib/server/import-actions";
 import type { ImportActionResult } from "@/lib/server/import-actions";
@@ -206,6 +208,30 @@ const extraRow = {
   selected_tag_ids: [],
 };
 
+const sparRow = {
+  ...rows[0],
+  row_id: "row-6",
+  source_line: 13,
+  source_row_number: 6,
+  raw_values: { date: "2024/01/07", amount: "-14.00", description: "Spar Menlyn" },
+  transaction_date: "2024-01-07",
+  description: "Spar Menlyn",
+  amount: "-14.00",
+  suggested_tag_ids: [],
+  selected_tag_ids: [],
+};
+
+const sparRowTwo = {
+  ...sparRow,
+  row_id: "row-7",
+  source_line: 14,
+  source_row_number: 7,
+  raw_values: { date: "2024/01/08", amount: "-15.00", description: "SuperSpar Dely Road" },
+  transaction_date: "2024-01-08",
+  description: "SuperSpar Dely Road",
+  amount: "-15.00",
+};
+
 const tag = {
   id: "tag-id",
   display_name: "Woolworths",
@@ -255,6 +281,7 @@ describe("import review page", () => {
     vi.mocked(createMerchantTagAction).mockReset();
     vi.mocked(endSessionAction).mockReset();
     vi.mocked(patchImportReviewAction).mockReset();
+    vi.mocked(queryImportReviewAction).mockReset();
     vi.mocked(commitImportReviewAction).mockReset();
     vi.mocked(refreshImportReviewAction).mockReset();
     vi.mocked(abandonImportReviewAction).mockReset();
@@ -560,6 +587,152 @@ describe("import review page", () => {
       false,
     );
     expect(screen.getByRole("checkbox", { name: "No tags only" })).toBeChecked();
+  });
+
+  it("filters rows by description through the private query action", async () => {
+    const user = userEvent.setup();
+    testRouter.push.mockReset();
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: { summary, page: { rows, total: 4, page: 1, page_size: 50 } },
+    });
+    vi.mocked(queryImportReviewAction).mockResolvedValue({
+      ok: true,
+      review: { summary, page: { rows: [sparRow], total: 1, page: 1, page_size: 50 } },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({ untagged: "true" }),
+      }),
+    );
+
+    await user.type(screen.getByLabelText("Filter description"), "  Spar  ");
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+
+    expect(queryImportReviewAction).toHaveBeenCalledWith("review-id", {
+      page: 1,
+      page_size: 50,
+      sort_direction: "asc",
+      untagged: true,
+      description: "Spar",
+    });
+    await waitFor(() => expect(screen.getAllByText("Spar Menlyn").length).toBeGreaterThan(0));
+    expect(screen.getByText(/Showing 1 row whose description contains “Spar”/)).toBeInTheDocument();
+    expect(testRouter.push).not.toHaveBeenCalled();
+    expect(getImportReview).toHaveBeenCalledTimes(1);
+    expect(getImportReview).toHaveBeenCalledWith(
+      "backend-token",
+      "review-id",
+      1,
+      50,
+      "asc",
+      false,
+      true,
+      false,
+      false,
+    );
+  });
+
+  it("paginates and clears the private description filter in memory", async () => {
+    const user = userEvent.setup();
+    testRouter.push.mockReset();
+    const pagedSummary = {
+      ...summary,
+      total_rows: 51,
+      imported_count: 51,
+      suppressed_count: 0,
+      skipped_count: 0,
+      invalid_unskipped_count: 0,
+      within_file_pending_count: 0,
+      possible_duplicate_count: 0,
+    };
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: { summary: pagedSummary, page: { rows, total: 51, page: 1, page_size: 50 } },
+    });
+    vi.mocked(queryImportReviewAction)
+      .mockResolvedValueOnce({
+        ok: true,
+        review: {
+          summary: pagedSummary,
+          page: { rows: [sparRow], total: 51, page: 1, page_size: 50 },
+        },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        review: {
+          summary: pagedSummary,
+          page: { rows: [sparRowTwo], total: 51, page: 2, page_size: 50 },
+        },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        review: {
+          summary: pagedSummary,
+          page: { rows, total: 51, page: 1, page_size: 50 },
+        },
+      });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    await user.type(screen.getByLabelText("Filter description"), "spar");
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    await waitFor(() => expect(queryImportReviewAction).toHaveBeenCalledTimes(1));
+
+    const pages = screen.getByRole("navigation", { name: "Review pages" });
+    await user.click(within(pages).getByRole("button", { name: "2" }));
+    expect(queryImportReviewAction).toHaveBeenNthCalledWith(2, "review-id", {
+      page: 2,
+      page_size: 50,
+      sort_direction: "asc",
+      description: "spar",
+    });
+    await waitFor(() =>
+      expect(screen.getAllByText("SuperSpar Dely Road").length).toBeGreaterThan(0),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Clear description filter" }));
+    expect(queryImportReviewAction).toHaveBeenNthCalledWith(3, "review-id", {
+      page: 1,
+      page_size: 50,
+      sort_direction: "asc",
+    });
+    await waitFor(() => expect(screen.getByLabelText("Filter description")).toHaveValue(""));
+    expect(screen.getAllByText("Woolworths groceries").length).toBeGreaterThan(0);
+    expect(within(pages).getByRole("link", { name: "2" })).toBeInTheDocument();
+    expect(testRouter.push).not.toHaveBeenCalled();
+  });
+
+  it("rejects a description filter longer than the backend bound without sending it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: { summary, page: { rows, total: 4, page: 1, page_size: 50 } },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    fireEvent.change(screen.getByLabelText("Filter description"), {
+      target: { value: "a".repeat(201) },
+    });
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+
+    expect(queryImportReviewAction).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Description filter must be 200 characters or fewer.",
+    );
   });
 
   it("expands and collapses the duplicate details for a row", async () => {

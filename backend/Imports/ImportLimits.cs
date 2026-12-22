@@ -16,11 +16,13 @@ public static class ImportLimits
     public const int MaxMultipartBytes = 10_100_000;
     public const int MaxMultipartOptionsBytes = 64 * 1024;
     public const int MaxJsonBodyBytes = 256 * 1024;
+    public const int QueryBodyBytes = 16 * 1024;
     public const int MaxReviewDecisionsPerRequest = 200;
     public const int DefaultPageSize = 100;
     public const int MaxPageSize = 200;
     public const int MaxPreviewRows = 20;
     public const int MaxDescriptionScalars = 4_096;
+    public const int MaxDescriptionFilterScalars = 200;
 
     public const int MaxOpenReviewsPerCustomer = 5;
     public const long MaxOpenReviewPayloadBytes = 50L * 1024 * 1024;

@@ -2465,6 +2465,16 @@ export type ImportReviewDetail = {
   page: ImportReviewPage;
 };
 
+export type ImportReviewQuery = {
+  page?: number;
+  page_size?: number;
+  sort_direction?: "asc" | "desc";
+  duplicates?: "possible" | "exclude";
+  untagged?: boolean;
+  repeats?: "file";
+  description?: string;
+};
+
 export type ImportOpenReview = {
   id: string;
   financial_account_id: string;
@@ -2971,6 +2981,20 @@ export async function getImportReviewOwnership(
       return "ambiguous";
     }
   });
+}
+
+export async function queryImportReview(
+  sessionToken: string,
+  reviewId: string,
+  query: ImportReviewQuery,
+): Promise<ImportRequestResult<ImportReviewDetail>> {
+  return importRequest<ImportReviewDetail>(
+    "imports.query_review",
+    sessionToken,
+    "POST",
+    `/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}/query`,
+    query as Record<string, unknown>,
+  );
 }
 
 export async function patchImportReview(
