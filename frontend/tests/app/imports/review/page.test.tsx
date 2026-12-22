@@ -1324,6 +1324,13 @@ describe("import review page", () => {
       message: "Review updated.",
       review: { ...summary, version: 4 },
     });
+    vi.mocked(queryImportReviewAction).mockResolvedValue({
+      ok: true,
+      review: {
+        summary: { ...summary, version: 4 },
+        page: { rows: [], total: 0, page: 1, page_size: 50 },
+      },
+    });
 
     render(
       await ReviewPage({
@@ -1333,13 +1340,23 @@ describe("import review page", () => {
     );
 
     expect(screen.getAllByText("Woolworths groceries").length).toBeGreaterThan(0);
+    await user.type(screen.getByLabelText("Filter description"), "coffee");
     await user.click(
       screen.getByRole("button", { name: "Use suggested tag Woolworths for row 1" }),
     );
 
     await waitFor(() => expect(patchImportReviewAction).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryAllByText("Woolworths groceries")).toHaveLength(0));
-    await waitFor(() => expect(testRouter.refresh).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(queryImportReviewAction).toHaveBeenCalledWith("review-id", {
+        page: 1,
+        page_size: 200,
+        sort_direction: "asc",
+        untagged: true,
+      }),
+    );
+    expect(screen.getByLabelText("Filter description")).toHaveValue("coffee");
+    expect(testRouter.refresh).not.toHaveBeenCalled();
   });
 
   it("refreshes the possible-duplicates view after a group decision", async () => {
@@ -1352,6 +1369,13 @@ describe("import review page", () => {
       ok: true,
       message: "Review updated.",
       review: { ...summary, version: 4 },
+    });
+    vi.mocked(queryImportReviewAction).mockResolvedValue({
+      ok: true,
+      review: {
+        summary: { ...summary, version: 4 },
+        page: { rows: [rows[3]], total: 1, page: 1, page_size: 50 },
+      },
     });
 
     render(
@@ -1375,7 +1399,15 @@ describe("import review page", () => {
         undefined,
       ),
     );
-    await waitFor(() => expect(testRouter.refresh).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(queryImportReviewAction).toHaveBeenCalledWith("review-id", {
+        page: 1,
+        page_size: 200,
+        sort_direction: "asc",
+        duplicates: "possible",
+      }),
+    );
+    expect(testRouter.refresh).not.toHaveBeenCalled();
   });
 
   it("explains that repeated-row groups block commit", async () => {

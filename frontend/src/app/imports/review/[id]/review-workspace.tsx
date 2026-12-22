@@ -267,7 +267,7 @@ export default function ReviewWorkspace({
     (
       targetPage: number,
       nextFilter: string,
-      options?: { preserveMessage?: boolean },
+      options?: { preserveMessage?: boolean; preserveDescription?: boolean },
     ) => Promise<void>
   >(async () => {});
   const tagsById = new Map(tagList.map((tag) => [tag.id, tag]));
@@ -533,7 +533,7 @@ export default function ReviewWorkspace({
   async function queryDescriptionView(
     targetPage: number,
     nextFilter: string,
-    options?: { preserveMessage?: boolean },
+    options?: { preserveMessage?: boolean; preserveDescription?: boolean },
   ): Promise<void> {
     if (inFlightRef.current || viewPending) return;
     const trimmed = nextFilter.trim();
@@ -574,7 +574,13 @@ export default function ReviewWorkspace({
           });
           return;
         }
-        setMessage({ tone: "error", text: result.message });
+        setMessage({
+          tone: "error",
+          text:
+            trimmed === ""
+              ? "The filtered review could not be refreshed. Your review changes are unchanged; try again or reload the review."
+              : result.message,
+        });
         return;
       }
       const detail = result.review;
@@ -611,12 +617,17 @@ export default function ReviewWorkspace({
       setViewPage(detail.page.page);
       setViewTotal(detail.page.total);
       setViewPageSize(detail.page.page_size);
-      setDescriptionFilter(trimmed);
-      setDescriptionInput(trimmed);
+      if (!options?.preserveDescription) {
+        setDescriptionFilter(trimmed);
+        setDescriptionInput(trimmed);
+      }
     } catch {
       setMessage({
         tone: "error",
-        text: "The description filter could not be loaded. Your review changes are unchanged; try again or reload the review.",
+        text:
+          trimmed === ""
+            ? "The filtered review could not be refreshed. Your review changes are unchanged; try again or reload the review."
+            : "The description filter could not be loaded. Your review changes are unchanged; try again or reload the review.",
       });
     } finally {
       inFlightRef.current = false;
@@ -744,7 +755,6 @@ export default function ReviewWorkspace({
         ? (rows.find((row) => row.row_id === decision.row_id) ?? null)
         : null;
     const refreshAfter = (possibleOnly || untaggedOnly) && options?.membershipChange !== false;
-    const localRefresh = refreshAfter && descriptionFilter !== "";
     void run(
       () => patchImportReviewAction(summary.id, expectedVersion, [decision], statementOverride),
       () => {
@@ -756,16 +766,19 @@ export default function ReviewWorkspace({
           setMessage({ tone: "status", text: options.successMessage });
         }
       },
-      // Only changes that can alter filter membership need a new read. A
-      // validated category-only acknowledgement is authoritative for its
-      // rows and cannot change either filter.
-      refreshAfter && !localRefresh,
+      // Refresh only the filtered review rows through the bounded query action
+      // instead of re-rendering the whole route, which also re-fetched the
+      // category and tag inventories after every membership change.
+      false,
       true,
     ).then((result) => {
       if (result && !result.ok) {
         handlePatchFailure(result);
-      } else if (result?.ok && localRefresh) {
-        void queryDescriptionView(viewPage, descriptionFilter, { preserveMessage: true });
+      } else if (result?.ok && refreshAfter) {
+        void queryDescriptionView(viewPage, descriptionFilter, {
+          preserveMessage: true,
+          preserveDescription: true,
+        });
       }
     });
   }
@@ -802,32 +815,44 @@ export default function ReviewWorkspace({
     if (row.within_file_group) {
       decision.within_file_state = next ? "skip" : "keep";
     }
-    patch(decision);
+    patch(decision, undefined, { membershipChange: possibleOnly });
   }
 
   function toggleOverride(row: ImportReviewRow) {
-    patch({ row_id: row.row_id, override: !row.override });
+    patch({ row_id: row.row_id, override: !row.override }, undefined, {
+      membershipChange: possibleOnly,
+    });
   }
 
   function groupDecision(row: ImportReviewRow, action: "keep_all" | "skip_all") {
     if (!row.within_file_group) return;
-    patch({
-      row_id: row.row_id,
-      within_file_group: row.within_file_group,
-      within_file_action: action,
-    });
+    patch(
+      {
+        row_id: row.row_id,
+        within_file_group: row.within_file_group,
+        within_file_action: action,
+      },
+      undefined,
+      { membershipChange: possibleOnly },
+    );
   }
 
   function addTag(row: ImportReviewRow, tagId: string) {
     if (row.selected_tag_ids.includes(tagId)) return;
-    patch({ row_id: row.row_id, selected_tag_ids: [...row.selected_tag_ids, tagId] });
+    patch({ row_id: row.row_id, selected_tag_ids: [...row.selected_tag_ids, tagId] }, undefined, {
+      membershipChange: untaggedOnly,
+    });
   }
 
   function removeTag(row: ImportReviewRow, tagId: string) {
-    patch({
-      row_id: row.row_id,
-      selected_tag_ids: row.selected_tag_ids.filter((id) => id !== tagId),
-    });
+    patch(
+      {
+        row_id: row.row_id,
+        selected_tag_ids: row.selected_tag_ids.filter((id) => id !== tagId),
+      },
+      undefined,
+      { membershipChange: untaggedOnly },
+    );
   }
 
   function changeCategory(row: ImportReviewRow, categoryId: string) {

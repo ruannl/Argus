@@ -256,6 +256,7 @@ export default function StatementWorkspace({ detail }: StatementWorkspaceProps) 
                   <Link
                     className="mt-1 inline-block text-xs font-semibold text-ink underline underline-offset-4"
                     href={`/transactions/${row.id}`}
+                    prefetch={false}
                   >
                     Open transaction detail
                   </Link>
