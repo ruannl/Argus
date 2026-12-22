@@ -555,7 +555,7 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
     }
 
     [Fact]
-    public async Task TagSuggestionAlgorithmMatchesWholeTokensAndTruncatedTagWords()
+    public async Task TagSuggestionAlgorithmMatchesWholeTokensAndTruncatedOrCompoundTagWords()
     {
         (Guid Id, string[] Tokens)[] tags = new (Guid Id, string[] Tokens)[]
         {
@@ -590,6 +590,14 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
         // Short tags never prefix-match: "Spar" must not match "Sparkles".
         var spar = Guid.NewGuid();
         Assert.Empty(TagSuggestions.Match("sparkles supermarket", [(spar, ["spar"])]));
+
+        // Store-banner compounds ending in the tag word still match.
+        Assert.Equal(
+            new[] { spar },
+            TagSuggestions.Match("superspar menlyn ma", [(spar, ["spar"])]));
+        Assert.Equal(
+            new[] { spar },
+            TagSuggestions.Match("kwikspar dely road", [(spar, ["spar"])]));
 
         // Exact words rank above a truncation-only match.
         var exact = Guid.NewGuid();
