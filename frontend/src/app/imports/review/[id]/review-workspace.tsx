@@ -1531,6 +1531,8 @@ export default function ReviewWorkspace({
                   const suggestionName = suggestionCategory?.display_name ?? "suggested category";
                   const categoryEvidence = suggestionEvidenceLabel(row.suggested_category_evidence);
                   const tagEvidenceByTag = row.suggested_tag_evidence ?? {};
+                  const suggestedTagNames = suggestions.map((tag) => tag.display_name).join(", ");
+                  const suggestedTagTooltipId = `review-row-suggestions-${row.row_id}`;
                   const categorySummaryLabel = selectedCategory
                     ? `${selectedCategory.display_name}${selectedCategory.is_archived ? " (archived)" : ""}`
                     : row.selected_category_id !== null
@@ -1582,7 +1584,9 @@ export default function ReviewWorkspace({
                         <td data-label="Tags" className={TD_CLASS}>
                           <div className="flex flex-wrap gap-1 text-xs">
                             {selected.length === 0 ? (
-                              <span className="font-medium text-muted">None</span>
+                              <span className="rounded-full border border-warning-line bg-surface px-2 py-0.5 font-semibold text-ink">
+                                None
+                              </span>
                             ) : null}
                             {selected.slice(0, 2).map(({ id, tag }) => (
                               <span
@@ -1600,8 +1604,18 @@ export default function ReviewWorkspace({
                             ) : null}
                           </div>
                           {suggestions.length > 0 ? (
-                            <p className="mt-1 text-[11px] font-semibold text-suggestion-ink">
-                              {suggestions.length} suggested
+                            <p className="mt-1 flex flex-wrap items-baseline gap-1 text-[11px] font-semibold text-suggestion-line">
+                              <span
+                                aria-describedby={suggestedTagTooltipId}
+                                className="cursor-help text-suggestion-line"
+                                title={`Suggested tag${suggestions.length === 1 ? "" : "s"}: ${suggestedTagNames}`}
+                              >
+                                {suggestions.length} suggested
+                              </span>
+                              <span className="sr-only" id={suggestedTagTooltipId}>
+                                Suggested tag{suggestions.length === 1 ? "" : "s"}:{" "}
+                                {suggestedTagNames}
+                              </span>
                             </p>
                           ) : null}
                           {missingSelected.length > 0 ? (
@@ -1802,7 +1816,7 @@ export default function ReviewWorkspace({
                                             onClick={() => addTag(row, tag.id)}
                                             type="button"
                                           >
-                                            Add {tag.display_name}
+                                            Use {tag.display_name}
                                           </button>
                                           {evidence ? (
                                             <span className="text-[10px] leading-4 font-medium text-muted">

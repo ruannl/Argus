@@ -329,7 +329,11 @@ describe("import review page", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Import review" })).toBeInTheDocument();
     expect(screen.getAllByText("Woolworths groceries").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Broken amount").length).toBeGreaterThan(0);
-    expect(screen.getByText("1 suggested")).toBeInTheDocument();
+    const suggestedCount = screen.getByText("1 suggested");
+    expect(suggestedCount).toBeInTheDocument();
+    expect(suggestedCount).toHaveAttribute("title", "Suggested tag: Woolworths");
+    expect(suggestedCount).toHaveClass("text-suggestion-line");
+    expect(screen.getAllByText("None")[0]).toHaveClass("border-warning-line");
     expect(screen.queryByRole("region", { name: "Quick category" })).not.toBeInTheDocument();
     expect(
       screen.getByText("Invalid rows must be marked as skipped before committing."),
@@ -337,7 +341,7 @@ describe("import review page", () => {
     expect(screen.getByRole("button", { name: "Commit import" })).toBeDisabled();
 
     await openClassification(user, 1);
-    expect(screen.getByRole("button", { name: "Add Woolworths" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use Woolworths" })).toBeInTheDocument();
     await openClassification(user, 3);
     expect(screen.getByText("Matches an existing occurrence")).toBeInTheDocument();
     await openClassification(user, 4);
@@ -347,6 +351,38 @@ describe("import review page", () => {
     expect(within(nav).getByRole("link", { name: "Imports" })).toHaveAttribute(
       "aria-current",
       "page",
+    );
+  });
+
+  it("lists every suggested tag in the suggestion-count tooltip", async () => {
+    const checkers = { ...tag, id: "tag-checkers", display_name: "Checkers" };
+    const multiSuggestionRow = {
+      ...rows[0],
+      suggested_tag_ids: [tag.id, checkers.id],
+      selected_tag_ids: [],
+    };
+    vi.mocked(listMerchantTags).mockResolvedValue({
+      ok: true,
+      value: { merchant_tags: [tag, checkers] },
+    });
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: { summary, page: { rows: [multiSuggestionRow], total: 1, page: 1, page_size: 50 } },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    const count = screen.getByText("2 suggested");
+    expect(count).toHaveAttribute("title", "Suggested tags: Woolworths, Checkers");
+    const describedBy = count.getAttribute("aria-describedby");
+    expect(describedBy).not.toBeNull();
+    expect(document.getElementById(describedBy as string)).toHaveTextContent(
+      "Suggested tags: Woolworths, Checkers",
     );
   });
 
@@ -1130,7 +1166,7 @@ describe("import review page", () => {
 
     expect(screen.getAllByText("Woolworths groceries").length).toBeGreaterThan(0);
     await openClassification(user, 1);
-    await user.click(screen.getByRole("button", { name: "Add Woolworths" }));
+    await user.click(screen.getByRole("button", { name: "Use Woolworths" }));
 
     await waitFor(() => expect(patchImportReviewAction).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryAllByText("Woolworths groceries")).toHaveLength(0));
