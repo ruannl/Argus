@@ -7,6 +7,10 @@ public sealed record HistoryRule(IReadOnlyDictionary<Guid, int> TagCounts,
                                  int CategoryCount,
                                  int TotalCount);
 
+public sealed record SimilarCategoryRule(Guid CategoryId,
+                                         int CategoryCount,
+                                         int TotalCount);
+
 public sealed record SuggestionEvidence(string Kind, int? UsedCount = null, int? TotalCount = null);
 
 public static class SuggestionEvidenceKinds
@@ -18,11 +22,13 @@ public static class SuggestionEvidenceKinds
 }
 
 public sealed record SuggestionData(IReadOnlyDictionary<string, HistoryRule> History,
-                                    IReadOnlyList<AliasRule> Aliases)
+                                    IReadOnlyList<AliasRule> Aliases,
+                                    IReadOnlyDictionary<string, SimilarCategoryRule>? SimilarCategories = null)
 {
     public static SuggestionData Empty { get; } = new(
         new Dictionary<string, HistoryRule>(StringComparer.Ordinal),
-        []);
+        [],
+        new Dictionary<string, SimilarCategoryRule>(StringComparer.Ordinal));
 }
 
 public sealed record SuggestionResult(Guid[] TagIds,
@@ -97,6 +103,21 @@ public static class MerchantSuggestions
                     history.CategoryCount,
                     history.TotalCount);
             }
+        }
+
+        // Exact merchant-key history wins. When it has no category, use the
+        // customer's confirmed category history for the same merchant family
+        // (for example Woolworths branches or Spar/SuperSpar variants).
+        if (categoryId is null &&
+            MerchantKey.PrimaryToken(normalizedDescription) is string primaryToken &&
+            data.SimilarCategories is not null &&
+            data.SimilarCategories.TryGetValue(primaryToken, out SimilarCategoryRule? similarCategory))
+        {
+            categoryId = similarCategory.CategoryId;
+            categoryEvidence = new SuggestionEvidence(
+                SuggestionEvidenceKinds.History,
+                similarCategory.CategoryCount,
+                similarCategory.TotalCount);
         }
 
         foreach ((Guid tagId, bool exact) in TagSuggestions.MatchWithQuality(normalizedDescription, activeTags))

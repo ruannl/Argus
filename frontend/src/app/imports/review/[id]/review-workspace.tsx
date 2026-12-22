@@ -14,7 +14,7 @@ import {
   TD_CLASS,
   TH_CLASS,
 } from "@/components/table-styles";
-import { createMerchantTagAction } from "@/lib/server/finance-actions";
+import { createCategoryAction, createMerchantTagAction } from "@/lib/server/finance-actions";
 import {
   abandonImportReviewAction,
   commitImportReviewAction,
@@ -59,18 +59,6 @@ type ReviewWorkspaceProps = {
 };
 
 type Message = { tone: "status" | "error"; text: string };
-type ChooserMode = "idle" | "selection" | "row";
-type SelectedRowLabel = {
-  description: string;
-  sourceLine: number;
-  transactionDate: string | null;
-};
-
-/**
- * One category-only request updates at most this many rows. The backend
- * rejects larger decision lists, so selection and batch assignment stop here.
- */
-const MAX_SELECTED_ROWS = 200;
 
 const VALIDATION_MESSAGES: Record<string, string> = {
   invalid_date: "Date is invalid or unresolved.",
@@ -114,7 +102,8 @@ function blockingReason(row: ImportReviewRow): string | null {
 /**
  * A row can carry a deliberate category only when the import will use it as a
  * transaction. Skipped, suppressed-without-override and invalid rows cannot
- * contribute one, so batch selection never includes them.
+ * contribute one, so category controls never offer automatic acceptance for
+ * them.
  */
 function categorisable(row: ImportReviewRow): boolean {
   return (
@@ -162,13 +151,6 @@ function decideRow(row: ImportReviewRow, decision: ImportReviewDecision): Import
     selected_category_id: selectedCategoryId,
     category_decided: categoryDecided,
   };
-}
-
-function nextUndecidedRowId(afterRowId: string, rows: ImportReviewRow[]): string | null {
-  const index = rows.findIndex((row) => row.row_id === afterRowId);
-  if (index < 0) return null;
-  const next = rows.slice(index + 1).find((row) => categorisable(row) && !row.category_decided);
-  return next?.row_id ?? null;
 }
 
 function reviewHref(
@@ -223,7 +205,7 @@ export default function ReviewWorkspace({
   const [descriptionInput, setDescriptionInput] = useState("");
   const [descriptionFilter, setDescriptionFilter] = useState("");
   const [tagList, setTagList] = useState(tags);
-  const categoryList = categories;
+  const [categoryList, setCategoryList] = useState(categories);
   const categoriesById = new Map(categoryList.map((category) => [category.id, category]));
   const assignableCategories = sortByDisplayName(
     categoryList.filter((category) => !category.is_archived && category.kind !== "Uncategorised"),
@@ -233,10 +215,6 @@ export default function ReviewWorkspace({
   const [repeat, setRepeat] = useState<string[] | null>(null);
   const [confirmAbandon, setConfirmAbandon] = useState(false);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
-  const [selectedRowIds, setSelectedRowIds] = useState<string[]>([]);
-  const [selectedLabels, setSelectedLabels] = useState<Record<string, SelectedRowLabel>>({});
-  const [chooserMode, setChooserMode] = useState<ChooserMode>("idle");
-  const [activeRowId, setActiveRowId] = useState<string | null>(null);
   const [memoryTuple, setMemoryTuple] = useState<CommitTuple | null>(null);
   const [mutationBlocked, setMutationBlocked] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
@@ -252,36 +230,15 @@ export default function ReviewWorkspace({
   const versionRef = useRef(version);
   const hashRef = useRef(hash);
   const reviewIdRef = useRef(summary.id);
-  const viewKeyRef = useRef<string | null>(viewKey);
   const adoptedViewKeyRef = useRef(viewKey);
   const staleRefreshRef = useRef<string | null>(null);
   const targetingInvalidRef = useRef(false);
-  const chooserRef = useRef<HTMLElement | null>(null);
-  const activationStartRef = useRef<string | null>(null);
-  const suppressClickRef = useRef(false);
   const tagsById = new Map(tagList.map((tag) => [tag.id, tag]));
   const totalPages = Math.max(1, Math.ceil(viewTotal / viewPageSize));
   const invalidUnskipped = summary.invalid_unskipped_count > 0;
   const pendingGroups = summary.within_file_pending_count > 0;
   const hasReviewedOutcome = summary.imported_count > 0 || summary.suppressed_count > 0;
   const includedCount = summary.imported_count;
-  const activeRow =
-    chooserMode === "row" ? (rows.find((row) => row.row_id === activeRowId) ?? null) : null;
-  const activeRowNumber =
-    activeRow === null
-      ? null
-      : (viewPage - 1) * viewPageSize +
-        rows.findIndex((row) => row.row_id === activeRow.row_id) +
-        1;
-  const selectionTarget = chooserMode === "selection" && selectedRowIds.length > 0;
-  const chooserTargetLabel = selectionTarget
-    ? `${selectedRowIds.length} selected row${selectedRowIds.length === 1 ? "" : "s"}`
-    : activeRow !== null && activeRowNumber !== null
-      ? `row ${activeRowNumber}`
-      : null;
-  const offScreenSelectedCount = selectedRowIds.filter(
-    (rowId) => !rows.some((row) => row.row_id === rowId),
-  ).length;
   const signInReturnTo = reviewHref(
     summary.id,
     review.page.page,
@@ -319,7 +276,7 @@ export default function ReviewWorkspace({
         summary.within_file_pending_count === 1 ? "" : "s"
       } still need${
         summary.within_file_pending_count === 1 ? "s" : ""
-      } a decision. Open Details on a row marked "Repeats in file" and choose keep all, skip all, or skip this row only.`,
+      } a decision. Open Classify on a row marked "Repeats in file" and choose keep all, skip all, or skip this row only.`,
     );
   }
   if (!hasReviewedOutcome) {
@@ -336,9 +293,6 @@ export default function ReviewWorkspace({
   // has no coherent read, every category control stays inert.
   useEffect(() => {
     const viewChanged = adoptedViewKeyRef.current !== viewKey;
-    // The requested view is tracked even when its read is rejected, so a
-    // delayed acknowledgement cannot advance the chooser onto a hidden row.
-    viewKeyRef.current = viewKey;
 
     const incomingVersion = review.summary.version;
     if (review.summary.id !== reviewIdRef.current) {
@@ -360,10 +314,6 @@ export default function ReviewWorkspace({
       setMemoryTuple(null);
       setMutationBlocked(false);
       setAuthRequired(false);
-      setChooserMode("idle");
-      setActiveRowId(null);
-      setSelectedRowIds([]);
-      setSelectedLabels({});
       setMessage(null);
       targetingInvalidRef.current = false;
       staleRefreshRef.current = null;
@@ -401,44 +351,25 @@ export default function ReviewWorkspace({
     setMutationBlocked(false);
     setAuthRequired(false);
 
-    if (viewChanged) {
-      setChooserMode((current) => (current === "row" ? "idle" : current));
-      setActiveRowId(null);
-    }
     if (targetingInvalid || versionChanged) {
-      setChooserMode("idle");
-      setActiveRowId(null);
-      setSelectedRowIds([]);
-      setSelectedLabels({});
       setMessage({
         tone: "status",
         text: targetingInvalid
-          ? "The earlier change was not confirmed. Select rows or a row again before saving a category."
-          : "The review changed. Select rows again before applying a category.",
+          ? "The earlier change was not confirmed. Review the current row before editing again."
+          : "The review changed. Review the latest rows before editing.",
       });
-    } else {
-      setActiveRowId((current) =>
-        current !== null && !review.page.rows.some((row) => row.row_id === current)
-          ? null
-          : current,
-      );
     }
   }, [review, viewKey, router]);
 
-  // A failed category inventory makes any category targeting unusable. Retire
-  // the quick target and batch so the customer deliberately chooses again once
-  // the list is available.
+  // A failed category inventory makes category editing unusable until the
+  // review reloads with a current category list.
   const previousCategoriesUnavailableRef = useRef(categoriesUnavailable);
   useEffect(() => {
     if (categoriesUnavailable && !previousCategoriesUnavailableRef.current) {
       targetingInvalidRef.current = true;
-      setChooserMode("idle");
-      setActiveRowId(null);
-      setSelectedRowIds([]);
-      setSelectedLabels({});
       setMessage({
         tone: "error",
-        text: "Category choices could not be loaded. Select rows or a row again after the review reloads.",
+        text: "Category choices could not be loaded. Category controls stay disabled until the review reloads.",
       });
     }
     previousCategoriesUnavailableRef.current = categoriesUnavailable;
@@ -524,12 +455,6 @@ export default function ReviewWorkspace({
         setRepeat(result.existingImportIds ?? []);
       }
       if (result.ok && applied) {
-        // A successful mutation changes the review version. Targeting made
-        // against the previous version must be deliberately recreated.
-        setSelectedRowIds([]);
-        setSelectedLabels({});
-        setChooserMode("idle");
-        setActiveRowId(null);
         onSuccess?.(result);
         if (refreshAfter) {
           router.refresh();
@@ -622,11 +547,9 @@ export default function ReviewWorkspace({
       setAuthRequired(false);
       if (versionChanged) {
         targetingInvalidRef.current = false;
-        setSelectedRowIds([]);
-        setSelectedLabels({});
         setMessage({
           tone: "status",
-          text: "The review changed. Select rows again before applying a category.",
+          text: "The review changed. Review the latest rows before editing.",
         });
       }
       setRows(detail.page.rows);
@@ -635,8 +558,6 @@ export default function ReviewWorkspace({
       setViewPageSize(detail.page.page_size);
       setDescriptionFilter(trimmed);
       setDescriptionInput(trimmed);
-      setChooserMode((current) => (current === "row" ? "idle" : current));
-      setActiveRowId(null);
     } catch {
       setMessage({
         tone: "error",
@@ -727,32 +648,17 @@ export default function ReviewWorkspace({
     statementOverride?: boolean,
     options?: {
       successMessage?: string;
-      advanceFrom?: string;
       membershipChange?: boolean;
     },
   ) {
     if (inFlightRef.current || viewPending) return;
     const expectedVersion = versionRef.current;
-    const viewKeyAtStart = viewKeyRef.current;
     const refreshAfter = (possibleOnly || untaggedOnly) && options?.membershipChange !== false;
     const localRefresh = refreshAfter && descriptionFilter !== "";
     void run(
       () => patchImportReviewAction(summary.id, expectedVersion, [decision], statementOverride),
       () => {
         applyDecision(decision);
-        if (options?.advanceFrom && viewKeyRef.current === viewKeyAtStart) {
-          const nextId = nextUndecidedRowId(
-            options.advanceFrom,
-            rows.map((row) => decideRow(row, decision)),
-          );
-          if (nextId !== null && rows.some((row) => row.row_id === nextId)) {
-            setActiveRowId(nextId);
-            setChooserMode("row");
-          } else {
-            setActiveRowId(null);
-            setChooserMode("idle");
-          }
-        }
         if (options?.successMessage) {
           setMessage({ tone: "status", text: options.successMessage });
         }
@@ -768,198 +674,6 @@ export default function ReviewWorkspace({
       } else if (result?.ok && localRefresh) {
         void queryDescriptionView(viewPage, descriptionFilter, { preserveMessage: true });
       }
-    });
-  }
-
-  function patchMany(decisions: ImportReviewDecision[], successMessage: string) {
-    if (inFlightRef.current || viewPending || decisions.length === 0) return;
-    if (decisions.length > MAX_SELECTED_ROWS) {
-      setMessage({
-        tone: "error",
-        text: `Choose at most ${MAX_SELECTED_ROWS} rows for one category.`,
-      });
-      return;
-    }
-    const expectedVersion = versionRef.current;
-    void run(
-      () => patchImportReviewAction(summary.id, expectedVersion, decisions, undefined),
-      () => {
-        for (const decision of decisions) {
-          applyDecision(decision);
-        }
-        setSelectedRowIds([]);
-        setSelectedLabels({});
-        setChooserMode("idle");
-        setMessage({ tone: "status", text: successMessage });
-      },
-      false,
-      true,
-    ).then((result) => {
-      if (result && !result.ok) {
-        handlePatchFailure(result);
-      }
-    });
-  }
-
-  function toggleRowSelection(row: ImportReviewRow) {
-    if (busy || mutationBlocked || viewPending || !categorisable(row)) return;
-    if (selectedRowIds.includes(row.row_id)) {
-      const next = selectedRowIds.filter((id) => id !== row.row_id);
-      setSelectedRowIds(next);
-      setSelectedLabels((current) => {
-        const copy = { ...current };
-        delete copy[row.row_id];
-        return copy;
-      });
-      if (next.length === 0 && chooserMode === "selection") {
-        setChooserMode("idle");
-      }
-      return;
-    }
-    if (selectedRowIds.length >= MAX_SELECTED_ROWS) {
-      setMessage({
-        tone: "error",
-        text: `Choose at most ${MAX_SELECTED_ROWS} rows for one category.`,
-      });
-      return;
-    }
-    setSelectedRowIds((current) => [...current, row.row_id]);
-    setSelectedLabels((current) => ({
-      ...current,
-      [row.row_id]: {
-        description: row.description,
-        sourceLine: row.source_line,
-        transactionDate: row.transaction_date,
-      },
-    }));
-    setChooserMode("selection");
-  }
-
-  function removeSelectedById(rowId: string) {
-    const next = selectedRowIds.filter((id) => id !== rowId);
-    setSelectedRowIds(next);
-    setSelectedLabels((current) => {
-      const copy = { ...current };
-      delete copy[rowId];
-      return copy;
-    });
-    if (next.length === 0 && chooserMode === "selection") {
-      setChooserMode("idle");
-    }
-  }
-
-  function selectEligibleOnPage() {
-    if (busy || mutationBlocked || viewPending) return;
-    const eligible = rows.filter(categorisable).map((row) => row.row_id);
-    const missing = eligible.filter((id) => !selectedRowIds.includes(id));
-    if (selectedRowIds.length + missing.length > MAX_SELECTED_ROWS) {
-      setMessage({
-        tone: "error",
-        text: `This page has ${missing.length} more eligible row${
-          missing.length === 1 ? "" : "s"
-        }; selecting all would exceed ${MAX_SELECTED_ROWS}. Select rows individually or clear the selection.`,
-      });
-      return;
-    }
-    setSelectedRowIds([...selectedRowIds, ...missing]);
-    setSelectedLabels((current) => {
-      const copy = { ...current };
-      for (const row of rows) {
-        if (missing.includes(row.row_id)) {
-          copy[row.row_id] = {
-            description: row.description,
-            sourceLine: row.source_line,
-            transactionDate: row.transaction_date,
-          };
-        }
-      }
-      return copy;
-    });
-    setChooserMode(selectedRowIds.length + missing.length > 0 ? "selection" : "idle");
-  }
-
-  function clearSelection() {
-    setSelectedRowIds([]);
-    setSelectedLabels({});
-    setChooserMode("idle");
-  }
-
-  function openChooser(row: ImportReviewRow) {
-    if (viewPending) return;
-    if (!categorisable(row)) {
-      setMessage({
-        tone: "error",
-        text: "That row will not be imported, so it has no category to save.",
-      });
-      return;
-    }
-    setChooserMode("row");
-    setActiveRowId(row.row_id);
-    chooserRef.current?.focus();
-  }
-
-  function assignCategory(category: Category, event?: React.MouseEvent<HTMLButtonElement>) {
-    if (busy || categoriesUnavailable || mutationBlocked || viewPending || inFlightRef.current) {
-      return;
-    }
-    if (suppressClickRef.current) {
-      suppressClickRef.current = false;
-      return;
-    }
-    if (event !== undefined && event.detail > 1) {
-      activationStartRef.current = null;
-      return;
-    }
-    const currentTarget = selectionTarget ? "selection" : (activeRow?.row_id ?? null);
-    const startedOn = activationStartRef.current;
-    activationStartRef.current = null;
-    if (startedOn !== null && startedOn !== currentTarget) {
-      return;
-    }
-    if (selectionTarget) {
-      const visible = new Map(rows.map((row) => [row.row_id, row]));
-      const targets = selectedRowIds.filter((rowId) => {
-        const row = visible.get(rowId);
-        return row === undefined || categorisable(row);
-      });
-      if (targets.length === 0) {
-        setSelectedRowIds([]);
-        setChooserMode("idle");
-        setMessage({
-          tone: "error",
-          text: "The selected rows cannot be imported, so no category was saved.",
-        });
-        return;
-      }
-      if (targets.length !== selectedRowIds.length) {
-        setSelectedRowIds(targets);
-        setSelectedLabels((current) => {
-          const copy: Record<string, SelectedRowLabel> = {};
-          for (const id of targets) {
-            if (current[id] !== undefined) copy[id] = current[id];
-          }
-          return copy;
-        });
-      }
-      patchMany(
-        targets.map((rowId) => ({
-          row_id: rowId,
-          selected_category_id: category.id,
-        })),
-        `Category saved for ${targets.length} selected row${targets.length === 1 ? "" : "s"}.`,
-      );
-      return;
-    }
-    if (activeRow === null || activeRowNumber === null) return;
-    if (!categorisable(activeRow)) {
-      setActiveRowId(null);
-      setChooserMode("idle");
-      return;
-    }
-    patch({ row_id: activeRow.row_id, selected_category_id: category.id }, undefined, {
-      advanceFrom: activeRow.row_id,
-      membershipChange: false,
-      successMessage: `Category saved for row ${activeRowNumber}. The quick chooser is ready for the next undecided row.`,
     });
   }
 
@@ -1294,10 +1008,6 @@ export default function ReviewWorkspace({
       setSummary(acknowledged);
       setVersion(acknowledged.version);
       setHash(acknowledged.summary_hash);
-      setSelectedRowIds([]);
-      setSelectedLabels({});
-      setChooserMode("idle");
-      setActiveRowId(null);
     } catch {
       targetingInvalidRef.current = true;
       setMutationBlocked(true);
@@ -1734,149 +1444,6 @@ export default function ReviewWorkspace({
             </label>
           </nav>
 
-          <section
-            aria-label="Quick category"
-            className="mt-4 rounded-2xl border border-line bg-surface p-4"
-            ref={chooserRef}
-            tabIndex={-1}
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-bold text-ink">Quick category</h3>
-                <p className="mt-1 max-w-2xl text-xs text-muted">
-                  {selectionTarget
-                    ? `${selectedRowIds.length} selected row${
-                        selectedRowIds.length === 1 ? "" : "s"
-                      } across the review. Choose one category to save it for exactly those rows.`
-                    : activeRow !== null && activeRowNumber !== null
-                      ? `Row ${activeRowNumber} — ${activeRow.description}. Choose a category; the chooser stays ready for the next undecided row on this page.`
-                      : "Select rows with the checkboxes, or choose Quick choose on a row. Selecting or focusing a row does not save a category."}
-                </p>
-                {selectedRowIds.length > 0 ? (
-                  <p className="mt-1 text-xs font-semibold text-ink">
-                    {selectedRowIds.length} of {MAX_SELECTED_ROWS} rows selected
-                    {offScreenSelectedCount > 0 ? `, ${offScreenSelectedCount} off this page` : ""}.
-                    Explicit selections stay selected when you change page, sort or filter, until
-                    the review version changes.
-                  </p>
-                ) : null}
-                {selectedRowIds.length > 0 ? (
-                  <details className="mt-2 text-xs">
-                    <summary className="cursor-pointer font-semibold text-ink">
-                      Inspect selected rows
-                    </summary>
-                    <ul className="mt-2 space-y-1">
-                      {selectedRowIds.map((rowId) => {
-                        const onPage = rows.some((row) => row.row_id === rowId);
-                        const label = selectedLabels[rowId];
-                        return (
-                          <li className="flex flex-wrap items-center gap-2" key={rowId}>
-                            <span className="font-semibold text-ink">
-                              {label?.description ?? `Selected row ${rowId.slice(0, 8)}`}
-                            </span>
-                            {label ? (
-                              <span className="text-muted">
-                                line {label.sourceLine}
-                                {label.transactionDate ? ` · ${label.transactionDate}` : ""}
-                              </span>
-                            ) : null}
-                            <span className="text-muted">
-                              {onPage ? "on this page" : "off this page"}
-                            </span>
-                            <button
-                              aria-label={`Deselect ${label?.description ?? rowId}`}
-                              className="text-muted underline underline-offset-2 disabled:opacity-60"
-                              disabled={busy || mutationBlocked || viewPending}
-                              onClick={() => removeSelectedById(rowId)}
-                              type="button"
-                            >
-                              Deselect
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </details>
-                ) : null}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  className="rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
-                  disabled={busy || mutationBlocked}
-                  onClick={selectEligibleOnPage}
-                  type="button"
-                >
-                  Select eligible on this page
-                </button>
-                {selectedRowIds.length > 0 ? (
-                  <button
-                    className="rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
-                    disabled={busy || mutationBlocked}
-                    onClick={clearSelection}
-                    type="button"
-                  >
-                    Clear selection
-                  </button>
-                ) : null}
-              </div>
-            </div>
-            <div
-              aria-label="Quick category choices"
-              className="mt-3 flex flex-wrap gap-2"
-              role="group"
-            >
-              {assignableCategories.map((category) => (
-                <button
-                  aria-label={
-                    chooserTargetLabel === null
-                      ? `Assign ${category.display_name} to the chosen rows`
-                      : `Assign ${category.display_name} to ${chooserTargetLabel}`
-                  }
-                  className="rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1.5 text-xs font-bold text-suggestion-ink disabled:opacity-60"
-                  disabled={
-                    busy || mutationBlocked || categoriesUnavailable || chooserTargetLabel === null
-                  }
-                  key={category.id}
-                  onClick={(event) => assignCategory(category, event)}
-                  onKeyDown={(event) => {
-                    if (event.repeat) {
-                      event.preventDefault();
-                      suppressClickRef.current = true;
-                      activationStartRef.current = null;
-                      return;
-                    }
-                    // A fresh non-repeat key gesture starts a new activation;
-                    // a suppression left by a repeat keydown without a click
-                    // must not swallow this one.
-                    suppressClickRef.current = false;
-                    activationStartRef.current = selectionTarget
-                      ? "selection"
-                      : (activeRow?.row_id ?? null);
-                  }}
-                  onPointerDown={() => {
-                    suppressClickRef.current = false;
-                    activationStartRef.current = selectionTarget
-                      ? "selection"
-                      : (activeRow?.row_id ?? null);
-                  }}
-                  type="button"
-                >
-                  {category.display_name}
-                </button>
-              ))}
-              {assignableCategories.length === 0 && !categoriesUnavailable ? (
-                <p className="text-xs font-semibold text-muted">
-                  No assignable categories are available for this review.
-                </p>
-              ) : null}
-              {categoriesUnavailable ? (
-                <p className="text-xs font-semibold text-warning-ink">
-                  Category choices are disabled because the category list failed to load.
-                </p>
-              ) : null}
-            </div>
-          </section>
-
           <div className={TABLE_WRAPPER_CLASS}>
             <table
               role="table"
@@ -1884,24 +1451,20 @@ export default function ReviewWorkspace({
               className={`${TABLE_CLASS} finance-review-record-table min-w-[58rem] table-fixed`}
             >
               <colgroup>
-                {/* The widths total 70rem so Select, Category, Status and Actions
+                {/* The widths total 70rem so Tags, Category, Status and Actions
                   all stay inside the desktop frame; the table stacks at 70rem
                   and below. */}
-                <col className="w-[4rem]" />
                 <col className="w-[4.5rem]" />
                 <col className="w-[6rem]" />
-                <col className="w-[20rem]" />
+                <col className="w-[22rem]" />
                 <col className="w-[6rem]" />
-                <col className="w-[8.5rem]" />
-                <col className="w-[10rem]" />
+                <col className="w-[9.5rem]" />
+                <col className="w-[10.5rem]" />
                 <col className="w-[5.5rem]" />
-                <col className="w-[5.5rem]" />
+                <col className="w-[6rem]" />
               </colgroup>
               <thead className={TABLE_HEAD_CLASS}>
                 <tr>
-                  <th className={TH_CLASS} scope="col">
-                    Select
-                  </th>
                   <th className={TH_CLASS} scope="col">
                     Row
                   </th>
@@ -1931,7 +1494,7 @@ export default function ReviewWorkspace({
               <tbody>
                 {rows.length === 0 ? (
                   <tr>
-                    <td className="px-4 py-6 text-sm text-muted" colSpan={9}>
+                    <td className="px-4 py-6 text-sm text-muted" colSpan={8}>
                       No rows match this filter.
                     </td>
                   </tr>
@@ -1968,6 +1531,22 @@ export default function ReviewWorkspace({
                   const suggestionName = suggestionCategory?.display_name ?? "suggested category";
                   const categoryEvidence = suggestionEvidenceLabel(row.suggested_category_evidence);
                   const tagEvidenceByTag = row.suggested_tag_evidence ?? {};
+                  const categorySummaryLabel = selectedCategory
+                    ? `${selectedCategory.display_name}${selectedCategory.is_archived ? " (archived)" : ""}`
+                    : row.selected_category_id !== null
+                      ? categoriesUnavailable
+                        ? "Category list unavailable"
+                        : "Unavailable category"
+                      : "Uncategorised";
+                  const categorySummaryText = categoryMissing
+                    ? "Unavailable — classify to fix"
+                    : !row.category_decided && row.selected_category_id !== null
+                      ? `Suggested${categoryEvidence ? ` · ${categoryEvidence}` : ""}`
+                      : row.category_decided && row.selected_category_id !== null
+                        ? "Saved for import"
+                        : row.category_decided
+                          ? "Cleared"
+                          : "No category evidence";
 
                   return (
                     <Fragment key={row.row_id}>
@@ -1976,15 +1555,6 @@ export default function ReviewWorkspace({
                           blocking ? `${TABLE_ROW_CLASS} bg-warning-soft/40` : TABLE_ROW_CLASS
                         }
                       >
-                        <td data-label="Select" className={TD_CLASS}>
-                          <input
-                            aria-label={`Select row ${rowNumber}`}
-                            checked={selectedRowIds.includes(row.row_id)}
-                            disabled={busy || !canCategorise}
-                            onChange={() => toggleRowSelection(row)}
-                            type="checkbox"
-                          />
-                        </td>
                         <td data-label="Row" className={TD_CLASS}>
                           <p className="font-semibold text-ink">Row {rowNumber}</p>
                           <p className="mt-0.5 text-xs text-muted">
@@ -2009,255 +1579,59 @@ export default function ReviewWorkspace({
                         >
                           {row.amount ?? "—"}
                         </td>
-                        <td data-label="Tags" className={`${TD_CLASS} max-w-sm`}>
-                          <div className="flex flex-wrap gap-1.5 text-xs">
-                            {selected.map(({ id, tag }) => (
+                        <td data-label="Tags" className={TD_CLASS}>
+                          <div className="flex flex-wrap gap-1 text-xs">
+                            {selected.length === 0 ? (
+                              <span className="font-medium text-muted">None</span>
+                            ) : null}
+                            {selected.slice(0, 2).map(({ id, tag }) => (
                               <span
-                                className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border border-success-line bg-page px-2 py-1 font-semibold break-words text-ink"
+                                className="max-w-full truncate rounded-full border border-success-line bg-page px-2 py-0.5 font-semibold text-ink"
                                 key={id}
                               >
-                                {tag ? tag.display_name : `Unavailable tag ${id.slice(0, 8)}`}
+                                {tag ? tag.display_name : `Unavailable ${id.slice(0, 8)}`}
                                 {tag?.is_archived ? " (archived)" : ""}
-                                <button
-                                  className="text-muted underline underline-offset-2"
-                                  disabled={busy}
-                                  onClick={() => removeTag(row, id)}
-                                  type="button"
-                                >
-                                  Remove
-                                </button>
                               </span>
                             ))}
-                            {selected.length === 0 ? (
-                              <span className="font-semibold text-warning-text">
-                                No tags selected.
+                            {selected.length > 2 ? (
+                              <span className="rounded-full bg-elevated px-2 py-0.5 font-semibold text-muted">
+                                +{selected.length - 2}
                               </span>
                             ) : null}
                           </div>
-
                           {suggestions.length > 0 ? (
-                            <div className="mt-2 flex flex-wrap items-start gap-1.5 text-xs">
-                              <span className="font-semibold text-muted">Suggestions:</span>
-                              {suggestions.map((tag) => {
-                                const evidence = suggestionEvidenceLabel(tagEvidenceByTag[tag.id]);
-                                return (
-                                  <span
-                                    className="inline-flex max-w-full flex-col items-start gap-0.5"
-                                    key={tag.id}
-                                  >
-                                    <button
-                                      className="max-w-full rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold break-words text-suggestion-ink disabled:opacity-60"
-                                      disabled={busy}
-                                      onClick={() => addTag(row, tag.id)}
-                                      type="button"
-                                    >
-                                      Add {tag.display_name}
-                                    </button>
-                                    {evidence ? (
-                                      <span className="text-[10px] leading-4 font-medium text-muted">
-                                        {evidence}
-                                      </span>
-                                    ) : null}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          ) : null}
-
-                          {missingSelected.length > 0 ? (
-                            <p className="mt-2 text-xs font-semibold text-warning-ink">
-                              A selected tag is no longer available. Remove it or choose another
-                              before committing.
+                            <p className="mt-1 text-[11px] font-semibold text-suggestion-ink">
+                              {suggestions.length} suggested
                             </p>
                           ) : null}
-
-                          <label className="mt-2 grid max-w-[13rem] gap-1 text-xs font-semibold text-ink">
-                            Choose another tag
-                            <select
-                              className="w-full rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
-                              disabled={busy}
-                              onChange={(event) => {
-                                if (event.target.value) addTag(row, event.target.value);
-                                event.target.value = "";
-                              }}
-                              value=""
-                            >
-                              <option value="">Select a tag…</option>
-                              {tags
-                                .filter(
-                                  (tag) =>
-                                    !tag.is_archived && !row.selected_tag_ids.includes(tag.id),
-                                )
-                                .map((tag) => (
-                                  <option key={tag.id} value={tag.id}>
-                                    {tag.display_name}
-                                  </option>
-                                ))}
-                            </select>
-                          </label>
-
-                          <form
-                            action={async (formData) => {
-                              const result = await createMerchantTagAction(formData);
-                              if (!result.ok || !result.value) {
-                                setMessage({ tone: "error", text: result.message });
-                                return;
-                              }
-                              setTagList((current) =>
-                                current.some((tag) => tag.id === result.value!.id)
-                                  ? current
-                                  : [...current, result.value!],
-                              );
-                              addTag(row, result.value.id);
-                            }}
-                            className="mt-2 grid max-w-[13rem] gap-2"
-                          >
-                            <label className="grid min-w-0 gap-1 text-xs font-semibold text-ink">
-                              New tag
-                              <input
-                                aria-label={`New tag name for row ${rowNumber}`}
-                                className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
-                                disabled={busy}
-                                name="display_name"
-                                placeholder="e.g. Landlord"
-                                required
-                              />
-                            </label>
-                            <button
-                              aria-label={`Create and add a tag for row ${rowNumber}`}
-                              className="w-fit rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
-                              disabled={busy}
-                              type="submit"
-                            >
-                              Create and add
-                            </button>
-                          </form>
+                          {missingSelected.length > 0 ? (
+                            <p className="mt-1 text-[11px] font-semibold text-warning-ink">
+                              Tag unavailable
+                            </p>
+                          ) : null}
                         </td>
                         <td data-label="Category" className={TD_CLASS}>
-                          <div className="flex flex-col gap-2 text-xs">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span
-                                className={
-                                  row.selected_category_id === null
-                                    ? "rounded-full border border-warning-line bg-surface px-2 py-1 font-semibold text-ink"
-                                    : row.category_decided
-                                      ? "rounded-full border border-line bg-page px-2 py-1 font-semibold text-ink"
-                                      : "rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold text-suggestion-ink"
-                                }
-                              >
-                                {categoryLabel(row)}
-                              </span>
-                              {!row.category_decided && row.selected_category_id !== null ? (
-                                <>
-                                  <span className="font-semibold text-suggestion-ink">
-                                    {categoryEvidence
-                                      ? `Suggested · ${categoryEvidence}`
-                                      : "Suggested from your history or alias"}
-                                  </span>
-                                  <span className="font-semibold text-muted">Not confirmed</span>
-                                </>
-                              ) : null}
-                              {row.category_decided && row.selected_category_id !== null ? (
-                                <span className="font-semibold text-muted">Saved for import</span>
-                              ) : null}
-                              {!row.category_decided && row.selected_category_id === null ? (
-                                <span className="font-semibold text-muted">
-                                  No category evidence
-                                </span>
-                              ) : null}
-                              {row.category_decided && row.selected_category_id === null ? (
-                                <span className="font-semibold text-muted">Cleared</span>
-                              ) : null}
-                              {categoryMissing ? (
-                                <span className="font-semibold text-warning-ink">
-                                  Unavailable — choose again or clear
-                                </span>
-                              ) : null}
-                            </div>
-                            {row.suggested_category_id !== null &&
-                            !row.category_decided &&
-                            suggestionAvailable &&
-                            canCategorise ? (
-                              <button
-                                aria-label={`Accept ${suggestionName} for row ${rowNumber}`}
-                                className="w-fit rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1.5 text-xs font-bold text-suggestion-ink disabled:opacity-60"
-                                disabled={busy || categoriesUnavailable || mutationBlocked}
-                                onClick={() => acceptSuggestion(row)}
-                                type="button"
-                              >
-                                Accept {suggestionName}
-                              </button>
-                            ) : null}
-                            {row.suggested_category_id !== null &&
-                            !row.category_decided &&
-                            !suggestionAvailable &&
-                            !categoriesUnavailable ? (
-                              <span className="font-semibold text-warning-ink">
-                                Suggestion unavailable — choose a category
-                              </span>
-                            ) : null}
-                            <select
-                              aria-label={`Category for row ${rowNumber}`}
-                              className="w-full rounded-lg border border-line bg-page px-2 py-1.5 text-xs font-normal text-ink"
-                              disabled={busy || categoriesUnavailable}
-                              onChange={(event) => {
-                                if (event.target.value) {
-                                  changeCategory(row, event.target.value);
-                                }
-                              }}
-                              value={row.selected_category_id ?? ""}
+                          <div className="flex flex-col items-start gap-1 text-xs">
+                            <span
+                              className={
+                                row.selected_category_id === null
+                                  ? "max-w-full break-words rounded-full border border-warning-line bg-surface px-2 py-0.5 font-semibold text-ink"
+                                  : row.category_decided
+                                    ? "max-w-full break-words rounded-full border border-line bg-page px-2 py-0.5 font-semibold text-ink"
+                                    : "max-w-full break-words rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-semibold text-suggestion-ink"
+                              }
                             >
-                              <option value="" disabled>
-                                Choose a category…
-                              </option>
-                              {selectedCategory ? (
-                                <option value={selectedCategory.id}>
-                                  {selectedCategory.display_name} ({selectedCategory.kind})
-                                  {selectedCategory.is_archived ? " — archived" : ""}
-                                </option>
-                              ) : null}
-                              {categoryMissing ? (
-                                <option value={row.selected_category_id!}>
-                                  Unavailable category
-                                </option>
-                              ) : null}
-                              {assignableCategories.map((category) => (
-                                <option key={category.id} value={category.id}>
-                                  {category.display_name} ({category.kind})
-                                </option>
-                              ))}
-                            </select>
-                            <div className="flex flex-wrap gap-2">
-                              <button
-                                aria-label={`Choose category for row ${rowNumber}`}
-                                className="rounded-full border border-line px-2 py-1 text-xs font-bold text-ink disabled:opacity-60"
-                                disabled={busy || categoriesUnavailable || !canCategorise}
-                                onClick={() => openChooser(row)}
-                                type="button"
-                              >
-                                Quick choose
-                              </button>
-                              <button
-                                className="rounded-full border border-line px-2 py-1 text-xs font-bold text-ink disabled:opacity-60"
-                                disabled={
-                                  busy || categoriesUnavailable || row.selected_category_id === null
-                                }
-                                onClick={() => clearCategory(row)}
-                                type="button"
-                              >
-                                Clear
-                              </button>
-                              {row.category_decided ? (
-                                <button
-                                  className="rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
-                                  disabled={busy || categoriesUnavailable}
-                                  onClick={() => restoreSuggestedCategory(row)}
-                                  type="button"
-                                >
-                                  Restore suggestion
-                                </button>
-                              ) : null}
-                            </div>
+                              {categorySummaryLabel}
+                            </span>
+                            <span
+                              className={
+                                categoryMissing
+                                  ? "text-[11px] font-semibold text-warning-ink"
+                                  : "text-[11px] font-medium text-muted"
+                              }
+                            >
+                              {categorySummaryText}
+                            </span>
                           </div>
                         </td>
                         <td data-label="Status" className={TD_CLASS}>
@@ -2359,7 +1733,7 @@ export default function ReviewWorkspace({
                             <button
                               aria-controls={detailId}
                               aria-expanded={isExpanded}
-                              aria-label={`${isExpanded ? "Hide" : "Show"} details for row ${rowNumber}`}
+                              aria-label={`${isExpanded ? "Hide" : "Show"} classification and details for row ${rowNumber}`}
                               className="rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink"
                               onClick={() =>
                                 setExpandedRowId((current) =>
@@ -2368,125 +1742,453 @@ export default function ReviewWorkspace({
                               }
                               type="button"
                             >
-                              {isExpanded ? "Hide details" : "Details"}
+                              {isExpanded ? "Hide details" : "Classify"}
                             </button>
                           </div>
                         </td>
                       </tr>
 
-                      <tr className={EDITOR_ROW_CLASS} hidden={!isExpanded} id={detailId}>
-                        <td className="px-4 py-4" colSpan={9}>
-                          <div className="grid gap-4 lg:grid-cols-2">
-                            <div>
-                              <p className="text-xs font-semibold tracking-[0.12em] text-muted uppercase">
-                                Source values · physical line {row.source_line}
-                              </p>
-                              <dl className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
-                                {Object.entries(row.raw_values)
-                                  .filter(([, value]) => value !== null && value !== "")
-                                  .map(([name, value]) => (
-                                    <div className="break-words" key={name}>
-                                      <dt className="inline font-semibold">{name}: </dt>
-                                      <dd className="inline font-mono">{value}</dd>
-                                    </div>
+                      {isExpanded ? (
+                        <tr className={EDITOR_ROW_CLASS} id={detailId}>
+                          <td className="px-4 py-4" colSpan={8}>
+                            <div className="grid gap-4 lg:grid-cols-2">
+                              <section
+                                aria-label={`Row ${rowNumber} tag classification`}
+                                className="rounded-xl border border-line bg-surface p-3"
+                              >
+                                <h3 className="text-xs font-semibold tracking-[0.12em] text-muted uppercase">
+                                  Tags
+                                </h3>
+                                <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
+                                  {selected.map(({ id, tag }) => (
+                                    <span
+                                      className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border border-success-line bg-page px-2 py-1 font-semibold break-words text-ink"
+                                      key={id}
+                                    >
+                                      {tag ? tag.display_name : `Unavailable tag ${id.slice(0, 8)}`}
+                                      {tag?.is_archived ? " (archived)" : ""}
+                                      <button
+                                        className="text-muted underline underline-offset-2"
+                                        disabled={busy}
+                                        onClick={() => removeTag(row, id)}
+                                        type="button"
+                                      >
+                                        Remove
+                                      </button>
+                                    </span>
                                   ))}
-                              </dl>
-                            </div>
+                                  {selected.length === 0 ? (
+                                    <span className="font-semibold text-warning-text">
+                                      No tags selected.
+                                    </span>
+                                  ) : null}
+                                </div>
 
-                            <div className="space-y-3">
-                              {row.duplicate_reasons.length > 0 ? (
-                                <div className="rounded-xl border border-line bg-surface p-3 text-sm">
-                                  <p className="font-semibold text-ink">
-                                    {suppressed(row)
-                                      ? "Matches an existing occurrence"
-                                      : "Possible duplicate warning"}
-                                  </p>
-                                  <p className="mt-1 text-muted">
-                                    {row.duplicate_reasons.join(" · ")}
-                                  </p>
-                                  {row.matching_import_ids.length > 0 ? (
-                                    <p className="mt-1 flex flex-wrap gap-2 text-xs">
-                                      {row.matching_import_ids.map((id) => (
-                                        <Link
-                                          className="font-semibold text-accent-text underline underline-offset-4"
-                                          href={`/imports/${id}`}
-                                          key={id}
+                                {suggestions.length > 0 ? (
+                                  <div className="mt-3 flex flex-wrap items-start gap-1.5 text-xs">
+                                    <span className="font-semibold text-muted">Suggestions:</span>
+                                    {suggestions.map((tag) => {
+                                      const evidence = suggestionEvidenceLabel(
+                                        tagEvidenceByTag[tag.id],
+                                      );
+                                      return (
+                                        <span
+                                          className="inline-flex max-w-full flex-col items-start gap-0.5"
+                                          key={tag.id}
                                         >
-                                          matching import
-                                        </Link>
-                                      ))}
-                                    </p>
-                                  ) : null}
-                                  {row.near_candidates.length > 0 ? (
-                                    <ul className="mt-2 space-y-1 text-xs text-muted">
-                                      {row.near_candidates.map((candidate) => (
-                                        <li key={`${candidate.candidate_id}-${candidate.source}`}>
-                                          {candidate.transaction_date} · {candidate.amount} ·{" "}
-                                          {candidate.description} · {candidate.reasons.join(", ")} ·{" "}
-                                          {Math.round(candidate.similarity * 100)}%
-                                          {candidate.import_id ? (
-                                            <>
-                                              {" "}
-                                              ·{" "}
-                                              <Link
-                                                className="font-semibold text-accent-text underline underline-offset-4"
-                                                href={`/imports/${candidate.import_id}`}
-                                              >
-                                                view import
-                                              </Link>
-                                            </>
+                                          <button
+                                            className="max-w-full rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold break-words text-suggestion-ink disabled:opacity-60"
+                                            disabled={busy}
+                                            onClick={() => addTag(row, tag.id)}
+                                            type="button"
+                                          >
+                                            Add {tag.display_name}
+                                          </button>
+                                          {evidence ? (
+                                            <span className="text-[10px] leading-4 font-medium text-muted">
+                                              {evidence}
+                                            </span>
                                           ) : null}
-                                        </li>
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                ) : null}
+
+                                {missingSelected.length > 0 ? (
+                                  <p className="mt-2 text-xs font-semibold text-warning-ink">
+                                    A selected tag is no longer available. Remove it or choose
+                                    another before committing.
+                                  </p>
+                                ) : null}
+
+                                <label className="mt-3 grid max-w-[16rem] gap-1 text-xs font-semibold text-ink">
+                                  Choose another tag
+                                  <select
+                                    className="w-full rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
+                                    disabled={busy}
+                                    onChange={(event) => {
+                                      if (event.target.value) addTag(row, event.target.value);
+                                      event.target.value = "";
+                                    }}
+                                    value=""
+                                  >
+                                    <option value="">Select a tag…</option>
+                                    {tags
+                                      .filter(
+                                        (tag) =>
+                                          !tag.is_archived &&
+                                          !row.selected_tag_ids.includes(tag.id),
+                                      )
+                                      .map((tag) => (
+                                        <option key={tag.id} value={tag.id}>
+                                          {tag.display_name}
+                                        </option>
                                       ))}
-                                      {row.near_candidate_total > row.near_candidates.length ? (
-                                        <li>
-                                          {row.near_candidate_total - row.near_candidates.length}{" "}
-                                          more candidate(s)
-                                        </li>
-                                      ) : null}
-                                    </ul>
+                                  </select>
+                                </label>
+
+                                <form
+                                  action={async (formData) => {
+                                    const result = await createMerchantTagAction(formData);
+                                    if (!result.ok || !result.value) {
+                                      setMessage({ tone: "error", text: result.message });
+                                      return;
+                                    }
+                                    setTagList((current) =>
+                                      current.some((tag) => tag.id === result.value!.id)
+                                        ? current
+                                        : [...current, result.value!],
+                                    );
+                                    addTag(row, result.value.id);
+                                  }}
+                                  className="mt-3 flex flex-wrap items-end gap-2"
+                                >
+                                  <label className="grid min-w-[10rem] flex-1 gap-1 text-xs font-semibold text-ink">
+                                    New tag
+                                    <input
+                                      aria-label={`New tag name for row ${rowNumber}`}
+                                      className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
+                                      disabled={busy}
+                                      name="display_name"
+                                      placeholder="e.g. Landlord"
+                                      required
+                                    />
+                                  </label>
+                                  <button
+                                    aria-label={`Create and add a tag for row ${rowNumber}`}
+                                    className="w-fit rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
+                                    disabled={busy}
+                                    type="submit"
+                                  >
+                                    Create and add
+                                  </button>
+                                </form>
+                              </section>
+
+                              <section
+                                aria-label={`Row ${rowNumber} category classification`}
+                                className="rounded-xl border border-line bg-surface p-3"
+                              >
+                                <h3 className="text-xs font-semibold tracking-[0.12em] text-muted uppercase">
+                                  Category
+                                </h3>
+                                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+                                  <span
+                                    className={
+                                      row.selected_category_id === null
+                                        ? "rounded-full border border-warning-line bg-surface px-2 py-1 font-semibold text-ink"
+                                        : row.category_decided
+                                          ? "rounded-full border border-line bg-page px-2 py-1 font-semibold text-ink"
+                                          : "rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold text-suggestion-ink"
+                                    }
+                                  >
+                                    {categoryLabel(row)}
+                                  </span>
+                                  {!row.category_decided && row.selected_category_id !== null ? (
+                                    <>
+                                      <span className="font-semibold text-suggestion-ink">
+                                        {categoryEvidence
+                                          ? `Evidence: ${categoryEvidence}`
+                                          : "Suggested from your history or alias"}
+                                      </span>
+                                      <span className="font-semibold text-muted">
+                                        Not confirmed
+                                      </span>
+                                    </>
+                                  ) : null}
+                                  {row.category_decided && row.selected_category_id !== null ? (
+                                    <span className="font-semibold text-muted">
+                                      Saved for import
+                                    </span>
+                                  ) : null}
+                                  {!row.category_decided && row.selected_category_id === null ? (
+                                    <span className="font-semibold text-muted">
+                                      No category evidence
+                                    </span>
+                                  ) : null}
+                                  {row.category_decided && row.selected_category_id === null ? (
+                                    <span className="font-semibold text-muted">Cleared</span>
+                                  ) : null}
+                                  {categoryMissing ? (
+                                    <span className="font-semibold text-warning-ink">
+                                      Unavailable — choose again or clear
+                                    </span>
                                   ) : null}
                                 </div>
-                              ) : null}
-
-                              {row.within_file_group && row.within_file_state === "pending" ? (
-                                <div className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm">
-                                  <p className="font-semibold text-warning-ink">
-                                    This row repeats within the file. Decide the group before
-                                    committing.
+                                {row.suggested_category_id !== null &&
+                                !row.category_decided &&
+                                suggestionAvailable &&
+                                canCategorise ? (
+                                  <button
+                                    aria-label={`Accept ${suggestionName} for row ${rowNumber}`}
+                                    className="mt-2 w-fit rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1.5 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                                    disabled={busy || categoriesUnavailable || mutationBlocked}
+                                    onClick={() => acceptSuggestion(row)}
+                                    type="button"
+                                  >
+                                    Accept {suggestionName}
+                                  </button>
+                                ) : null}
+                                {row.suggested_category_id !== null &&
+                                !row.category_decided &&
+                                !suggestionAvailable &&
+                                !categoriesUnavailable ? (
+                                  <p className="mt-2 text-xs font-semibold text-warning-ink">
+                                    Suggestion unavailable — choose a category
                                   </p>
-                                  <div className="mt-2 flex flex-wrap gap-2">
+                                ) : null}
+                                <select
+                                  aria-label={`Category for row ${rowNumber}`}
+                                  className="mt-3 w-full max-w-[18rem] rounded-lg border border-line bg-page px-2 py-1.5 text-xs font-normal text-ink"
+                                  disabled={busy || categoriesUnavailable}
+                                  onChange={(event) => {
+                                    if (event.target.value) {
+                                      changeCategory(row, event.target.value);
+                                    }
+                                  }}
+                                  value={row.selected_category_id ?? ""}
+                                >
+                                  <option value="" disabled>
+                                    Choose a category…
+                                  </option>
+                                  {selectedCategory ? (
+                                    <option value={selectedCategory.id}>
+                                      {selectedCategory.display_name} ({selectedCategory.kind})
+                                      {selectedCategory.is_archived ? " — archived" : ""}
+                                    </option>
+                                  ) : null}
+                                  {categoryMissing ? (
+                                    <option value={row.selected_category_id!}>
+                                      Unavailable category
+                                    </option>
+                                  ) : null}
+                                  {assignableCategories.map((category) => (
+                                    <option key={category.id} value={category.id}>
+                                      {category.display_name} ({category.kind})
+                                    </option>
+                                  ))}
+                                </select>
+                                {assignableCategories.length === 0 && !categoriesUnavailable ? (
+                                  <p className="mt-2 text-xs font-semibold text-muted">
+                                    No assignable categories are available. Create one below.
+                                  </p>
+                                ) : null}
+                                <div className="mt-2 flex flex-wrap gap-2">
+                                  <button
+                                    className="rounded-full border border-line px-2 py-1 text-xs font-bold text-ink disabled:opacity-60"
+                                    disabled={
+                                      busy ||
+                                      categoriesUnavailable ||
+                                      row.selected_category_id === null
+                                    }
+                                    onClick={() => clearCategory(row)}
+                                    type="button"
+                                  >
+                                    Clear
+                                  </button>
+                                  {row.category_decided ? (
                                     <button
-                                      className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
-                                      disabled={busy}
-                                      onClick={() => groupDecision(row, "keep_all")}
+                                      className="rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                                      disabled={busy || categoriesUnavailable}
+                                      onClick={() => restoreSuggestedCategory(row)}
                                       type="button"
                                     >
-                                      Keep all in group
+                                      Restore suggestion
                                     </button>
-                                    <button
-                                      className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
-                                      disabled={busy}
-                                      onClick={() => groupDecision(row, "skip_all")}
-                                      type="button"
-                                    >
-                                      Skip all in group
-                                    </button>
-                                    <button
-                                      className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
-                                      disabled={busy}
-                                      onClick={() => toggleSkip(row)}
-                                      type="button"
-                                    >
-                                      Skip this row only
-                                    </button>
-                                  </div>
+                                  ) : null}
                                 </div>
-                              ) : null}
+                                <form
+                                  action={async (formData) => {
+                                    const result = await createCategoryAction(formData);
+                                    if (!result.ok || !result.value) {
+                                      setMessage({ tone: "error", text: result.message });
+                                      return;
+                                    }
+                                    setCategoryList((current) =>
+                                      current.some((category) => category.id === result.value!.id)
+                                        ? current
+                                        : [...current, result.value!],
+                                    );
+                                    changeCategory(row, result.value.id);
+                                  }}
+                                  className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_auto] sm:items-end"
+                                >
+                                  <label className="grid min-w-0 gap-1 text-xs font-semibold text-ink">
+                                    New category
+                                    <input
+                                      aria-label={`New category name for row ${rowNumber}`}
+                                      className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
+                                      disabled={busy || categoriesUnavailable}
+                                      name="display_name"
+                                      placeholder="e.g. Pet care"
+                                      required
+                                    />
+                                  </label>
+                                  <label className="grid min-w-0 gap-1 text-xs font-semibold text-ink">
+                                    Kind
+                                    <select
+                                      aria-label={`New category kind for row ${rowNumber}`}
+                                      className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
+                                      defaultValue={
+                                        row.amount !== null &&
+                                        !row.amount.startsWith("-") &&
+                                        /[1-9]/.test(row.amount)
+                                          ? "Income"
+                                          : "Expense"
+                                      }
+                                      disabled={busy || categoriesUnavailable}
+                                      name="kind"
+                                    >
+                                      <option value="Expense">Expense</option>
+                                      <option value="Income">Income</option>
+                                      <option value="Transfer">Transfer</option>
+                                      <option value="Excluded">Excluded</option>
+                                    </select>
+                                  </label>
+                                  <button
+                                    aria-label={`Create and add a category for row ${rowNumber}`}
+                                    className="w-fit rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
+                                    disabled={busy || categoriesUnavailable}
+                                    type="submit"
+                                  >
+                                    Create and add
+                                  </button>
+                                </form>
+                              </section>
                             </div>
-                          </div>
-                        </td>
-                      </tr>
+                            <div className="mt-4 grid gap-4 border-t border-line pt-4 lg:grid-cols-2">
+                              <div>
+                                <p className="text-xs font-semibold tracking-[0.12em] text-muted uppercase">
+                                  Source values · physical line {row.source_line}
+                                </p>
+                                <dl className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
+                                  {Object.entries(row.raw_values)
+                                    .filter(([, value]) => value !== null && value !== "")
+                                    .map(([name, value]) => (
+                                      <div className="break-words" key={name}>
+                                        <dt className="inline font-semibold">{name}: </dt>
+                                        <dd className="inline font-mono">{value}</dd>
+                                      </div>
+                                    ))}
+                                </dl>
+                              </div>
+
+                              <div className="space-y-3">
+                                {row.duplicate_reasons.length > 0 ? (
+                                  <div className="rounded-xl border border-line bg-surface p-3 text-sm">
+                                    <p className="font-semibold text-ink">
+                                      {suppressed(row)
+                                        ? "Matches an existing occurrence"
+                                        : "Possible duplicate warning"}
+                                    </p>
+                                    <p className="mt-1 text-muted">
+                                      {row.duplicate_reasons.join(" · ")}
+                                    </p>
+                                    {row.matching_import_ids.length > 0 ? (
+                                      <p className="mt-1 flex flex-wrap gap-2 text-xs">
+                                        {row.matching_import_ids.map((id) => (
+                                          <Link
+                                            className="font-semibold text-accent-text underline underline-offset-4"
+                                            href={`/imports/${id}`}
+                                            key={id}
+                                          >
+                                            matching import
+                                          </Link>
+                                        ))}
+                                      </p>
+                                    ) : null}
+                                    {row.near_candidates.length > 0 ? (
+                                      <ul className="mt-2 space-y-1 text-xs text-muted">
+                                        {row.near_candidates.map((candidate) => (
+                                          <li key={`${candidate.candidate_id}-${candidate.source}`}>
+                                            {candidate.transaction_date} · {candidate.amount} ·{" "}
+                                            {candidate.description} · {candidate.reasons.join(", ")}{" "}
+                                            · {Math.round(candidate.similarity * 100)}%
+                                            {candidate.import_id ? (
+                                              <>
+                                                {" "}
+                                                ·{" "}
+                                                <Link
+                                                  className="font-semibold text-accent-text underline underline-offset-4"
+                                                  href={`/imports/${candidate.import_id}`}
+                                                >
+                                                  view import
+                                                </Link>
+                                              </>
+                                            ) : null}
+                                          </li>
+                                        ))}
+                                        {row.near_candidate_total > row.near_candidates.length ? (
+                                          <li>
+                                            {row.near_candidate_total - row.near_candidates.length}{" "}
+                                            more candidate(s)
+                                          </li>
+                                        ) : null}
+                                      </ul>
+                                    ) : null}
+                                  </div>
+                                ) : null}
+
+                                {row.within_file_group && row.within_file_state === "pending" ? (
+                                  <div className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm">
+                                    <p className="font-semibold text-warning-ink">
+                                      This row repeats within the file. Decide the group before
+                                      committing.
+                                    </p>
+                                    <div className="mt-2 flex flex-wrap gap-2">
+                                      <button
+                                        className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
+                                        disabled={busy}
+                                        onClick={() => groupDecision(row, "keep_all")}
+                                        type="button"
+                                      >
+                                        Keep all in group
+                                      </button>
+                                      <button
+                                        className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
+                                        disabled={busy}
+                                        onClick={() => groupDecision(row, "skip_all")}
+                                        type="button"
+                                      >
+                                        Skip all in group
+                                      </button>
+                                      <button
+                                        className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
+                                        disabled={busy}
+                                        onClick={() => toggleSkip(row)}
+                                        type="button"
+                                      >
+                                        Skip this row only
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : null}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      ) : null}
                     </Fragment>
                   );
                 })}

@@ -95,13 +95,11 @@ public sealed class TransactionStore(IDbContextFactory<ArgusDbContext> contextFa
         }
 
         IReadOnlyList<(Guid Id, string DisplayName, string[] Tokens)> activeTags = await LoadActiveTagsAsync(context, customerId, cancellationToken);
-        string[] merchantKeys = rows
-            .Select(row => MerchantKey.FromDescription(row.NormalizedDescription))
-            .Where(key => key is not null)
-            .Select(key => key!)
+        string[] normalizedDescriptions = rows
+            .Select(row => row.NormalizedDescription)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        SuggestionData suggestionData = await SuggestionLoader.LoadAsync(context, customerId, merchantKeys, cancellationToken);
+        SuggestionData suggestionData = await SuggestionLoader.LoadAsync(context, customerId, normalizedDescriptions, cancellationToken);
         (Guid Id, string[] Tokens)[] tagInputs = activeTags.Select(tag => (tag.Id, tag.Tokens)).ToArray();
         Dictionary<Guid, (Guid Id, string DisplayName, string[] Tokens)> tagsById = activeTags.ToDictionary(tag => tag.Id);
 
@@ -250,11 +248,10 @@ public sealed class TransactionStore(IDbContextFactory<ArgusDbContext> contextFa
 
         var row = rows[0];
         var activeTags = await LoadActiveTagsAsync(context, customerId, cancellationToken);
-        string? merchantKey = MerchantKey.FromDescription(row.NormalizedDescription);
         SuggestionData suggestionData = await SuggestionLoader.LoadAsync(
             context,
             customerId,
-            merchantKey is null ? [] : [merchantKey],
+            [row.NormalizedDescription],
             cancellationToken);
         SuggestionResult suggestion = MerchantSuggestions.Build(
             row.NormalizedDescription,

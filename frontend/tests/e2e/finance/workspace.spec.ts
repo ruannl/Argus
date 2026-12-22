@@ -801,7 +801,7 @@ for (const theme of ["light", "dark"]) {
           await expect(page.getByText("Blocks import", { exact: true })).toBeVisible();
           await expect(page.getByRole("button", { name: "Commit import" })).toBeDisabled();
           await expect(page.getByText("Suggested · Alias match")).toBeVisible();
-          await expect(page.getByText("Matched tag name in description")).toBeVisible();
+          await expect(page.getByText("1 suggested")).toBeVisible();
           const pages = page.getByRole("navigation", { name: "Review pages" });
           const rowsTable = page.getByRole("table", { name: "Import review rows" });
           expect(await pages.evaluate((node) => node.getBoundingClientRect().top)).toBeLessThan(
@@ -821,7 +821,7 @@ for (const theme of ["light", "dark"]) {
               const frame = document
                 .querySelector('table[aria-label="Import review rows"]')
                 ?.closest(".finance-table-frame");
-              const quick = document.querySelector('section[aria-label="Quick category"]');
+              const quick = document.querySelector('nav[aria-label="Review pages"]');
               if (!frame || !quick) return false;
               const frameRect = frame.getBoundingClientRect();
               const quickRect = quick.getBoundingClientRect();

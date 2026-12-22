@@ -240,6 +240,30 @@
 > or telemetry, travels only in a bounded POST request body, and is discarded
 > when the page reloads. Filtering is read-only and changes no decision,
 > validation, duplicate, count or commit semantics.
+>
+> **Review category-creation and merchant-family suggestion amendment
+> (2026-12-22, operator-directed):** The import review Category column can
+> create a new active category (name and kind) and assign it to that row
+> immediately, alongside the existing tag creation form; the created category
+> is an ordinary category editable in Settings. Category suggestions still use
+> explicit aliases and the customer's confirmed category history, with the
+> exact merchant key first. When the exact key has no category, the customer's
+> confirmed categories for a similar merchant family (the same significant
+> leading merchant token, or a compound brand suffix such as Spar/SuperSpar,
+> excluding generic banking words) can supply an advisory history suggestion
+> with its matching counts. The most frequent category wins with deterministic
+> ties. Suggestions are never applied automatically, unconfirmed categories
+> never feed history, and there is no cross-customer learning or global
+> merchant dictionary.
+>
+> **Import-review classification layout amendment (2026-12-22,
+> operator-directed):** The import review removes the standalone Quick
+> category panel, its row-selection column and the row-level quick chooser.
+> The table keeps compact summaries in the Tags and Category columns, while
+> the full tag suggestions, category selection, Clear/Restore controls and
+> inline tag/category creation live in an expanded Classify panel for each
+> row. Suggestions remain advisory and row-scoped; there is no bulk category
+> assignment in import review.
 
 ## 1. Executive summary
 

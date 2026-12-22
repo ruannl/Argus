@@ -242,11 +242,18 @@ only. The original filename is not displayed in the UI.
    overridden. Tag suggestions are unselected and combine the customer's
    active tag names, explicit aliases, and the customer's own historical tag
    choices for the generated merchant key; exact tokens rank before truncated
-   prefixes. When a category is determined from the customer's aliases or
-   confirmed history, the review preselects it as an unconfirmed default. The
-   customer can change or clear it before commit. A deliberate review decision
-   is confirmed at commit; an untouched suggestion stays unconfirmed and can be
-   changed or deferred in Transactions after import.
+   prefixes. Category suggestions use explicit aliases first, then confirmed
+   category history for the exact merchant key, and when that key has no
+   category, a bounded fallback from confirmed history for a similar merchant
+   family (same leading merchant token or compound brand suffix such as
+   Woolworths or Spar/SuperSpar). When a category is determined from the
+   customer's aliases or confirmed history, the review preselects it as an
+   unconfirmed default. The table keeps compact tag/category summaries; open
+   Classify on a row to see suggestions, change or clear its category, manage
+   tags, or create a new tag or category and assign it immediately. The
+   customer can change or clear the selection before commit. A deliberate
+   review decision is confirmed at commit; an untouched suggestion stays
+   unconfirmed and can be changed or deferred in Transactions after import.
 4. **Refresh** recomputes duplicate state under the account lock. It preserves
    skips and selected tag IDs, but resets overrides and group decisions that
    depend on changed duplicate state; the customer must renew confirmation.

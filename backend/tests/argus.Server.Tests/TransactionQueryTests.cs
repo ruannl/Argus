@@ -521,6 +521,53 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
     }
 
     [Fact]
+    public async Task ConfirmedCategoryHistorySuggestsForSimilarMerchantFamilies()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var categories = await ListCategoriesAsync(session);
+        Guid groceriesId = categories.Single(category => category.GetProperty("display_name").GetString() == "Groceries").GetProperty("id").GetGuid();
+        Guid travelId = categories.Single(category => category.GetProperty("display_name").GetString() == "Travel").GetProperty("id").GetGuid();
+        Guid systemId = categories.Single(category => category.GetProperty("is_system").GetBoolean()).GetProperty("id").GetGuid();
+        Guid statementId = await SeedStatementAsync(customerId, accountId);
+
+        await SeedTransactionAsync(customerId, accountId, statementId, groceriesId, new DateOnly(2024, 5, 1), "WOOLWORTHS 410586*6466 22 AUG", -100m, 1);
+        await SeedTransactionAsync(customerId, accountId, statementId, groceriesId, new DateOnly(2024, 5, 2), "WOOLWORTHS ROSEBANK", -80m, 2);
+        await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 5, 3), "WOOLWORTHS SYSTEM ROW", -50m, 3);
+        await SeedTransactionAsync(customerId, accountId, statementId, groceriesId, new DateOnly(2024, 5, 4), "SUPERSPAR MENLYN MA", -70m, 4);
+        await SeedTransactionAsync(customerId, accountId, statementId, travelId, new DateOnly(2024, 5, 5), "CARD PURCHASE ONE", -40m, 5);
+
+        Guid woolworthsRow = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 6, 1), "WOOLWORTHS FOOD MENLYN", -50m, 6);
+        Guid sparRow = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 6, 2), "SPAR DELY ROAD", -30m, 7);
+        Guid sparklesRow = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 6, 3), "SPARKLES STATIONERY", -20m, 8);
+        Guid woolworthsXRow = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 6, 4), "WOOLWORTHSX FOOD", -18m, 9);
+        Guid genericCardRow = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 6, 5), "CARD PAYMENT OTHER MERCHANT", -16m, 10);
+
+        var woolworths = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{woolworthsRow}", session: session)));
+        Assert.Equal(groceriesId, woolworths.GetProperty("suggested_category").GetProperty("id").GetGuid());
+        JsonElement woolworthsEvidence = woolworths.GetProperty("suggested_category_evidence");
+        Assert.Equal("history", woolworthsEvidence.GetProperty("kind").GetString());
+        Assert.Equal(2, woolworthsEvidence.GetProperty("used_count").GetInt32());
+        Assert.Equal(2, woolworthsEvidence.GetProperty("total_count").GetInt32());
+
+        var spar = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{sparRow}", session: session)));
+        Assert.Equal(groceriesId, spar.GetProperty("suggested_category").GetProperty("id").GetGuid());
+        JsonElement sparEvidence = spar.GetProperty("suggested_category_evidence");
+        Assert.Equal("history", sparEvidence.GetProperty("kind").GetString());
+        Assert.Equal(1, sparEvidence.GetProperty("used_count").GetInt32());
+        Assert.Equal(1, sparEvidence.GetProperty("total_count").GetInt32());
+
+        var sparkles = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{sparklesRow}", session: session)));
+        Assert.Equal(JsonValueKind.Null, sparkles.GetProperty("suggested_category").ValueKind);
+
+        var woolworthsX = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{woolworthsXRow}", session: session)));
+        Assert.Equal(JsonValueKind.Null, woolworthsX.GetProperty("suggested_category").ValueKind);
+
+        var genericCard = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{genericCardRow}", session: session)));
+        Assert.Equal(JsonValueKind.Null, genericCard.GetProperty("suggested_category").ValueKind);
+    }
+
+    [Fact]
     public async Task PageIncludesAtMostThreeUnassignedSuggestedTagsPerRow()
     {
         var (session, customerId) = await NewCustomerAsync();

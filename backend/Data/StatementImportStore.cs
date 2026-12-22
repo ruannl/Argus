@@ -1349,14 +1349,12 @@ public sealed class StatementImportStore
         }
 
         var activeTags = await LoadActiveTagsAsync(context, customerId, cancellationToken);
-        string[] merchantKeys = snapshots
-            .Select(snapshot => MerchantKey.FromDescription(snapshot.Row.NormalizedDescription))
-            .Where(key => key is not null)
-            .Select(key => key!)
+        string[] normalizedDescriptions = snapshots
+            .Select(snapshot => snapshot.Row.NormalizedDescription)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
         SuggestionData suggestions = await SuggestionLoader.LoadAsync(
-            context, customerId, merchantKeys, cancellationToken);
+            context, customerId, normalizedDescriptions, cancellationToken);
         foreach (var snapshot in snapshots)
         {
             SuggestionResult result = MerchantSuggestions.Build(

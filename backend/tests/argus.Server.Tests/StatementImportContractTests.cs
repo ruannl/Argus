@@ -2499,6 +2499,62 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
     }
 
     [Fact]
+    public async Task ReviewCategorySuggestionUsesSimilarConfirmedMerchantHistory()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var categoriesBody = await BodyAsync(await SendAsync(Get("/v1/finance/categories", session: session)));
+        Guid groceriesId = categoriesBody.GetProperty("categories").EnumerateArray()
+            .First(item => item.GetProperty("display_name").GetString() == "Groceries")
+            .GetProperty("id").GetGuid();
+        var header = "one\ntwo\nthree\nfour\nfive\nsix\nDate,Amount,Balance,Description\n";
+
+        Guid statementId = Guid.NewGuid();
+        await ExecuteSqlAsync($"""
+            INSERT INTO statement_imports (
+                id, customer_id, financial_account_id, source_type, statement_label,
+                statement_fingerprint, start_date, end_date, created_at, updated_at)
+            VALUES (
+                '{statementId}', '{customerId}', '{accountId}', 'csv', 'History',
+                'similar-history-fingerprint', DATE '2024-01-01', DATE '2024-01-31', NOW(), NOW());
+            INSERT INTO transactions (
+                id, customer_id, financial_account_id, statement_import_id, transaction_date,
+                description, normalized_description, amount, category_id, category_confirmed,
+                source_type, source_row_number, identity_key, occurrence_index, created_at, updated_at)
+            VALUES
+                ('{Guid.NewGuid()}', '{customerId}', '{accountId}', '{statementId}', DATE '2024-01-05',
+                 'WOOLWORTHS 410586*6466 22 AUG', 'woolworths 410586*6466 22 aug', -10.00, '{groceriesId}', TRUE,
+                 'csv', 1, 'similar-history-woolworths', 1, NOW(), NOW()),
+                ('{Guid.NewGuid()}', '{customerId}', '{accountId}', '{statementId}', DATE '2024-01-06',
+                 'SUPERSPAR MENLYN MA', 'superspar menlyn ma', -12.00, '{groceriesId}', TRUE,
+                 'csv', 2, 'similar-history-spar', 1, NOW(), NOW());
+            """);
+
+        var review = await PrepareAsync(
+            session,
+            accountId,
+            Encoding.UTF8.GetBytes(header +
+                "2025/02/01,-11.00,0.00,WOOLWORTHS FOOD MENLYN\n" +
+                "2025/02/02,-13.00,0.00,SPAR DELY ROAD\n"),
+            new DateOnly(2025, 2, 1),
+            new DateOnly(2025, 2, 28));
+
+        var reviewRows = Rows(review);
+        Assert.Equal(2, reviewRows.Length);
+        Assert.All(reviewRows, row =>
+        {
+            Assert.Equal(groceriesId, row.GetProperty("suggested_category_id").GetGuid());
+            Assert.Equal(groceriesId, row.GetProperty("selected_category_id").GetGuid());
+            Assert.False(row.GetProperty("category_decided").GetBoolean());
+            JsonElement evidence = row.GetProperty("suggested_category_evidence");
+            Assert.Equal("history", evidence.GetProperty("kind").GetString());
+            Assert.Equal(1, evidence.GetProperty("used_count").GetInt32());
+            Assert.Equal(1, evidence.GetProperty("total_count").GetInt32());
+        });
+        Assert.Equal(2, review.GetProperty("summary").GetProperty("categorised_count").GetInt32());
+    }
+
+    [Fact]
     public async Task UnconfirmedCategoryHistoryDoesNotFeedSuggestionsUntilConfirmed()
     {
         var (session, customerId) = await NewCustomerAsync();
