@@ -76,7 +76,7 @@ labels("salary_cycles", "list preview confirm remove");
 labels("action.salary_cycles", "load preview confirm remove");
 labels(
   "transactions",
-  "query current update prepare_operation operation_status apply_operation abandon_operation",
+  "query health current update prepare_operation operation_status apply_operation abandon_operation",
 );
 labels("action.transactions", "query load load_operation save prepare apply abandon");
 labels("route", "auth.get auth.post imports.upload");
