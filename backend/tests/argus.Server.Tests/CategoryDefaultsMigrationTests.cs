@@ -306,6 +306,339 @@ public sealed class CategoryDefaultsMigrationTests
         }
     }
 
+    private static readonly (string Name, string Kind, int SortOrder)[] _standardizedDefaults =
+    [
+        ("Groceries", "Expense", 1),
+        ("Dining out", "Expense", 2),
+        ("Transport", "Expense", 3),
+        ("Housing", "Expense", 4),
+        ("Utilities", "Expense", 5),
+        ("Health", "Expense", 6),
+        ("Insurance", "Expense", 7),
+        ("Education", "Expense", 8),
+        ("Shopping", "Expense", 9),
+        ("Entertainment", "Expense", 10),
+        ("Subscriptions", "Expense", 11),
+        ("Travel", "Expense", 12),
+        ("Fees and charges", "Expense", 13),
+        ("Other expenses", "Expense", 14),
+        ("Salary", "Income", 15),
+        ("Other income", "Income", 16),
+        ("Transfers", "Transfer", 17),
+        ("Excluded", "Excluded", 18),
+    ];
+
+    [Fact]
+    public async Task RevisionMigrationUpdatesUntouchedDefaultsAndPreservesCustomizationsAndReferences()
+    {
+        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
+        string schema = "category_revision_" + Guid.NewGuid().ToString("N");
+        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
+        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        try
+        {
+            string ownerUrl = DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema);
+            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.DefaultCategoryBackfillEfId);
+            await using NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
+
+            (Guid customerA, Dictionary<string, Guid> defaultsA) =
+                await InsertDefaultsCustomerAsync(connection, "revision-a@example.test", _standardizedDefaults);
+            (Guid customerB, Dictionary<string, Guid> defaultsB) =
+                await InsertDefaultsCustomerAsync(connection, "revision-b@example.test", _standardizedDefaults);
+            (Guid customerC, Dictionary<string, Guid> defaultsC) =
+                await InsertDefaultsCustomerAsync(connection, "revision-c@example.test", _legacyDefaults);
+            Guid customerD = await InsertUnseededCustomerAsync(connection, "revision-d@example.test");
+
+            Guid accountId = Guid.NewGuid();
+            Guid statementId = Guid.NewGuid();
+            Guid housingTransaction = Guid.NewGuid();
+            Guid transportTransaction = Guid.NewGuid();
+            Guid insuranceTransaction = Guid.NewGuid();
+            Guid shoppingTransaction = Guid.NewGuid();
+            Guid aliasId = Guid.NewGuid();
+            Guid tagId = Guid.NewGuid();
+            Guid groupId = Guid.NewGuid();
+            Guid customRatesA = Guid.NewGuid();
+            await PersistenceTestSupport.ExecuteAsync(connection, $"""
+                INSERT INTO financial_accounts (id, customer_id, display_name, currency, created_at, updated_at)
+                VALUES ('{accountId}', '{customerA}', 'Cheque', 'ZAR', NOW(), NOW());
+                INSERT INTO statement_imports (
+                    id, customer_id, financial_account_id, source_type, statement_label,
+                    statement_fingerprint, start_date, end_date, created_at, updated_at)
+                VALUES (
+                    '{statementId}', '{customerA}', '{accountId}', 'generic_csv', 'Old statement',
+                    'revision-fingerprint', DATE '2025-01-01', DATE '2025-01-31', NOW(), NOW());
+                INSERT INTO transactions (
+                    id, customer_id, financial_account_id, statement_import_id, transaction_date,
+                    description, normalized_description, amount, category_id, source_type,
+                    source_row_number, identity_key, version, category_confirmed, created_at, updated_at)
+                VALUES
+                    ('{housingTransaction}', '{customerA}', '{accountId}', '{statementId}', DATE '2025-01-05',
+                     'Rent debit', 'rent debit', -100.00, '{defaultsA["Housing"]}', 'generic_csv',
+                     1, 'revision-housing-key', 1, TRUE, TIMESTAMPTZ '2020-01-01', TIMESTAMPTZ '2020-01-01'),
+                    ('{transportTransaction}', '{customerA}', '{accountId}', '{statementId}', DATE '2025-01-06',
+                     'Fuel debit', 'fuel debit', -50.00, '{defaultsA["Transport"]}', 'generic_csv',
+                     2, 'revision-transport-key', 1, TRUE, TIMESTAMPTZ '2020-01-01', TIMESTAMPTZ '2020-01-01'),
+                    ('{insuranceTransaction}', '{customerA}', '{accountId}', '{statementId}', DATE '2025-01-07',
+                     'Insurance debit', 'insurance debit', -30.00, '{defaultsA["Insurance"]}', 'generic_csv',
+                     3, 'revision-insurance-key', 1, TRUE, TIMESTAMPTZ '2020-01-01', TIMESTAMPTZ '2020-01-01'),
+                    ('{shoppingTransaction}', '{customerA}', '{accountId}', '{statementId}', DATE '2025-01-08',
+                     'Shopping debit', 'shopping debit', -20.00, '{defaultsA["Shopping"]}', 'generic_csv',
+                     4, 'revision-shopping-key', 1, TRUE, TIMESTAMPTZ '2020-01-01', TIMESTAMPTZ '2020-01-01');
+                INSERT INTO merchant_tags (id, customer_id, display_name, normalized_name, created_at, updated_at)
+                VALUES ('{tagId}', '{customerA}', 'Landlord', 'landlord', NOW(), NOW());
+                INSERT INTO merchant_aliases (
+                    id, customer_id, display_alias, normalized_alias, merchant_tag_id, category_id, created_at, updated_at)
+                VALUES ('{aliasId}', '{customerA}', 'Bond payment', 'bond payment', '{tagId}',
+                        '{defaultsA["Housing"]}', NOW(), NOW());
+                INSERT INTO budget_plan_state (customer_id, revision) VALUES ('{customerA}', 1);
+                INSERT INTO category_budget_plans (
+                    customer_id, category_id, category_kind, planned_amount, changed_revision)
+                VALUES ('{customerA}', '{defaultsA["Housing"]}', 'Expense', 4000.00, 1);
+                INSERT INTO categories (
+                    id, customer_id, display_name, normalized_name, kind, is_system, is_default,
+                    is_archived, archived_at, sort_order, created_at, updated_at)
+                VALUES (
+                    '{customRatesA}', '{customerA}', 'Rates and Taxes', 'rates and taxes', 'Expense', FALSE, FALSE,
+                    FALSE, NULL, 100, NOW(), NOW());
+                """);
+
+            // Customer B customizes old defaults and already owns a Housing
+            // group; those choices must survive the revision.
+            Guid customDining = Guid.NewGuid();
+            await PersistenceTestSupport.ExecuteAsync(connection, $"""
+                UPDATE categories SET display_name = 'Supermarket', normalized_name = 'supermarket'
+                WHERE id = '{defaultsB["Groceries"]}';
+                UPDATE categories SET is_archived = TRUE, archived_at = NOW()
+                WHERE id = '{defaultsB["Travel"]}';
+                UPDATE categories SET kind = 'Expense'
+                WHERE id = '{defaultsB["Salary"]}';
+                UPDATE categories SET display_name = 'Home base', normalized_name = 'home base'
+                WHERE id = '{defaultsB["Housing"]}';
+                UPDATE categories SET display_name = 'Eating out', normalized_name = 'eating out'
+                WHERE id = '{defaultsB["Dining out"]}';
+                INSERT INTO categories (
+                    id, customer_id, display_name, normalized_name, kind, is_system, is_default,
+                    is_archived, archived_at, sort_order, created_at, updated_at)
+                VALUES (
+                    '{customDining}', '{customerB}', 'Dining out', 'dining out', 'Expense', FALSE, FALSE,
+                    FALSE, NULL, 100, NOW(), NOW());
+                INSERT INTO category_groups (id, customer_id, display_name, normalized_name, created_at, updated_at)
+                VALUES ('{groupId}', '{customerB}', 'Housing', 'housing', NOW(), NOW());
+                INSERT INTO category_group_state (customer_id, revision, updated_at)
+                VALUES ('{customerB}', 7, NOW());
+                INSERT INTO category_group_memberships (customer_id, category_id, category_kind, group_id, updated_at)
+                VALUES ('{customerB}', '{defaultsB["Utilities"]}', 'Expense', '{groupId}', NOW());
+                """);
+
+            // Customer C has an old legacy seed set; direct legacy mappings
+            // apply and obsolete old defaults are archived rather than deleted.
+            Guid customRatesC = Guid.NewGuid();
+            Guid legacyHousingGroup = Guid.NewGuid();
+            await PersistenceTestSupport.ExecuteAsync(connection, $"""
+                INSERT INTO categories (
+                    id, customer_id, display_name, normalized_name, kind, is_system, is_default,
+                    is_archived, archived_at, sort_order, created_at, updated_at)
+                VALUES (
+                    '{customRatesC}', '{customerC}', 'Rates and Taxes', 'rates and taxes', 'Expense', FALSE, FALSE,
+                    FALSE, NULL, 100, NOW(), NOW());
+                INSERT INTO category_groups (id, customer_id, display_name, normalized_name, created_at, updated_at)
+                VALUES ('{legacyHousingGroup}', '{customerC}', 'Housing', 'housing', NOW(), NOW());
+                INSERT INTO category_group_state (customer_id, revision, updated_at)
+                VALUES ('{customerC}', 3, NOW());
+                INSERT INTO category_group_memberships (customer_id, category_id, category_kind, group_id, updated_at)
+                VALUES ('{customerC}', '{defaultsC["Housing and rent"]}', 'Expense', '{legacyHousingGroup}', NOW());
+                """);
+
+            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.DefaultCategoryRevisionEfId);
+
+            // Customer A takes the new active set while old replaced defaults
+            // stay as archived rows and all references remain attached by id.
+            Assert.Equal(29L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT COUNT(*) FROM categories
+                WHERE customer_id = '{customerA}' AND is_default AND NOT is_system AND NOT is_archived
+                """)));
+            Assert.Equal("Rent / bond repayment,Levies,Utilities,Home maintenance,Fuel,Public transport and rides,Vehicle maintenance,Parking and tolls,Medical aid,Medical insurance,Medical expenses,Short-term insurance,Life and funeral cover,Groceries,Dining out,Clothing,Personal care,Household goods,Education,Entertainment,Subscriptions,Travel,Gifts and donations,Bank fees and charges,Other expenses,Salary,Other income,Transfers,Excluded",
+                (string)(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                    SELECT string_agg(display_name, ',' ORDER BY sort_order, display_name)
+                    FROM categories
+                    WHERE customer_id = '{customerA}' AND is_default AND NOT is_system AND NOT is_archived
+                    """))!);
+            Assert.Equal(defaultsA["Housing"], (Guid)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT id FROM categories WHERE customer_id = '{customerA}' AND normalized_name = 'rent / bond repayment'"))!);
+            Assert.Equal(defaultsA["Health"], (Guid)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT id FROM categories WHERE customer_id = '{customerA}' AND normalized_name = 'medical expenses'"))!);
+            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT is_archived AND archived_at IS NOT NULL
+                FROM categories WHERE customer_id = '{customerA}' AND id = '{defaultsA["Transport"]}'
+                """))!);
+            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT is_archived AND archived_at IS NOT NULL
+                FROM categories WHERE customer_id = '{customerA}' AND id = '{defaultsA["Insurance"]}'
+                """))!);
+            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT is_archived AND archived_at IS NOT NULL
+                FROM categories WHERE customer_id = '{customerA}' AND id = '{defaultsA["Shopping"]}'
+                """))!);
+            Assert.False((bool)(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT EXISTS (
+                    SELECT 1 FROM categories
+                    WHERE customer_id = '{customerA}' AND normalized_name = 'rates and taxes' AND is_default)
+                """))!);
+            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT NOT is_default FROM categories
+                WHERE customer_id = '{customerA}' AND id = '{customRatesA}'
+                """))!);
+            Assert.Equal(defaultsA["Housing"], (Guid)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT category_id FROM transactions WHERE id = '{housingTransaction}'"))!);
+            Assert.Equal(defaultsA["Transport"], (Guid)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT category_id FROM transactions WHERE id = '{transportTransaction}'"))!);
+            Assert.Equal(defaultsA["Insurance"], (Guid)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT category_id FROM transactions WHERE id = '{insuranceTransaction}'"))!);
+            Assert.Equal(defaultsA["Shopping"], (Guid)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT category_id FROM transactions WHERE id = '{shoppingTransaction}'"))!);
+            Assert.Equal(defaultsA["Housing"], (Guid)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT category_id FROM merchant_aliases WHERE id = '{aliasId}'"))!);
+            Assert.Equal(defaultsA["Housing"], (Guid)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT category_id FROM category_budget_plans WHERE customer_id = '{customerA}'"))!);
+            Assert.Equal(4L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT COUNT(*) FROM category_group_memberships
+                WHERE customer_id = '{customerA}'
+                """)));
+            Assert.Equal(4L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT COUNT(*) FROM category_group_memberships AS membership
+                JOIN category_groups AS groups ON groups.customer_id = membership.customer_id
+                                                AND groups.id = membership.group_id
+                WHERE membership.customer_id = '{customerA}' AND groups.normalized_name = 'housing'
+                """)));
+            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT revision FROM category_group_state WHERE customer_id = '{customerA}'")));
+
+            // Customer B keeps renamed, archived, kind-changed and custom rows,
+            // skips a colliding new default, and keeps the existing Housing
+            // group and its revision untouched.
+            Assert.Equal("Supermarket", (string)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT display_name FROM categories WHERE id = '{defaultsB["Groceries"]}'"))!);
+            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT is_archived FROM categories WHERE id = '{defaultsB["Travel"]}'
+                """))!);
+            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT kind = 'Expense' FROM categories WHERE id = '{defaultsB["Salary"]}'
+                """))!);
+            Assert.Equal("Home base", (string)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT display_name FROM categories WHERE id = '{defaultsB["Housing"]}'"))!);
+            Assert.Equal("Eating out", (string)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT display_name FROM categories WHERE id = '{defaultsB["Dining out"]}'"))!);
+            Assert.Equal("Dining out", (string)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT display_name FROM categories WHERE id = '{customDining}'"))!);
+            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT EXISTS (
+                    SELECT 1 FROM categories
+                    WHERE customer_id = '{customerB}' AND normalized_name = 'rent / bond repayment' AND is_default)
+                """))!);
+            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT COUNT(*) FROM category_groups WHERE customer_id = '{customerB}'
+                """)));
+            Assert.Equal(7L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT revision FROM category_group_state WHERE customer_id = '{customerB}'")));
+            Assert.Equal(groupId, (Guid)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT group_id FROM category_group_memberships WHERE customer_id = '{customerB}' AND category_id = '{defaultsB["Utilities"]}'"))!);
+
+            // Customer C uses the older default names: direct mappings keep
+            // their ids, conflicting custom names win, and obsolete rows are
+            // archived. Its existing Housing group is not replaced or changed.
+            Assert.Equal(defaultsC["Housing and rent"], (Guid)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT id FROM categories WHERE customer_id = '{customerC}' AND normalized_name = 'rent / bond repayment'"))!);
+            Assert.Equal(defaultsC["Dining and takeaways"], (Guid)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT id FROM categories WHERE customer_id = '{customerC}' AND normalized_name = 'dining out'"))!);
+            Assert.Equal(defaultsC["Education and school fees"], (Guid)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT id FROM categories WHERE customer_id = '{customerC}' AND normalized_name = 'education'"))!);
+            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT is_archived FROM categories WHERE id = '{defaultsC["Transport"]}'
+                """))!);
+            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT is_archived FROM categories WHERE id = '{defaultsC["Shopping"]}'
+                """))!);
+            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT NOT is_archived AND display_name = 'Medical expenses'
+                FROM categories WHERE id = '{defaultsC["Health"]}'
+                """))!);
+            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT NOT is_default FROM categories WHERE id = '{customRatesC}'
+                """))!);
+            Assert.Equal(legacyHousingGroup, (Guid)(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT id FROM category_groups WHERE customer_id = '{customerC}' AND normalized_name = 'housing'"))!);
+            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, $"""
+                SELECT COUNT(*) FROM category_group_memberships WHERE customer_id = '{customerC}'
+                """)));
+            Assert.Equal(3L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT revision FROM category_group_state WHERE customer_id = '{customerC}'")));
+
+            // Unseeded customer D is untouched.
+            Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection,
+                $"SELECT COUNT(*) FROM categories WHERE customer_id = '{customerD}'")));
+
+            await using var context = new ArgusDbContext(PersistenceOptions.Build(ownerUrl));
+            Assert.Equal(18, (await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None)).EffectivePrefix);
+        }
+        finally
+        {
+            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+        }
+    }
+
+    private static async Task<(Guid CustomerId, Dictionary<string, Guid> Categories)> InsertDefaultsCustomerAsync(
+        NpgsqlConnection connection,
+        string email,
+        IReadOnlyList<(string Name, string Kind, int SortOrder)> defaults)
+    {
+        (Guid customerId, Dictionary<string, Guid> _) = await InsertSeededCustomerAsync(connection, email);
+        if (defaults.Count == _standardizedDefaults.Length &&
+            defaults.Any(item => item.Name == "Dining out"))
+        {
+            await PersistenceTestSupport.ExecuteAsync(connection, $"""
+                DELETE FROM categories WHERE customer_id = '{customerId}' AND NOT is_system;
+                """);
+            await InsertCategoryRowsAsync(connection, customerId, defaults);
+        }
+
+        return (customerId, await ReadCategoryIdsAsync(connection, customerId));
+    }
+
+    private static async Task InsertCategoryRowsAsync(NpgsqlConnection connection,
+                                                      Guid customerId,
+                                                      IReadOnlyList<(string Name, string Kind, int SortOrder)> defaults)
+    {
+        foreach ((string name, string kind, int sortOrder) in defaults)
+        {
+            await PersistenceTestSupport.ExecuteAsync(connection, $"""
+                INSERT INTO categories (
+                    id, customer_id, display_name, normalized_name, kind, is_system, is_default,
+                    is_archived, archived_at, sort_order, created_at, updated_at)
+                VALUES (
+                    gen_random_uuid(), '{customerId}', '{name}', '{name.ToLowerInvariant()}', '{kind}', FALSE, TRUE,
+                    FALSE, NULL, {sortOrder}, NOW(), NOW());
+                """);
+        }
+    }
+
+    private static async Task<Dictionary<string, Guid>> ReadCategoryIdsAsync(NpgsqlConnection connection,
+                                                                             Guid customerId)
+    {
+        await using NpgsqlCommand command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT display_name, id FROM categories WHERE customer_id = '{customerId}'
+            """;
+        var result = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            result[reader.GetString(0)] = reader.GetGuid(1);
+        }
+
+        return result;
+    }
+
     private static async Task<(Guid CustomerId, Dictionary<string, Guid> Categories)> InsertSeededCustomerAsync(
         NpgsqlConnection connection,
         string email)
