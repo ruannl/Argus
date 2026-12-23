@@ -50,23 +50,73 @@ const groupCategoryIds = {
   fuel: "aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
   parking: "aaaaaaa2-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
   groceries: "aaaaaaa3-aaaa-4aaa-8aaa-aaaaaaaaaaa3",
+  internet: "aaaaaaa4-aaaa-4aaa-8aaa-aaaaaaaaaaa4",
+  phone: "aaaaaaa5-aaaa-4aaa-8aaa-aaaaaaaaaaa5",
+  childcare: "aaaaaaa6-aaaa-4aaa-8aaa-aaaaaaaaaaa6",
+  pets: "aaaaaaa7-aaaa-4aaa-8aaa-aaaaaaaaaaa7",
+  homeSecurity: "aaaaaaa8-aaaa-4aaa-8aaa-aaaaaaaaaaa8",
+  debtRepayments: "aaaaaaa9-aaaa-4aaa-8aaa-aaaaaaaaaaa9",
 };
 
 const groupCategories = [
   { id: groupCategoryIds.fuel, display_name: "Fuel", is_archived: false },
   { id: groupCategoryIds.parking, display_name: "Parking and tolls", is_archived: false },
   { id: groupCategoryIds.groceries, display_name: "Groceries", is_archived: false },
+  { id: groupCategoryIds.internet, display_name: "Internet", is_archived: false },
+  { id: groupCategoryIds.phone, display_name: "Phone / mobile", is_archived: false },
+  { id: groupCategoryIds.childcare, display_name: "Childcare", is_archived: false },
+  { id: groupCategoryIds.pets, display_name: "Pets", is_archived: false },
+  { id: groupCategoryIds.homeSecurity, display_name: "Home security", is_archived: false },
+  { id: groupCategoryIds.debtRepayments, display_name: "Debt repayments", is_archived: false },
 ];
 
 const groupAmounts: Record<string, string> = {
   [groupCategoryIds.fuel]: "900.00",
   [groupCategoryIds.parking]: "100.00",
   [groupCategoryIds.groceries]: "200.00",
+  [groupCategoryIds.internet]: "0.00",
+  [groupCategoryIds.phone]: "0.00",
+  [groupCategoryIds.childcare]: "0.00",
+  [groupCategoryIds.pets]: "0.00",
+  [groupCategoryIds.homeSecurity]: "0.00",
+  [groupCategoryIds.debtRepayments]: "0.00",
 };
 
 let groups: Array<{ id: string; display_name: string }> = [];
 let groupMemberships = new Map<string, string>();
 let groupRevision = 0;
+
+const suggestedGroupDefinitions = [
+  {
+    display_name: "Transport",
+    categories: ["Fuel", "Public transport and rides", "Vehicle maintenance", "Parking and tolls"],
+  },
+  { display_name: "Health", categories: ["Medical aid", "Medical insurance", "Medical expenses"] },
+  { display_name: "Insurance", categories: ["Short-term insurance", "Life and funeral cover"] },
+  { display_name: "Connectivity", categories: ["Internet", "Phone / mobile"] },
+  {
+    display_name: "Everyday",
+    categories: [
+      "Groceries",
+      "Dining out",
+      "Clothing",
+      "Personal care",
+      "Household goods",
+      "Childcare",
+      "Pets",
+      "Home security",
+      "Education",
+      "Entertainment",
+      "Subscriptions",
+      "Travel",
+      "Gifts and donations",
+    ],
+  },
+  {
+    display_name: "Admin",
+    categories: ["Debt repayments", "Bank fees and charges", "Other expenses"],
+  },
+];
 
 function categoryGroupSnapshot(): CategoryGroupSnapshot {
   return {
@@ -75,6 +125,12 @@ function categoryGroupSnapshot(): CategoryGroupSnapshot {
     categories: groupCategories.map((row) => ({
       ...row,
       group_id: groupMemberships.get(row.id) ?? null,
+    })),
+    suggested_groups: suggestedGroupDefinitions.map((group) => ({
+      ...group,
+      already_exists: groups.some(
+        (existing) => existing.display_name.toLowerCase() === group.display_name.toLowerCase(),
+      ),
     })),
   };
 }
@@ -301,7 +357,11 @@ const review: ImportReviewDetail = {
         override: false,
         suggested_tag_ids: [ids.tag],
         selected_tag_ids: [],
+        suggested_tag_evidence: {
+          [ids.tag]: { kind: "tag_name", used_count: null, total_count: null },
+        },
         suggested_category_id: ids.category,
+        suggested_category_evidence: { kind: "alias", used_count: null, total_count: null },
         selected_category_id: ids.category,
         category_decided: false,
       },
@@ -1001,6 +1061,35 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
       if (current !== groupId) {
         if (groupId === null) groupMemberships.delete(categoryId);
         else groupMemberships.set(categoryId, groupId);
+        groupRevision += 1;
+      }
+      return send(categoryGroupSnapshot());
+    }
+    if (path === "/v1/finance/category-groups/suggested" && req.method === "POST") {
+      if (String(body.expected_revision) !== String(groupRevision))
+        return send({ error: "category_group_version_conflict" }, 409);
+      const requested = String(body.display_name ?? "")
+        .trim()
+        .toLowerCase();
+      const suggestion = suggestedGroupDefinitions.find(
+        (item) => item.display_name.toLowerCase() === requested,
+      );
+      if (!suggestion) return send({ error: "invalid_request" }, 400);
+      if (
+        !groups.some(
+          (group) => group.display_name.toLowerCase() === suggestion.display_name.toLowerCase(),
+        )
+      ) {
+        const groupId = crypto.randomUUID();
+        groups.push({ id: groupId, display_name: suggestion.display_name });
+        for (const categoryName of suggestion.categories) {
+          const category = groupCategories.find(
+            (row) => row.display_name.toLowerCase() === categoryName.toLowerCase(),
+          );
+          if (category && !groupMemberships.has(category.id)) {
+            groupMemberships.set(category.id, groupId);
+          }
+        }
         groupRevision += 1;
       }
       return send(categoryGroupSnapshot());

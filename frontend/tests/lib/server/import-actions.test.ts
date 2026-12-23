@@ -15,6 +15,7 @@ vi.mock("@/lib/server/backend-client", () => ({
   deleteImportStatement: vi.fn(),
   getImportReviewOwnership: vi.fn(),
   patchImportReview: vi.fn(),
+  queryImportReview: vi.fn(),
   refreshImportReview: vi.fn(),
   setImportVisibility: vi.fn(),
 }));
@@ -27,6 +28,7 @@ import {
   deleteImportStatement,
   getImportReviewOwnership,
   patchImportReview,
+  queryImportReview,
   refreshImportReview,
   setImportVisibility,
 } from "@/lib/server/backend-client";
@@ -35,6 +37,7 @@ import {
   commitImportReviewAction,
   deleteImportStatementAction,
   patchImportReviewAction,
+  queryImportReviewAction,
   refreshImportReviewAction,
   setImportVisibilityAction,
 } from "@/lib/server/import-actions";
@@ -88,6 +91,7 @@ describe("import server actions", () => {
     vi.mocked(auth).mockReset();
     vi.mocked(revalidatePath).mockReset();
     vi.mocked(patchImportReview).mockReset();
+    vi.mocked(queryImportReview).mockReset();
     vi.mocked(refreshImportReview).mockReset();
     vi.mocked(commitImportReview).mockReset();
     vi.mocked(getImportReviewOwnership).mockReset();
@@ -99,6 +103,37 @@ describe("import server actions", () => {
       authenticated: true,
       user: { backendToken: "backend-token" },
     } as never);
+  });
+
+  it("queries a review page with private description filter text", async () => {
+    const sink = observationSink();
+    const detail = { summary, page: { rows: [], total: 0, page: 1, page_size: 50 } };
+    try {
+      vi.mocked(queryImportReview).mockResolvedValue({ ok: true, value: detail });
+      const query = {
+        page: 1,
+        page_size: 50,
+        sort_direction: "asc" as const,
+        description: "PrivateSpar_7731",
+      };
+
+      await expect(queryImportReviewAction("review-id", query)).resolves.toEqual({
+        ok: true,
+        review: detail,
+      });
+      expect(queryImportReview).toHaveBeenCalledWith("backend-token", "review-id", query);
+      expect(revalidatePath).not.toHaveBeenCalled();
+      expect(JSON.stringify(sink.events)).not.toContain("PrivateSpar_7731");
+    } finally {
+      sink.restore();
+    }
+  });
+
+  it("rejects an overlong description filter before calling the backend", async () => {
+    const result = await queryImportReviewAction("review-id", { description: "a".repeat(201) });
+
+    expect(result).toMatchObject({ ok: false, errorKind: "invalid_request" });
+    expect(queryImportReview).not.toHaveBeenCalled();
   });
 
   it("patches a review and revalidates the workspace", async () => {

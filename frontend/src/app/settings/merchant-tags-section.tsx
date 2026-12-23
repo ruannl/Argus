@@ -33,6 +33,23 @@ import {
 import { SettingsTablePager, useTablePage } from "./settings-table";
 import StatusIcon from "./status-icon";
 
+const SUGGESTED_RETAILER_TAGS = [
+  "Checkers",
+  "Shoprite",
+  "Pick n Pay",
+  "Woolworths",
+  "Spar",
+  "Boxer",
+  "Clicks",
+  "Dis-Chem",
+  "Takealot",
+  "Makro",
+] as const;
+
+function tagNameKey(value: string): string {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
 function MerchantTagRow({ tag }: { tag: MerchantTag }) {
   const [editing, setEditing] = useState(false);
   const [result, setResult] = useState<FinanceActionResult | null>(null);
@@ -144,9 +161,20 @@ function MerchantTagRow({ tag }: { tag: MerchantTag }) {
 
 export default function MerchantTagsSection({ tags }: { tags: MerchantTag[] }) {
   const [createResult, setCreateResult] = useState<FinanceActionResult | null>(null);
+  const [suggestedResult, setSuggestedResult] = useState<FinanceActionResult | null>(null);
+  const [addingSuggestedTag, setAddingSuggestedTag] = useState<string | null>(null);
+  const [addedSuggestedTags, setAddedSuggestedTags] = useState<MerchantTag[]>([]);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
-  const filtered = tags.filter((tag) => {
+  const effectiveTags = [
+    ...tags,
+    ...addedSuggestedTags.filter((extra) => !tags.some((tag) => tag.id === extra.id)),
+  ];
+  const existingTagKeys = new Set(effectiveTags.map((tag) => tagNameKey(tag.display_name)));
+  const availableSuggestedTags = SUGGESTED_RETAILER_TAGS.filter(
+    (name) => !existingTagKeys.has(tagNameKey(name)),
+  );
+  const filtered = effectiveTags.filter((tag) => {
     const search = query.trim().toLowerCase();
     if (search && !tag.display_name.toLowerCase().includes(search)) {
       return false;
@@ -161,6 +189,25 @@ export default function MerchantTagsSection({ tags }: { tags: MerchantTag[] }) {
   });
   const table = useTablePage(filtered);
 
+  async function addSuggestedTag(formData: FormData) {
+    const rawName = formData.get("display_name");
+    if (typeof rawName !== "string") {
+      return;
+    }
+    setAddingSuggestedTag(rawName);
+    setSuggestedResult(null);
+    try {
+      const result = await createMerchantTagAction(formData);
+      setSuggestedResult(result);
+      if (result.ok && result.value) {
+        const created = result.value;
+        setAddedSuggestedTags((current) => [...current, created]);
+      }
+    } finally {
+      setAddingSuggestedTag(null);
+    }
+  }
+
   return (
     <section aria-labelledby="settings-merchant-tags-title">
       <h2
@@ -173,6 +220,56 @@ export default function MerchantTagsSection({ tags }: { tags: MerchantTag[] }) {
         Tags label the shops, services, or people you transact with. Tag names are unique regardless
         of case or surrounding whitespace.
       </p>
+
+      <section
+        aria-labelledby="suggested-tags-title"
+        className="mt-5 rounded-xl border border-line bg-surface p-4"
+      >
+        <h3 className="text-lg font-semibold text-ink" id="suggested-tags-title">
+          Suggested tags
+        </h3>
+        {availableSuggestedTags.length === 0 ? (
+          <p className="mt-2 text-sm leading-6 text-muted">
+            All suggested retailer tags are already present.
+          </p>
+        ) : (
+          <>
+            <p className="mt-2 max-w-2xl text-sm leading-7 text-muted">
+              Add common South African retailer tags you use. Existing tag names are skipped; you
+              can rename, archive, or delete any tag afterwards.
+            </p>
+            <ul className="mt-3 flex flex-wrap items-start gap-2">
+              {availableSuggestedTags.map((name) => (
+                <li
+                  className="w-full max-w-full rounded-lg border border-dashed border-suggestion-line bg-suggestion-soft p-2.5 text-suggestion-ink sm:w-fit"
+                  key={name}
+                >
+                  <div className="flex items-start gap-2">
+                    <p className="text-sm font-semibold text-suggestion-ink">{name}</p>
+                    <form
+                      action={async (formData) => {
+                        await addSuggestedTag(formData);
+                      }}
+                      className="ml-auto shrink-0"
+                    >
+                      <input name="display_name" type="hidden" value={name} />
+                      <button
+                        aria-label={`Add suggested tag ${name}`}
+                        className="rounded-full border border-suggestion-line bg-surface px-2.5 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                        disabled={addingSuggestedTag !== null}
+                        type="submit"
+                      >
+                        {addingSuggestedTag === name ? "Adding…" : "Add"}
+                      </button>
+                    </form>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        <FormResult result={suggestedResult} />
+      </section>
 
       <form
         action={async (formData) => {
@@ -198,7 +295,7 @@ export default function MerchantTagsSection({ tags }: { tags: MerchantTag[] }) {
       </form>
       <FormResult result={createResult} />
 
-      {tags.length === 0 ? (
+      {effectiveTags.length === 0 ? (
         <p className={EMPTY_STATE_CLASS}>No tags yet. Add your first tag above.</p>
       ) : (
         <>

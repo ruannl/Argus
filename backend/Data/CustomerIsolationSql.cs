@@ -563,8 +563,9 @@ public static class CustomerIsolationSql
             }
             builder.AppendLine();
 
-            if (DatabaseIsolationContract.RuntimeUpdateColumns.TryGetValue(table, out string[]? columns))
+            if (DatabaseIsolationContract.RuntimeUpdateColumns.ContainsKey(table))
             {
+                string[] columns = DatabaseIsolationContract.RuntimeUpdateColumnsFor(table, 11);
                 builder.AppendLine($"GRANT UPDATE ({string.Join(", ", columns)}) ON TABLE {table} TO {DatabaseIsolationContract.RuntimeRole};");
             }
         }

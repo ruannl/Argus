@@ -230,10 +230,11 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
     // --- Category seeding --------------------------------------------------
 
     /// <summary>
-    /// Seeds the system bucket and the 18 default categories exactly once per
-    /// customer. The customer row is locked so concurrent first-use requests
-    /// serialize, and the under-lock re-check stops a second seeder from
-    /// resurrecting defaults after the customer renamed or deleted them.
+    /// Seeds the system bucket, the 37 default categories, and the default
+    /// Housing expense group exactly once per customer. The customer row is
+    /// locked so concurrent first-use requests serialize, and the under-lock
+    /// re-check stops a second seeder from resurrecting defaults after the
+    /// customer renamed or deleted them.
     /// </summary>
     public async Task EnsureCategoriesSeededAsync(FinanceAuthority authority, CancellationToken cancellationToken = default)
     {

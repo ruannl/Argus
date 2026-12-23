@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CategoryGroupCategory, CategoryGroupSnapshot } from "@/lib/server/backend-client";
 import {
+  applySuggestedCategoryGroupAction,
   createCategoryGroupAction,
   deleteCategoryGroupAction,
   reloadCategoryGroupsAction,
@@ -232,6 +233,8 @@ export default function CategoryGroupsSection({
     return <GroupEditorUnavailable />;
   }
 
+  const availableSuggestions = snapshot.suggested_groups.filter((group) => !group.already_exists);
+
   return (
     <section aria-labelledby="settings-category-groups-title">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -268,6 +271,64 @@ export default function CategoryGroupsSection({
           Group changes are locked until the current configuration is read again.
         </p>
       ) : null}
+
+      <section
+        aria-labelledby="suggested-groups-title"
+        className="mt-5 rounded-xl border border-line bg-surface p-4"
+      >
+        <h3 className="text-lg font-semibold text-ink" id="suggested-groups-title">
+          Suggested groups
+        </h3>
+        {availableSuggestions.length === 0 ? (
+          <p className="mt-2 text-sm leading-6 text-muted">
+            All suggested expense groups are already present.
+          </p>
+        ) : (
+          <>
+            <p className="mt-2 max-w-2xl text-sm leading-7 text-muted">
+              Add any suggested group you want. Only active default Expense categories with matching
+              names that are not already in a group are assigned; existing groups and customized
+              categories are left alone.
+            </p>
+            <ul className="mt-3 flex flex-wrap items-start gap-2">
+              {availableSuggestions.map((group) => (
+                <li
+                  className="w-full max-w-full rounded-lg border border-dashed border-suggestion-line bg-suggestion-soft p-2.5 text-suggestion-ink sm:w-fit"
+                  key={group.display_name}
+                >
+                  <div className="flex items-start gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-suggestion-ink">
+                        {group.display_name}
+                      </p>
+                      <p className="mt-1 text-xs leading-5 text-suggestion-ink">
+                        {group.categories.join(" · ")}
+                      </p>
+                    </div>
+                    <form
+                      action={async (formData) => {
+                        await submit(applySuggestedCategoryGroupAction, formData);
+                      }}
+                      className="ml-auto shrink-0"
+                    >
+                      <input name="display_name" type="hidden" value={group.display_name} />
+                      <input name="expected_revision" type="hidden" value={snapshot.revision} />
+                      <button
+                        aria-label={`Add suggested group ${group.display_name}`}
+                        className="rounded-full border border-suggestion-line bg-surface px-2.5 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                        disabled={writeLocked}
+                        type="submit"
+                      >
+                        Add
+                      </button>
+                    </form>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </section>
 
       <form
         action={async (formData) => {

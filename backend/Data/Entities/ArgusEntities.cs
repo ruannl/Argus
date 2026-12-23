@@ -242,10 +242,12 @@ public sealed class ImportReviewRow
     public bool Skip { get; set; }
     public bool Override { get; set; }
     public JsonDocument SuggestedTagIds { get; set; } = JsonDocument.Parse("[]");
+    public JsonDocument SuggestedTagEvidence { get; set; } = JsonDocument.Parse("{}");
     public JsonDocument SelectedTagIds { get; set; } = JsonDocument.Parse("[]");
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public Guid? SuggestedCategoryId { get; set; }
+    public JsonDocument? SuggestedCategoryEvidence { get; set; }
     public Guid? SelectedCategoryId { get; set; }
     public bool CategoryDecided { get; set; }
 }

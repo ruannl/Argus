@@ -160,6 +160,7 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
         var detailBody = await BodyAsync(detail);
         Assert.Equal(3, detailBody.GetProperty("rows").GetArrayLength());
+        Assert.Equal(200, detailBody.GetProperty("page_size").GetInt32());
         Assert.Equal(3, detailBody.GetProperty("expected_transaction_count").GetInt32());
         Assert.Equal(0L, await CountRowsAsync("import_reviews"));
     }
@@ -205,6 +206,10 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         var file = StatementFixtureBuilder.BuildFnbCsv(120, chequeAccount: false).Bytes;
         var review = await PrepareAsync(session, accountId, file, new DateOnly(2024, 1, 1), new DateOnly(2024, 12, 31));
         var reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
+
+        var defaultPage = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+        Assert.Equal(120, Rows(defaultPage).Length);
+        Assert.Equal(200, defaultPage.GetProperty("page").GetProperty("page_size").GetInt32());
 
         var first = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}?page=1&page_size=100", session: session)));
         Assert.Equal(100, Rows(first).Length);
@@ -901,6 +906,12 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         var nonMatchingRow = rows.Single(row => row.GetProperty("description").GetString() == "WoolworthsX groceries");
         Assert.Contains(tagId.ToString(), suggestedRow.GetProperty("suggested_tag_ids").EnumerateArray().Select(value => value.GetString()));
         Assert.DoesNotContain(tagId.ToString(), nonMatchingRow.GetProperty("suggested_tag_ids").EnumerateArray().Select(value => value.GetString()));
+        Assert.Equal(
+            "tag_name",
+            suggestedRow.GetProperty("suggested_tag_evidence")
+                .GetProperty(tagId.ToString())
+                .GetProperty("kind")
+                .GetString());
         Assert.Empty(suggestedRow.GetProperty("selected_tag_ids").EnumerateArray());
     }
 
@@ -935,8 +946,15 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         var csv = "Date,Description,Amount\n2025-01-02,SERENE APTEEK 410586*5387 02 OCT,-100.00\n";
         var review = await PrepareAsync(session, accountId, System.Text.Encoding.UTF8.GetBytes(csv), new DateOnly(2025, 1, 1), new DateOnly(2025, 1, 31), sourceKind: "generic_csv", parserConfig: config);
 
-        var suggested = Rows(review).Single().GetProperty("suggested_tag_ids").EnumerateArray().Select(value => value.GetString()).ToArray();
+        var reviewRow = Rows(review).Single();
+        var suggested = reviewRow.GetProperty("suggested_tag_ids").EnumerateArray().Select(value => value.GetString()).ToArray();
         Assert.Contains(tagId.ToString(), suggested);
+        Assert.Equal(
+            "alias",
+            reviewRow.GetProperty("suggested_tag_evidence")
+                .GetProperty(tagId.ToString())
+                .GetProperty("kind")
+                .GetString());
     }
 
     [Fact]
@@ -1472,6 +1490,75 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
 
         var all = Rows(await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session))));
         Assert.Equal(2, all.Length);
+    }
+
+    [Fact]
+    public async Task ReviewDescriptionFilterIsLiteralBodyOnlyAndPrivate()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var header = "one\ntwo\nthree\nfour\nfive\nsix\nDate,Amount,Balance,Description\n";
+        var csv = header +
+            "2025/01/02,-10.00,0.00,SuperSpar Dely Road\n" +
+            "2025/01/03,-11.00,0.00,Spar Menlyn\n" +
+            "2025/01/04,-12.00,0.00,Woolworths Food\n" +
+            "2025/01/05,-13.00,0.00,100% Coffee\n" +
+            "2025/01/06,-14.00,0.00,PrivateCanary_7731\n";
+        var review = await PrepareAsync(session, accountId, System.Text.Encoding.UTF8.GetBytes(csv), new DateOnly(2025, 1, 1), new DateOnly(2025, 1, 31));
+        var reviewId = review.GetProperty("summary").GetProperty("id").GetGuid();
+
+        // The GET route carries only nonsensitive filters; description query
+        // parameters are ignored rather than treated as private search input.
+        var getAttempt = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}?description=PrivateCanary_7731", session: session)));
+        Assert.Equal(5, Rows(getAttempt).Length);
+        Assert.Equal(5, getAttempt.GetProperty("page").GetProperty("total").GetInt32());
+
+        async Task<JsonElement> QueryAsync(object body)
+        {
+            var response = await SendAsync(Post($"{ReviewsPath}/{reviewId}/query", Json(body), session: session));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+            return await BodyAsync(response);
+        }
+
+        var filtered = await QueryAsync(new { description = "  SPAR  " });
+        var filteredRows = Rows(filtered);
+        Assert.Equal(2, filteredRows.Length);
+        Assert.Equal(2, filtered.GetProperty("page").GetProperty("total").GetInt32());
+        Assert.Equal(
+            new[] { "SuperSpar Dely Road", "Spar Menlyn" },
+            filteredRows.Select(row => row.GetProperty("description").GetString()).ToArray());
+
+        var secondPage = await QueryAsync(new
+        {
+            page = 2,
+            page_size = 1,
+            sort_direction = "asc",
+            description = "spar",
+        });
+        Assert.Single(Rows(secondPage));
+        Assert.Equal("Spar Menlyn", Rows(secondPage)[0].GetProperty("description").GetString());
+        Assert.Equal(2, secondPage.GetProperty("page").GetProperty("total").GetInt32());
+
+        var literalPercent = await QueryAsync(new { description = "%" });
+        Assert.Single(Rows(literalPercent));
+        Assert.Equal("100% Coffee", Rows(literalPercent)[0].GetProperty("description").GetString());
+
+        var noMatch = await QueryAsync(new { description = "NoSuchMerchant" });
+        Assert.Empty(Rows(noMatch));
+        Assert.Equal(0, noMatch.GetProperty("page").GetProperty("total").GetInt32());
+
+        var canaryResponse = await QueryAsync(new { description = "PrivateCanary_7731" });
+        Assert.Single(Rows(canaryResponse));
+        Assert.False(Factory.LogCapture.Contains("PrivateCanary_7731"));
+
+        var tooLong = await SendAsync(Post($"{ReviewsPath}/{reviewId}/query", Json(new { description = new string('a', 201) }), session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
+        Assert.Equal("invalid_request", await ErrorKindAsync(tooLong));
+
+        var unknown = await SendAsync(Post($"{ReviewsPath}/{reviewId}/query", Json(new { description = "spar", unexpected = true }), session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
+        Assert.Equal("invalid_request", await ErrorKindAsync(unknown));
     }
 
     [Fact]
@@ -2319,6 +2406,10 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
             Assert.Equal(groceriesId, row.GetProperty("suggested_category_id").GetGuid());
             Assert.Equal(groceriesId, row.GetProperty("selected_category_id").GetGuid());
             Assert.False(row.GetProperty("category_decided").GetBoolean());
+            JsonElement evidence = row.GetProperty("suggested_category_evidence");
+            Assert.Equal("history", evidence.GetProperty("kind").GetString());
+            Assert.Equal(1, evidence.GetProperty("used_count").GetInt32());
+            Assert.Equal(1, evidence.GetProperty("total_count").GetInt32());
         });
 
         var alpha = secondRows.Single(row => row.GetProperty("description").GetString() == "Synthetic merchant alpha");
@@ -2410,6 +2501,62 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         Assert.True(bool.Parse((await StringScalarAsync($"SELECT category_confirmed::text FROM transactions WHERE description = 'Synthetic merchant beta'"))!));
         Assert.Equal(systemId, Guid.Parse((await StringScalarAsync($"SELECT category_id::text FROM transactions WHERE description = 'Synthetic merchant gamma'"))!));
         Assert.True(bool.Parse((await StringScalarAsync($"SELECT category_confirmed::text FROM transactions WHERE description = 'Synthetic merchant gamma'"))!));
+    }
+
+    [Fact]
+    public async Task ReviewCategorySuggestionUsesSimilarConfirmedMerchantHistory()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var categoriesBody = await BodyAsync(await SendAsync(Get("/v1/finance/categories", session: session)));
+        Guid groceriesId = categoriesBody.GetProperty("categories").EnumerateArray()
+            .First(item => item.GetProperty("display_name").GetString() == "Groceries")
+            .GetProperty("id").GetGuid();
+        var header = "one\ntwo\nthree\nfour\nfive\nsix\nDate,Amount,Balance,Description\n";
+
+        Guid statementId = Guid.NewGuid();
+        await ExecuteSqlAsync($"""
+            INSERT INTO statement_imports (
+                id, customer_id, financial_account_id, source_type, statement_label,
+                statement_fingerprint, start_date, end_date, created_at, updated_at)
+            VALUES (
+                '{statementId}', '{customerId}', '{accountId}', 'csv', 'History',
+                'similar-history-fingerprint', DATE '2024-01-01', DATE '2024-01-31', NOW(), NOW());
+            INSERT INTO transactions (
+                id, customer_id, financial_account_id, statement_import_id, transaction_date,
+                description, normalized_description, amount, category_id, category_confirmed,
+                source_type, source_row_number, identity_key, occurrence_index, created_at, updated_at)
+            VALUES
+                ('{Guid.NewGuid()}', '{customerId}', '{accountId}', '{statementId}', DATE '2024-01-05',
+                 'WOOLWORTHS 410586*6466 22 AUG', 'woolworths 410586*6466 22 aug', -10.00, '{groceriesId}', TRUE,
+                 'csv', 1, 'similar-history-woolworths', 1, NOW(), NOW()),
+                ('{Guid.NewGuid()}', '{customerId}', '{accountId}', '{statementId}', DATE '2024-01-06',
+                 'SUPERSPAR MENLYN MA', 'superspar menlyn ma', -12.00, '{groceriesId}', TRUE,
+                 'csv', 2, 'similar-history-spar', 1, NOW(), NOW());
+            """);
+
+        var review = await PrepareAsync(
+            session,
+            accountId,
+            Encoding.UTF8.GetBytes(header +
+                "2025/02/01,-11.00,0.00,WOOLWORTHS FOOD MENLYN\n" +
+                "2025/02/02,-13.00,0.00,SPAR DELY ROAD\n"),
+            new DateOnly(2025, 2, 1),
+            new DateOnly(2025, 2, 28));
+
+        var reviewRows = Rows(review);
+        Assert.Equal(2, reviewRows.Length);
+        Assert.All(reviewRows, row =>
+        {
+            Assert.Equal(groceriesId, row.GetProperty("suggested_category_id").GetGuid());
+            Assert.Equal(groceriesId, row.GetProperty("selected_category_id").GetGuid());
+            Assert.False(row.GetProperty("category_decided").GetBoolean());
+            JsonElement evidence = row.GetProperty("suggested_category_evidence");
+            Assert.Equal("history", evidence.GetProperty("kind").GetString());
+            Assert.Equal(1, evidence.GetProperty("used_count").GetInt32());
+            Assert.Equal(1, evidence.GetProperty("total_count").GetInt32());
+        });
+        Assert.Equal(2, review.GetProperty("summary").GetProperty("categorised_count").GetInt32());
     }
 
     [Fact]

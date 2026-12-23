@@ -25,6 +25,7 @@ import {
   updateMerchantTag,
 } from "@/lib/server/backend-client";
 import type {
+  Category,
   CategoryBudgetImpact,
   CategoryMutationResult,
   DeleteCategoryResult,
@@ -240,17 +241,20 @@ export async function restoreAccountAction(formData: FormData): Promise<FinanceA
 
 // --- Categories ------------------------------------------------------------
 
-export async function createCategoryAction(formData: FormData): Promise<FinanceActionResult> {
+export async function createCategoryAction(
+  formData: FormData,
+): Promise<FinanceActionResult<Category>> {
   return observeOperation("action.categories.create", async () => {
     const displayName = formString(formData, "display_name");
     const kind = formString(formData, "kind");
     if (displayName === null || !isUserCategoryKind(kind)) {
-      return failure("invalid_request");
+      return failure<Category>("invalid_request");
     }
 
     return withSession(
       (token) => createCategory(token, { display_name: displayName, kind }),
       "Category created.",
+      true,
     );
   });
 }

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using argus.Server.Data;
+using argus.Server.Finance;
 using argus.Server.Imports;
 using argus.Server.OperationalHealth;
 using argus.Server.Security;
@@ -31,6 +32,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         app.MapPost("/v1/finance/imports/reviews", CreateReviewAsync).Observe("imports.prepare");
         app.MapGet("/v1/finance/imports/reviews", ListReviewsAsync).Observe("imports.list_reviews");
         app.MapGet("/v1/finance/imports/reviews/{id:guid}", GetReviewAsync).Observe("imports.get_review");
+        app.MapPost("/v1/finance/imports/reviews/{id:guid}/query", QueryReviewAsync).Observe("imports.query_review");
         app.MapPatch("/v1/finance/imports/reviews/{id:guid}", PatchReviewAsync).Observe("imports.update_review");
         app.MapPost("/v1/finance/imports/reviews/{id:guid}/refresh", RefreshReviewAsync).Observe("imports.refresh_review");
         app.MapPost("/v1/finance/imports/reviews/{id:guid}/commit", CommitReviewAsync).Observe("imports.commit");
@@ -244,9 +246,90 @@ public sealed class StatementImportApi(FinanceGuard guard,
             }
             bool untaggedOnly = string.Equals(context.Request.Query["untagged"].ToString(), "true", StringComparison.OrdinalIgnoreCase);
             bool repeatsInFileOnly = string.Equals(context.Request.Query["repeats"].ToString(), "file", StringComparison.OrdinalIgnoreCase);
-            var detail = await store.GetReviewAsync(authority!, id.Value, page, pageSize, sortDirection, possibleDuplicatesOnly, untaggedOnly, repeatsInFileOnly, excludePossibleDuplicates, cancellationToken);
+            var detail = await store.GetReviewAsync(authority!, id.Value, page, pageSize, sortDirection, possibleDuplicatesOnly, untaggedOnly, repeatsInFileOnly, excludePossibleDuplicates, null, cancellationToken);
             return Results.Json(ReviewResponse.From(detail));
         }, "imports_review_get");
+
+    private Task<IResult> QueryReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
+        GuardedAsync(context, async () =>
+        {
+            var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
+            if (failure is not null) return failure;
+
+            var id = RouteGuid(context);
+            if (id is null) return Errors.NotFound();
+
+            byte[] body = await ReadJsonBytesAsync(context.Request, ImportLimits.QueryBodyBytes, cancellationToken);
+            var parsed = JsonBody.ParseBytes<ImportReviewQueryRequest>(body);
+            if (!parsed.Parsed || parsed.Value is null)
+            {
+                return Errors.InvalidRequest();
+            }
+
+            var request = parsed.Value;
+            int page = request.Page ?? 1;
+            int pageSize = request.PageSize ?? ImportLimits.DefaultPageSize;
+            if (page < 1 || pageSize < 1 || pageSize > ImportLimits.MaxPageSize)
+            {
+                return Errors.InvalidRequest();
+            }
+
+            string sortDirection = request.SortDirection ?? string.Empty;
+            if (sortDirection.Length > 0 && sortDirection is not ("asc" or "desc"))
+            {
+                return Errors.InvalidRequest();
+            }
+
+            string duplicates = request.Duplicates ?? string.Empty;
+            bool possibleDuplicatesOnly = string.Equals(duplicates, "possible", StringComparison.OrdinalIgnoreCase);
+            bool excludePossibleDuplicates = string.Equals(duplicates, "exclude", StringComparison.OrdinalIgnoreCase);
+            if (duplicates.Length > 0 && !possibleDuplicatesOnly && !excludePossibleDuplicates)
+            {
+                return Errors.InvalidRequest();
+            }
+
+            string repeats = request.Repeats ?? string.Empty;
+            if (repeats.Length > 0 && !string.Equals(repeats, "file", StringComparison.OrdinalIgnoreCase))
+            {
+                return Errors.InvalidRequest();
+            }
+
+            string? description = request.Description?.Trim();
+            if (string.IsNullOrEmpty(description))
+            {
+                description = null;
+            }
+            else
+            {
+                if (description.Contains('\0'))
+                {
+                    return Errors.InvalidRequest();
+                }
+                int scalars = 0;
+                foreach (var _ in description.EnumerateRunes())
+                {
+                    scalars++;
+                    if (scalars > ImportLimits.MaxDescriptionFilterScalars)
+                    {
+                        return Errors.InvalidRequest();
+                    }
+                }
+            }
+
+            var detail = await store.GetReviewAsync(
+                authority!,
+                id.Value,
+                page,
+                pageSize,
+                sortDirection,
+                possibleDuplicatesOnly,
+                request.Untagged == true,
+                string.Equals(repeats, "file", StringComparison.OrdinalIgnoreCase),
+                excludePossibleDuplicates,
+                description,
+                cancellationToken);
+            return Results.Json(ReviewResponse.From(detail));
+        }, "imports_review_query");
 
     private Task<IResult> PatchReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
         GuardedAsync(context, async () =>
@@ -485,9 +568,12 @@ public sealed class StatementImportApi(FinanceGuard guard,
     private static Guid? QueryGuid(HttpContext context, string name) =>
         Guid.TryParse(context.Request.Query[name].ToString(), out var value) ? value : null;
 
-    private static async Task<byte[]> ReadJsonBytesAsync(HttpRequest request, CancellationToken cancellationToken)
+    private static async Task<byte[]> ReadJsonBytesAsync(HttpRequest request, CancellationToken cancellationToken) =>
+        await ReadJsonBytesAsync(request, ImportLimits.MaxJsonBodyBytes, cancellationToken);
+
+    private static async Task<byte[]> ReadJsonBytesAsync(HttpRequest request, int maxBytes, CancellationToken cancellationToken)
     {
-        if (request.ContentLength is > ImportLimits.MaxJsonBodyBytes)
+        if (request.ContentLength is > 0 && request.ContentLength > maxBytes)
         {
             throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
         }
@@ -496,7 +582,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         int read;
         while ((read = await request.Body.ReadAsync(buffer, cancellationToken)) > 0)
         {
-            if (output.Length + read > ImportLimits.MaxJsonBodyBytes)
+            if (output.Length + read > maxBytes)
             {
                 throw new ImportStoreException(ImportErrorCodes.ProcessingLimit);
             }
@@ -546,6 +632,14 @@ public sealed record ImportOptionsRequest(Guid? FinancialAccountId,
                                           string? Currency,
                                           bool? ConfirmZar,
                                           bool? StatementOverride);
+
+public sealed record ImportReviewQueryRequest(int? Page,
+                                              int? PageSize,
+                                              string? SortDirection,
+                                              string? Duplicates,
+                                              bool? Untagged,
+                                              string? Repeats,
+                                              string? Description);
 
 public sealed record ImportReviewPatchRequest(int? ExpectedReviewVersion, ReviewDecisionRequest[]? Decisions, bool? StatementOverride);
 
@@ -689,7 +783,9 @@ public sealed record ReviewRowResponse(Guid RowId,
                                        Guid[] SelectedTagIds,
                                        Guid? SuggestedCategoryId,
                                        Guid? SelectedCategoryId,
-                                       bool CategoryDecided)
+                                       bool CategoryDecided,
+                                       IReadOnlyDictionary<Guid, SuggestionEvidence> SuggestedTagEvidence,
+                                       SuggestionEvidence? SuggestedCategoryEvidence)
 {
     public static ReviewRowResponse From(ImportReviewRowRecord row) => new(
         row.RowId,
@@ -715,7 +811,9 @@ public sealed record ReviewRowResponse(Guid RowId,
         row.SelectedTagIds.ToArray(),
         row.SuggestedCategoryId,
         row.SelectedCategoryId,
-        row.CategoryDecided);
+        row.CategoryDecided,
+        row.SuggestedTagEvidence ?? new Dictionary<Guid, SuggestionEvidence>(),
+        row.SuggestedCategoryEvidence);
 }
 
 public sealed record NearCandidateResponse(string CandidateId,

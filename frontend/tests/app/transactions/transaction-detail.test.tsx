@@ -110,6 +110,37 @@ describe("transaction detail", () => {
     vi.mocked(loadTransactionAction).mockResolvedValue({ ok: true, value: makeDetail() });
   });
 
+  it("shows evidence labels for suggested tags and categories", () => {
+    const baseDetail = makeDetail({
+      category: {
+        id: "cat-1",
+        display_name: "Uncategorised",
+        kind: "Uncategorised",
+        is_system: true,
+        is_archived: false,
+      },
+      category_confirmed: false,
+    });
+    const detail = {
+      ...baseDetail,
+      suggested_category: {
+        id: "cat-2",
+        display_name: "Travel",
+        kind: "Expense" as const,
+        is_system: false,
+        is_archived: false,
+      },
+      suggested_category_evidence: { kind: "alias" as const, used_count: null, total_count: null },
+      suggested_tag_evidence: {
+        "tag-suggested": { kind: "history" as const, used_count: 3, total_count: 4 },
+      },
+    };
+    render(<TransactionDetailView categories={categories} initialDetail={detail} tags={tags} />);
+
+    expect(screen.getByText(/is suggested — Alias match/)).toBeInTheDocument();
+    expect(screen.getByText("Used for 3 of 4 similar transactions")).toBeInTheDocument();
+  });
+
   it("marks an unconfirmed suggested category and applies it only on request", async () => {
     const user = userEvent.setup();
     const detail = {

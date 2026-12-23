@@ -121,16 +121,17 @@ public sealed class ReportingPerformanceTests(KitFactory factory, ITestOutputHel
 
         HttpResponseMessage groupResponse = await SendAsync(Post(
             "/v1/finance/category-groups",
-            Json(new { display_name = "Performance transport", expected_revision = "0" }),
+            Json(new { display_name = "Performance transport", expected_revision = "1" }),
             session: session));
         Assert.Equal(HttpStatusCode.Created, groupResponse.StatusCode);
         Guid performanceGroupId = (await BodyAsync(groupResponse))
-            .GetProperty("groups")[0]
+            .GetProperty("groups").EnumerateArray()
+            .Single(group => group.GetProperty("display_name").GetString() == "Performance transport")
             .GetProperty("id")
             .GetGuid();
         HttpResponseMessage membershipResponse = await SendAsync(Patch(
             $"/v1/finance/category-groups/memberships/{expenseId}",
-            Json(new { group_id = performanceGroupId, expected_revision = "1" }),
+            Json(new { group_id = performanceGroupId, expected_revision = "2" }),
             session: session));
         Assert.Equal(HttpStatusCode.OK, membershipResponse.StatusCode);
 

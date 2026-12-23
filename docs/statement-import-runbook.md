@@ -230,20 +230,39 @@ only. The original filename is not displayed in the UI.
    mapping. It creates a `Prepared` review with a version, summary hash,
    duplicate snapshot, and 24-hour expiry. No transactions exist yet.
 3. **Review** reads the durable rows, oldest transaction date first by default.
-   The list can be narrowed to repeats in file, possible duplicates, rows
-   excluding duplicates (suppressed exact duplicates, overrides, within-file
+   The review table and statement detail request the backend's maximum page
+   size of 200 rows by default; the review still offers 25, 50, 100, 150 or
+   200 rows per page. The list can be narrowed to repeats in file, possible
+   duplicates, rows excluding duplicates (suppressed exact duplicates, overrides, within-file
    repeats and near matches), or untagged rows; these filters combine with the
-   date order. Invalid rows must be skipped. Repeated identical rows
+   date order. It can also be narrowed by a case-insensitive literal substring
+   of the description through a private POST query; the filter text never
+   enters URLs, logs, browser storage or telemetry, and clears when the review
+   view reloads. Invalid rows must be skipped. Repeated identical rows
    require a keep-all, skip-all, or per-row decision. A row
    that matches an existing occurrence is suppressed unless explicitly
    overridden. Tag suggestions are unselected and combine the customer's
    active tag names, explicit aliases, and the customer's own historical tag
    choices for the generated merchant key; exact tokens rank before truncated
-   prefixes. When a category is determined from the customer's aliases or
-   confirmed history, the review preselects it as an unconfirmed default. The
-   customer can change or clear it before commit. A deliberate review decision
-   is confirmed at commit; an untouched suggestion stays unconfirmed and can be
-   changed or deferred in Transactions after import.
+   prefixes. Category suggestions use explicit aliases first, then confirmed
+   category history for the exact merchant key, and when that key has no
+   category, a bounded fallback from confirmed history for a similar merchant
+   family (same leading merchant token or compound brand suffix such as
+   Woolworths or Spar/SuperSpar). When a category is determined from the
+   customer's aliases or confirmed history, the review preselects it as an
+   unconfirmed default. The table keeps compact tag/category summaries; when
+   no tag or category is selected and a suggestion applies, the summary shows a
+   direct Use action in place of None or Uncategorised. Open Classify on any
+   row to see all suggestions, change or clear its category, manage tags, or
+   create a new tag or category and assign it immediately. During an
+   open review, explicit categories saved on categorisable rows also offer a
+   separate temporary suggestion for untouched rows in the same merchant
+   family (exact key, leading token, or compound suffix such as Spar/SuperSpar);
+   the suggestion is never preselected or applied automatically and conflicting
+   similar-row choices suppress it. The customer can change or clear the
+   selection before commit. A deliberate review decision is confirmed at
+   commit; an untouched suggestion stays unconfirmed and can be changed or
+   deferred in Transactions after import.
 4. **Refresh** recomputes duplicate state under the account lock. It preserves
    skips and selected tag IDs, but resets overrides and group decisions that
    depend on changed duplicate state; the customer must renew confirmation.

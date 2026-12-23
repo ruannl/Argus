@@ -9,6 +9,7 @@ vi.mock("next/cache", () => ({
 }));
 
 vi.mock("@/lib/server/backend-client", () => ({
+  applySuggestedCategoryGroup: vi.fn(),
   createCategoryGroup: vi.fn(),
   deleteCategoryGroup: vi.fn(),
   listCategoryGroups: vi.fn(),
@@ -20,6 +21,7 @@ import { revalidatePath } from "next/cache";
 
 import { auth } from "@/auth";
 import {
+  applySuggestedCategoryGroupAction,
   createCategoryGroupAction,
   deleteCategoryGroupAction,
   reloadCategoryGroupsAction,
@@ -27,6 +29,7 @@ import {
   setCategoryGroupMembershipAction,
 } from "@/lib/server/category-group-actions";
 import {
+  applySuggestedCategoryGroup,
   createCategoryGroup,
   deleteCategoryGroup,
   listCategoryGroups,
@@ -45,6 +48,7 @@ const snapshot = {
       group_id: "00000000-0000-0000-0000-0000000000e1",
     },
   ],
+  suggested_groups: [],
 };
 
 function form(entries: Record<string, string>): FormData {
@@ -67,6 +71,7 @@ describe("category group server actions", () => {
   beforeEach(() => {
     vi.mocked(auth).mockReset();
     vi.mocked(revalidatePath).mockReset();
+    vi.mocked(applySuggestedCategoryGroup).mockReset();
     vi.mocked(createCategoryGroup).mockReset();
     vi.mocked(deleteCategoryGroup).mockReset();
     vi.mocked(listCategoryGroups).mockReset();
@@ -93,6 +98,33 @@ describe("category group server actions", () => {
     });
     expect(revalidatePath).toHaveBeenCalledWith("/settings");
     expect(revalidatePath).toHaveBeenCalledWith("/home");
+  });
+
+  it("adds one suggested group with the presented revision", async () => {
+    signedIn();
+    vi.mocked(applySuggestedCategoryGroup).mockResolvedValue({ ok: true, value: snapshot });
+
+    const result = await applySuggestedCategoryGroupAction(
+      form({ display_name: "Health", expected_revision: "4" }),
+    );
+
+    expect(applySuggestedCategoryGroup).toHaveBeenCalledWith("backend-token", {
+      display_name: "Health",
+      expected_revision: "4",
+    });
+    expect(result).toEqual({
+      ok: true,
+      message:
+        "Suggested expense group added. Existing groups and customized categories were left alone.",
+      value: snapshot,
+    });
+    expect(revalidatePath).toHaveBeenCalledWith("/settings");
+    await expect(
+      applySuggestedCategoryGroupAction(form({ display_name: "Health", expected_revision: "04" })),
+    ).resolves.toMatchObject({ ok: false, errorKind: "invalid_request" });
+    await expect(
+      applySuggestedCategoryGroupAction(form({ expected_revision: "4" })),
+    ).resolves.toMatchObject({ ok: false, errorKind: "invalid_request" });
   });
 
   it("sends one explicit group id or null for membership", async () => {

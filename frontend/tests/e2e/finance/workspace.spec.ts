@@ -800,7 +800,8 @@ for (const theme of ["light", "dark"]) {
         if (route.includes("review/")) {
           await expect(page.getByText("Blocks import", { exact: true })).toBeVisible();
           await expect(page.getByRole("button", { name: "Commit import" })).toBeDisabled();
-          await expect(page.getByText("Suggested from your history or alias")).toBeVisible();
+          await expect(page.getByText("Suggested · Alias match")).toBeVisible();
+          await expect(page.getByText("1 suggested")).toBeVisible();
           const pages = page.getByRole("navigation", { name: "Review pages" });
           const rowsTable = page.getByRole("table", { name: "Import review rows" });
           expect(await pages.evaluate((node) => node.getBoundingClientRect().top)).toBeLessThan(
@@ -816,6 +817,20 @@ for (const theme of ["light", "dark"]) {
               return cell.getBoundingClientRect().right <= frame.getBoundingClientRect().right;
             });
             expect(lastCellFitsFrame).toBe(true);
+            const reviewFrameAligns = await page.evaluate(() => {
+              const frame = document
+                .querySelector('table[aria-label="Import review rows"]')
+                ?.closest(".finance-table-frame");
+              const quick = document.querySelector('nav[aria-label="Review pages"]');
+              if (!frame || !quick) return false;
+              const frameRect = frame.getBoundingClientRect();
+              const quickRect = quick.getBoundingClientRect();
+              return (
+                Math.abs(frameRect.left - quickRect.left) <= 1 &&
+                Math.abs(frameRect.right - quickRect.right) <= 1
+              );
+            });
+            expect(reviewFrameAligns).toBe(true);
           }
         }
         if (

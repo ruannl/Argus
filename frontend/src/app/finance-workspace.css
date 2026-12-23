@@ -601,13 +601,6 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   padding-left: 0.5rem;
   padding-right: 0.5rem;
 }
-@media (min-width: 70rem) {
-  .finance-workspace .finance-review-table-frame {
-    margin-left: -2rem;
-    margin-right: -2rem;
-    max-width: none;
-  }
-}
 .finance-workspace .finance-record-table [data-label="Amount"] {
   width: 9rem;
 }

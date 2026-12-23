@@ -40,6 +40,23 @@ public static partial class MerchantKey
         return tokens.Count == 0 ? null : string.Join(' ', tokens);
     }
 
+    /// <summary>
+    /// First significant token from the same bank-agnostic tokenization used
+    /// by <see cref="FromDescription"/>. Similar-merchant category fallback
+    /// uses this family token only within the customer's own history.
+    /// </summary>
+    public static string? PrimaryToken(string? normalizedDescription)
+    {
+        string? key = FromDescription(normalizedDescription);
+        if (string.IsNullOrEmpty(key))
+        {
+            return null;
+        }
+
+        int separator = key.IndexOf(' ');
+        return separator < 0 ? key : key[..separator];
+    }
+
     private static bool IsAsciiDigit(char value) => value is >= '0' and <= '9';
 
     [GeneratedRegex("[^a-z0-9]+", RegexOptions.CultureInvariant)]
