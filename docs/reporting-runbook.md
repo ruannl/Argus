@@ -147,6 +147,45 @@ Amounts travel as invariant two-decimal strings. The backend uses PostgreSQL
 `numeric` and C# `decimal`; the frontend uses string/BigInt cents for display
 and never routes money through `Number`, `parseFloat` or locale parsing.
 
+### Expense category groups
+
+Settings → **Expense groups** organises Expense categories into
+named groups. A category belongs to at most one group or stays ungrouped; a
+group never belongs to another group and is never assignable to a transaction.
+Archived Expense categories remain available so historical spending keeps its
+group. The system Uncategorised bucket can never join a group.
+
+Summary replaces each grouped Money out category row with one group row. Open
+the group to see its constituent categories, their current and available prior
+amounts, and their existing category drill-down links. Ungrouped categories stay
+as standalone rows, including the system bucket when it has outflow. Group
+subtotals are sums of the exact category amounts and reconcile to the Money out
+headline; opening a group never adds a second amount or a combined transaction
+link.
+
+Current membership applies to the selected and comparison periods, so moving or
+removing a category regroups past periods without changing any transaction's
+category, amount or date. Moving the last contributing member removes the empty
+group row. A prior-only category has a current amount of `0.00` and no current
+transaction link; a group or category with no outflow in an available comparison
+shows `0.00`, while an unavailable comparison omits prior amounts. Removing a
+group leaves its categories ungrouped and never deletes categories,
+transactions, plans or aliases. A category that leaves Expense is removed from
+its group; returning to Expense does not restore the membership.
+
+The `expense_group_breakdown` response property exists only for a ready Overview
+with at least one contributing group. Charts, the Category spending trend,
+budgets, tags and the standalone Category, Merchant, Untagged and Period
+Comparison reports keep their existing flat data. A workspace with no groups
+sees the original category breakdown.
+
+Group edits return the committed snapshot and its decimal-string workspace
+revision. A stale revision, duplicate group name and ineligible category are
+distinct `409` outcomes; unknown or foreign identifiers are the same `404`.
+Settings reloads the owned snapshot after a stale, missing, ineligible or
+unconfirmed write and requires a fresh user action. A failed group read leaves
+the ordinary Category controls usable.
+
 ## Statement coverage
 
 Coverage is the union of committed, non-hidden `statement_imports.start_date`

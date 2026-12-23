@@ -5,53 +5,63 @@
 
 :root {
   color-scheme: light;
-  --page-surface: #f5f7fb;
-  --page-ink: #0b2145;
+  --page-surface: #e1edfc;
+  --page-ink: #0b2545;
   --surface: #ffffff;
-  --surface-elevated: #edf2f9;
-  --ink: #0b2145;
-  --ink-hover: #1b355e;
-  --muted: #52617a;
-  --faint: #64748b;
-  --line: #cbd5e3;
-  --accent: #29528c;
-  --accent-hover: #1f406e;
+  --surface-elevated: #d4e7fc;
+  --ink: #0b2545;
+  --ink-hover: #163a66;
+  --muted: #3d5877;
+  --faint: #5c7592;
+  --line: #bdd3eb;
+  --accent: #1f5fbf;
+  --accent-hover: #174a99;
   --accent-ink: #ffffff;
-  --accent-text: #29528c;
+  --accent-text: #1a56b0;
   --accent-inverse: #9ac2ff;
-  --accent-soft: #dfecff;
-  --accent-soft-line: #29528c;
-  --accent-soft-ink: #29528c;
-  --accent-ring: #29528c;
-  --primary-button-fill: #9ac2ff;
-  --primary-button-hover: #b4d2ff;
-  --primary-button-ink: #0b2145;
-  --primary-button-edge: #29528c;
-  --control-edge: #64748b;
-  --landing-page: #f8f7f3;
-  --landing-glow: #e9eef5;
+  --accent-soft: #cfe2ff;
+  --accent-soft-line: #1f5fbf;
+  --accent-soft-ink: #0f3c78;
+  --accent-ring: #1f5fbf;
+  --primary-button-fill: #2563d8;
+  --primary-button-hover: #2b6ae0;
+  --primary-button-ink: #ffffff;
+  --primary-button-edge: #04152f;
+  --control-edge: #56708f;
+  --landing-page: #e4effd;
+  --landing-glow: #c6ddff;
   --chart-in: #166534;
   --chart-out: #991b1b;
   --chart-match: #2563eb;
+  --chart-axis-line: #000000;
   --inverse: #0f172a;
   --inverse-ink: #ffffff;
   --inverse-muted: #cbd5e1;
-  --warning-soft: #fff5df;
-  --warning-soft-hover: #fde9bd;
-  --warning-line: #75490b;
-  --warning-ink: #75490b;
-  --warning-ink-soft: #75490b;
-  --warning-text: #75490b;
-  --success-soft: #edf4fc;
-  --success-line: #245484;
-  --success-ink: #245484;
-  --suggestion-soft: #dfecff;
-  --suggestion-line: #29528c;
-  --suggestion-ink: #29528c;
-  --danger-soft: #fff1f3;
-  --danger-line: #9f2635;
-  --danger-ink: #9f2635;
-  --shadow: rgba(15, 23, 42, 0.2);
+  --warning-soft: #fff3d6;
+  --warning-soft-hover: #ffe7b3;
+  --warning-line: #b6730b;
+  --warning-ink: #6b4207;
+  --warning-ink-soft: #6b4207;
+  --warning-text: #6b4207;
+  --success-soft: #dcf5e9;
+  --success-line: #13805c;
+  --success-ink: #0c6145;
+  --status-active: #15803d;
+  --status-inactive: #c2410c;
+  --suggestion-soft: #e3efff;
+  --suggestion-line: #2b6bc9;
+  --suggestion-ink: #164c91;
+  --danger-soft: #fff0f2;
+  --danger-line: #a02b4a;
+  --danger-ink: #8c223f;
+  --shadow: rgba(22, 58, 112, 0.24);
+  --nav-active-bg: #cfe2ff;
+  --nav-active-ink: #0f3c78;
+  --nav-active-line: #1f5fbf;
+  --nav-active-border: #9dbde6;
+  --tab-active-bg: #1f5fbf;
+  --tab-active-ink: #ffffff;
+  --tab-active-shadow: 0 6px 16px -9px rgba(31, 95, 191, 0.45);
 }
 
 .dark {
@@ -74,7 +84,9 @@
   --accent-soft-line: #879ab4;
   --accent-soft-ink: #dcecff;
   --accent-ring: #9ac2ff;
+  --primary-button-fill: #9ac2ff;
   --primary-button-hover: #bfdbfe;
+  --primary-button-ink: #0b2145;
   --primary-button-edge: #0b2145;
   --control-edge: #879ab4;
   --landing-page: #101a2c;
@@ -82,6 +94,7 @@
   --chart-in: #4ade80;
   --chart-out: #f87171;
   --chart-match: #60a5fa;
+  --chart-axis-line: #f8fafc;
   --inverse: #060b16;
   --inverse-ink: #edf4ff;
   --inverse-muted: #afbdd1;
@@ -94,6 +107,8 @@
   --success-soft: #0a2a20;
   --success-line: #34d399;
   --success-ink: #a7f3d0;
+  --status-active: #4ade80;
+  --status-inactive: #fb923c;
   --suggestion-soft: #213758;
   --suggestion-line: #9ac2ff;
   --suggestion-ink: #dcecff;
@@ -101,6 +116,13 @@
   --danger-line: #ffb9c3;
   --danger-ink: #ffb9c3;
   --shadow: rgba(0, 0, 0, 0.65);
+  --nav-active-bg: #213758;
+  --nav-active-ink: #dcecff;
+  --nav-active-line: #9ac2ff;
+  --nav-active-border: transparent;
+  --tab-active-bg: #213758;
+  --tab-active-ink: #dcecff;
+  --tab-active-shadow: inset 0 -2px 0 #9ac2ff;
 }
 
 @theme inline {
@@ -135,6 +157,8 @@
   --color-success-soft: var(--success-soft);
   --color-success-line: var(--success-line);
   --color-success-ink: var(--success-ink);
+  --color-status-active: var(--status-active);
+  --color-status-inactive: var(--status-inactive);
   --color-suggestion-soft: var(--suggestion-soft);
   --color-suggestion-line: var(--suggestion-line);
   --color-suggestion-ink: var(--suggestion-ink);
@@ -664,6 +688,10 @@ body {
   box-shadow: 0 12px 36px -28px var(--shadow);
 }
 
+.admin-card.operational-health-card {
+  width: min(100%, 96rem);
+}
+
 .admin-restricted-band {
   display: flex;
   min-height: 2.75rem;
@@ -705,10 +733,30 @@ body {
   font-size: 0.875rem;
   font-weight: 700;
   text-decoration: none;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
-.admin-page .admin-secondary-action:hover {
+.admin-page button:not(:disabled) {
+  cursor: pointer;
+}
+
+.admin-page button:disabled {
+  cursor: not-allowed;
+}
+
+.admin-page .admin-secondary-action:hover:not(:disabled) {
+  border-color: var(--accent-text);
   background: var(--surface-elevated);
+  color: var(--accent-hover);
+}
+
+.admin-page .admin-secondary-action:active:not(:disabled) {
+  border-color: var(--accent-text);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
 }
 
 .admin-account-details {

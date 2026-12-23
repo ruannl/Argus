@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 
 import { endSessionAction } from "@/lib/server/account-actions";
+import { announceSessionChange, SESSION_CHANGE_SIGNAL } from "@/lib/session-change-signal";
 
 export default function ClearSession({ returnTo = null }: { returnTo?: string | null }) {
   const started = useRef(false);
@@ -17,6 +18,7 @@ export default function ClearSession({ returnTo = null }: { returnTo?: string | 
     if (returnTo) {
       formData.set("returnTo", returnTo);
     }
+    announceSessionChange(SESSION_CHANGE_SIGNAL.invalidated);
     void Promise.resolve(endSessionAction(formData)).catch(() => undefined);
   }, [returnTo]);
 

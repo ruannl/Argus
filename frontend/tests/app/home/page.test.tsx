@@ -517,6 +517,7 @@ function readyReport(overrides: Partial<ReportResponse> = {}): ReportResponse {
     category_changes: null,
     setup: null,
     policy_labels: ["Net is Money in minus Money out."],
+    transaction_health: { total: 6, attention: 1, unconfirmed: 0, uncategorised: 1 },
     ...overrides,
   };
 }
@@ -615,6 +616,7 @@ function setupReport(): ReportResponse {
     trend: null,
     category_trend: null,
     coverage: null,
+    transaction_health: null,
     setup: {
       reason: "no_salary_boundaries",
       inventory_empty: false,
@@ -635,7 +637,7 @@ describe("home page", () => {
     vi.mocked(redirect).mockReset();
   });
 
-  it("renders the Overview workspace with persistent navigation", async () => {
+  it("renders the Overview tab with category trend, section tabs and persistent navigation", async () => {
     signedIn();
     vi.mocked(loadReportPage).mockResolvedValue({
       ok: true,
@@ -648,11 +650,27 @@ describe("home page", () => {
 
     expect(getCurrentAccount).toHaveBeenCalledWith("backend-token");
     expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
-    expect(screen.getAllByText("Money in").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("R 1 000.00").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("R 800.00").length).toBeGreaterThan(0);
-    expect(screen.getByText("Summary")).toBeInTheDocument();
-    expect(screen.getByText("Charts")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Category spending trend" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Selected period" })).toHaveTextContent(
+      /Salary cycle to date: 01 Nov 2026 to 15 Nov 2026 · Partial period · Open cycle to date/,
+    );
+    expect(screen.getByRole("link", { name: "Manage salary cycles" })).toHaveAttribute(
+      "href",
+      "/home/cycles",
+    );
+
+    const views = screen.getByRole("navigation", { name: "Overview views" });
+    for (const label of ["Overview", "Summary", "Categories", "Tags", "Trends", "Diagnostics"]) {
+      expect(within(views).getByRole("link", { name: label })).toBeInTheDocument();
+    }
+    expect(within(views).getByRole("link", { name: "Overview" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(within(views).queryByRole("link", { name: "Charts" })).not.toBeInTheDocument();
+    expect(within(views).queryByRole("link", { name: "Salary cycles" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Period totals" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open Budgets" })).not.toBeInTheDocument();
 
     const nav = screen.getByRole("navigation", { name: "Workspace" });
     expect(within(nav).getByRole("link", { name: "Overview" })).toHaveAttribute(
@@ -668,12 +686,110 @@ describe("home page", () => {
       "href",
       "/settings",
     );
+    expect(
+      screen.getByRole("img", {
+        name: /83% complete\. 1 of 6 visible transactions need attention/,
+      }),
+    ).toHaveTextContent("83%");
 
     expect(screen.queryByText("customer@example.test")).not.toBeInTheDocument();
     expect(redirect).not.toHaveBeenCalled();
   });
 
-  it("renders Charts over the same report and keeps table alternatives", async () => {
+  it("shows the account institution in the active filter chip", async () => {
+    signedIn();
+    const accountId = "11111111-1111-1111-1111-111111111111";
+    vi.mocked(loadReportPage).mockResolvedValue({
+      ok: true,
+      account,
+      inventory: {
+        accounts: [
+          {
+            id: accountId,
+            display_name: "Cheque",
+            institution: "Example Bank",
+            currency: "ZAR",
+            is_archived: false,
+            transaction_count: 1,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+        categories: [],
+        tags: [],
+      },
+      report: readyReport(),
+    });
+
+    render(await HomePage({ searchParams: Promise.resolve({ account: accountId }) }));
+
+    expect(
+      screen.getByRole("link", { name: /Account: Cheque — Example Bank/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows one removable chip per selected account and preserves the selection", async () => {
+    signedIn();
+    const accountA = "11111111-1111-1111-1111-111111111111";
+    const accountB = "22222222-2222-2222-2222-222222222222";
+    vi.mocked(loadReportPage).mockResolvedValue({
+      ok: true,
+      account,
+      inventory: {
+        accounts: [
+          {
+            id: accountA,
+            display_name: "Cheque",
+            institution: "Example Bank",
+            currency: "ZAR",
+            is_archived: false,
+            transaction_count: 1,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          },
+          {
+            id: accountB,
+            display_name: "Savings",
+            institution: null,
+            currency: "ZAR",
+            is_archived: false,
+            transaction_count: 1,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+        categories: [],
+        tags: [],
+      },
+      report: readyReport(),
+    });
+
+    render(
+      await HomePage({
+        searchParams: Promise.resolve({ account: `${accountB},${accountA}` }),
+      }),
+    );
+
+    expect(loadReportPage).toHaveBeenCalledWith("backend-token", account, {
+      view: "overview",
+      mode: "salary_cycle",
+      accounts: [accountA, accountB],
+    });
+    expect(screen.getByRole("checkbox", { name: "Cheque — Example Bank" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Savings" })).toBeChecked();
+    const firstChip = screen.getByRole("link", { name: "Account: Cheque — Example Bank ×" });
+    const secondChip = screen.getByRole("link", { name: "Account: Savings ×" });
+    expect(
+      new URL(firstChip.getAttribute("href") ?? "", "http://localhost").searchParams.get("account"),
+    ).toBe(accountB);
+    expect(
+      new URL(secondChip.getAttribute("href") ?? "", "http://localhost").searchParams.get(
+        "account",
+      ),
+    ).toBe(accountA);
+  });
+
+  it("renders Summary with totals, budgets, coverage, comparison and metric definitions", async () => {
     signedIn();
     vi.mocked(loadReportPage).mockResolvedValue({
       ok: true,
@@ -682,20 +798,42 @@ describe("home page", () => {
       report: readyReport(),
     });
 
-    render(await HomePage({ searchParams: Promise.resolve({ view: "charts" }) }));
+    render(await HomePage({ searchParams: Promise.resolve({ view: "summary" }) }));
 
     const nav = screen.getByRole("navigation", { name: "Overview views" });
-    expect(within(nav).getByRole("link", { name: "Charts" })).toHaveAttribute(
+    expect(within(nav).getByRole("link", { name: "Summary" })).toHaveAttribute(
       "aria-current",
       "page",
     );
-    expect(within(nav).getByRole("link", { name: "Summary" })).not.toHaveAttribute("aria-current");
-    expect(screen.getByText("Trend as a table")).toBeInTheDocument();
-    expect(screen.getByText("Merchant tags")).toBeInTheDocument();
-    expect(screen.getAllByText("Corner shop").length).toBeGreaterThan(0);
+    expect(within(nav).getByRole("link", { name: "Overview" })).not.toHaveAttribute("aria-current");
+    const periodPanel = screen.getByRole("region", { name: "Selected period" });
+    expect(periodPanel).toHaveTextContent(
+      /Salary cycle to date: 01 Nov 2026 to 15 Nov 2026 · Partial period · Open cycle to date/,
+    );
+    const dateInput = screen.getByLabelText("Calendar month");
+    const accountFilter = screen.getByRole("group", { name: "Account" });
+    expect(dateInput.compareDocumentPosition(periodPanel) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(
+      periodPanel.compareDocumentPosition(accountFilter) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByRole("region", { name: "Period totals" })).toBeInTheDocument();
+    expect(screen.getAllByText("Money in").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("R 1 000.00").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("R 800.00").length).toBeGreaterThan(0);
+    expect(screen.getByRole("heading", { name: "Budgets" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Combined statement coverage" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Comparison" })).toBeInTheDocument();
+    expect(screen.getByText("Metric dictionary and data policy")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Category spending trend" }),
+    ).not.toBeInTheDocument();
   });
 
-  it("draws a proportional bar for every category in the breakdown on Summary", async () => {
+  it("renders Trends with the grouped money in and out baseline and table alternative", async () => {
     signedIn();
     vi.mocked(loadReportPage).mockResolvedValue({
       ok: true,
@@ -704,7 +842,65 @@ describe("home page", () => {
       report: readyReport(),
     });
 
-    render(await HomePage());
+    render(await HomePage({ searchParams: Promise.resolve({ view: "trends" }) }));
+
+    const nav = screen.getByRole("navigation", { name: "Overview views" });
+    expect(within(nav).getByRole("link", { name: "Trends" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByRole("region", { name: "Trend" })).toBeInTheDocument();
+    expect(screen.getByText("Trend as a table")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Category spending trend" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders Tags with merchant tag rankings and overlap disclosure", async () => {
+    signedIn();
+    vi.mocked(loadReportPage).mockResolvedValue({
+      ok: true,
+      account,
+      inventory: { accounts: [], categories: [], tags: [] },
+      report: readyReport(),
+    });
+
+    render(await HomePage({ searchParams: Promise.resolve({ view: "tags" }) }));
+
+    expect(screen.getByRole("heading", { name: "Merchant tags" })).toBeInTheDocument();
+    expect(screen.getAllByText("Corner shop").length).toBeGreaterThan(0);
+    expect(screen.getByText(/tag amounts can overlap/i)).toBeInTheDocument();
+  });
+
+  it("renders Diagnostics with hidden, transfer and excluded sections", async () => {
+    signedIn();
+    vi.mocked(loadReportPage).mockResolvedValue({
+      ok: true,
+      account,
+      inventory: { accounts: [], categories: [], tags: [] },
+      report: readyReport(),
+    });
+
+    render(await HomePage({ searchParams: Promise.resolve({ view: "diagnostics" }) }));
+
+    expect(
+      screen.getByRole("region", { name: "Hidden, transfer and excluded diagnostics" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Hidden transactions" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Transfers" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Excluded" })).toBeInTheDocument();
+  });
+
+  it("draws a proportional bar for every category in the breakdown on Categories", async () => {
+    signedIn();
+    vi.mocked(loadReportPage).mockResolvedValue({
+      ok: true,
+      account,
+      inventory: { accounts: [], categories: [], tags: [] },
+      report: readyReport(),
+    });
+
+    render(await HomePage({ searchParams: Promise.resolve({ view: "categories" }) }));
 
     const breakdown = screen.getByRole("region", { name: "Category breakdown" });
     expect(breakdown.querySelectorAll(".category-share-track")).toHaveLength(4);
@@ -720,7 +916,7 @@ describe("home page", () => {
       report: readyReport(),
     });
 
-    render(await HomePage());
+    render(await HomePage({ searchParams: Promise.resolve({ view: "trends" }) }));
 
     const trend = screen.getByRole("region", { name: "Trend" });
 
@@ -810,7 +1006,7 @@ describe("home page", () => {
     expect(within(table).getByRole("cell", { name: "R 4 175.00" })).toBeInTheDocument();
   });
 
-  it("uses the same salary-cycle range for the category and main trend cards", async () => {
+  it("switches the main trend between recent salary-cycle counts on Trends", async () => {
     signedIn();
     const cycleTrend = [
       {
@@ -864,18 +1060,21 @@ describe("home page", () => {
     });
 
     const user = userEvent.setup();
-    render(await HomePage());
+    render(await HomePage({ searchParams: Promise.resolve({ view: "trends" }) }));
 
     const trend = screen.getByRole("region", { name: "Trend" });
     expect(within(trend).getByText("25 Aug – 24 Sep 2026 · 31 days")).toBeInTheDocument();
-    expect(within(trend).getByText(/same last 3 cycles/)).toBeInTheDocument();
+    expect(within(trend).getByText(/Showing the latest 3 cycles\./)).toBeInTheDocument();
+    expect(within(trend).getByRole("button", { name: "3 salary cycles" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
 
-    const category = screen.getByRole("region", { name: "Category spending trend" });
-    await user.click(within(category).getByRole("button", { name: "2 salary cycles" }));
+    await user.click(within(trend).getByRole("button", { name: "2 salary cycles" }));
 
     expect(within(trend).getByText("25 Sep – 24 Oct 2026 · 30 days")).toBeInTheDocument();
     expect(within(trend).queryByText("25 Aug – 24 Sep 2026 · 31 days")).not.toBeInTheDocument();
-    expect(within(trend).getByText(/same last 2 cycles/)).toBeInTheDocument();
+    expect(within(trend).getByText(/Showing the latest 2 cycles\./)).toBeInTheDocument();
   });
 
   it("keeps the category trend honest when the selected range has no recorded spending", async () => {
@@ -922,7 +1121,7 @@ describe("home page", () => {
     );
     expect(screen.getByRole("link", { name: "Use custom dates" })).toBeInTheDocument();
     expect(loadReportPage).toHaveBeenCalledWith("backend-token", account, {
-      view: "summary",
+      view: "overview",
       mode: "salary_cycle",
     });
   });
@@ -947,7 +1146,7 @@ describe("home page", () => {
       "/home?mode=calendar&preset=month_to_date",
     );
     expect(loadBudgetForState).toHaveBeenCalledWith("backend-token", {
-      view: "summary",
+      view: "overview",
       mode: "salary_cycle",
     });
   });
@@ -962,7 +1161,7 @@ describe("home page", () => {
     });
     vi.mocked(loadBudgetForState).mockResolvedValue({ ok: false, kind: "rate_limited" });
 
-    render(await HomePage());
+    render(await HomePage({ searchParams: Promise.resolve({ view: "summary" }) }));
 
     expect(screen.getAllByText("Money in").length).toBeGreaterThan(0);
     expect(screen.getAllByText("R 1 000.00").length).toBeGreaterThan(0);
@@ -1040,7 +1239,7 @@ describe("home page", () => {
   it("rejects malformed or repeated URL options without broadening the report", async () => {
     signedIn();
 
-    render(await HomePage({ searchParams: Promise.resolve({ view: ["summary", "charts"] }) }));
+    render(await HomePage({ searchParams: Promise.resolve({ view: ["summary", "summary"] }) }));
 
     expect(screen.getByText("Overview options are invalid")).toBeInTheDocument();
     expect(loadReportPage).not.toHaveBeenCalled();

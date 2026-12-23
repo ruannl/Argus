@@ -1,19 +1,26 @@
 import Link from "next/link";
+import {
+  markAccountReadFailure,
+  markOperationFailure,
+  observeOperation,
+} from "@/lib/server/operational-health/observations";
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
 import AppShell from "@/components/app-shell";
+import SessionLogoutForm from "@/components/session-logout-form";
 import WorkspaceExpired from "@/components/workspace-expired";
-import { endSessionAction } from "@/lib/server/account-actions";
 import {
   getCurrentAccount,
   listCategories,
+  listCategoryGroups,
   listFinancialAccounts,
   listMerchantAliases,
   listMerchantTags,
 } from "@/lib/server/backend-client";
 import type {
   Category,
+  CategoryGroupSnapshot,
   CurrentAccount,
   FinancialAccount,
   MerchantAlias,
@@ -24,13 +31,21 @@ import AccountsSection from "./accounts-section";
 import AliasesSection from "./aliases-section";
 import CategoryMutationNotice from "./category-mutation-notice";
 import CategoriesSection from "./categories-section";
+import CategoryGroupsSection from "./category-groups-section";
 import MerchantTagsSection from "./merchant-tags-section";
 import SectionTabs from "@/components/section-tabs";
 import { TABLE_CLASS, TABLE_ROW_CLASS, TABLE_WRAPPER_CLASS, TD_CLASS } from "./settings-ui";
 
 export const dynamic = "force-dynamic";
 
-const TAB_KEYS = ["accounts", "categories", "merchant-tags", "aliases", "profile"] as const;
+const TAB_KEYS = [
+  "accounts",
+  "categories",
+  "category-groups",
+  "merchant-tags",
+  "aliases",
+  "profile",
+] as const;
 type SettingsTabKey = (typeof TAB_KEYS)[number];
 
 function parseTab(value: string | string[] | undefined): SettingsTabKey {
@@ -43,6 +58,7 @@ type WorkspaceData = {
   categories: Category[] | null;
   tags: MerchantTag[] | null;
   aliases: MerchantAlias[] | null;
+  groups: CategoryGroupSnapshot | null;
 };
 
 async function loadWorkspace(backendToken: string): Promise<WorkspaceData> {
@@ -52,12 +68,25 @@ async function loadWorkspace(backendToken: string): Promise<WorkspaceData> {
     listMerchantTags(backendToken),
     listMerchantAliases(backendToken),
   ]);
+  for (const result of [accounts, categories, tags, aliases]) {
+    if (!result.ok) markOperationFailure(result.kind);
+  }
+
+  // Group ownership depends on the same category inventory. A failed group
+  // read never hides or disables the ordinary Category controls.
+  let groups: CategoryGroupSnapshot | null = null;
+  if (categories.ok) {
+    const result = await listCategoryGroups(backendToken);
+    if (!result.ok) markOperationFailure(result.kind);
+    groups = result.ok ? result.value : null;
+  }
 
   return {
     accounts: accounts.ok ? accounts.value.accounts : null,
     categories: categories.ok ? categories.value.categories : null,
     tags: tags.ok ? tags.value.merchant_tags : null,
     aliases: aliases.ok ? aliases.value.merchant_aliases : null,
+    groups,
   };
 }
 
@@ -130,14 +159,7 @@ function ProfileSection({ account }: { account: CurrentAccount }) {
             Admin
           </Link>
         ) : null}
-        <form action={endSessionAction}>
-          <button
-            className="inline-flex items-center justify-center rounded-full border border-line px-5 py-2.5 text-sm font-bold text-ink transition hover:border-ink hover:text-ink"
-            type="submit"
-          >
-            Log out
-          </button>
-        </form>
+        <SessionLogoutForm buttonClassName="inline-flex items-center justify-center rounded-full border border-line px-5 py-2.5 text-sm font-bold text-ink transition hover:border-ink hover:text-ink" />
       </div>
 
       <p className="mt-6 text-sm leading-6 text-muted">
@@ -167,7 +189,7 @@ function SettingsWorkspace({
     <AppShell
       account={account}
       activeNav="settings"
-      description="Manage your ZAR financial accounts, categories, tags, aliases, and profile."
+      description="Manage your ZAR financial accounts, categories, expense groups, tags, aliases, and profile."
       title="Settings"
     >
       {loadFailed ? (
@@ -206,6 +228,11 @@ function SettingsWorkspace({
             ),
           },
           {
+            key: "category-groups",
+            label: "Expense groups",
+            panel: <CategoryGroupsSection snapshot={data.groups} />,
+          },
+          {
             key: "merchant-tags",
             label: "Tags",
             panel: data.tags ? <MerchantTagsSection tags={data.tags} /> : <SectionUnavailable />,
@@ -240,34 +267,40 @@ export default async function SettingsPage({
 }: {
   searchParams?: Promise<{ tab?: string | string[] }>;
 } = {}) {
-  const initialTab = parseTab((await searchParams)?.tab);
-  const backendToken = (await auth())?.user?.backendToken;
-  if (!backendToken) {
-    redirect("/login");
-  }
+  return observeOperation("page.settings.data", async () => {
+    const initialTab = parseTab((await searchParams)?.tab);
+    const backendToken = (await auth())?.user?.backendToken;
+    if (!backendToken) {
+      markOperationFailure("unauthorized");
+      redirect("/login");
+    }
 
-  let account: CurrentAccount | null = null;
-  try {
-    account = await getCurrentAccount(backendToken);
-  } catch {
-    // Invalid, expired, revoked, and unavailable backend sessions all fail closed.
-  }
+    let account: CurrentAccount | null = null;
+    try {
+      account = await getCurrentAccount(backendToken);
+    } catch (error) {
+      markAccountReadFailure(error);
+      // Invalid, expired, revoked, and unavailable backend sessions all fail closed.
+    }
 
-  if (!account) {
-    return <WorkspaceExpired />;
-  }
+    if (!account) {
+      return <WorkspaceExpired />;
+    }
 
-  let data: WorkspaceData = {
-    accounts: null,
-    categories: null,
-    tags: null,
-    aliases: null,
-  };
-  try {
-    data = await loadWorkspace(backendToken);
-  } catch {
-    // Keep the shell and show the inline load notice.
-  }
+    let data: WorkspaceData = {
+      accounts: null,
+      categories: null,
+      tags: null,
+      aliases: null,
+      groups: null,
+    };
+    try {
+      data = await loadWorkspace(backendToken);
+    } catch {
+      markOperationFailure();
+      // Keep the shell and show the inline load notice.
+    }
 
-  return <SettingsWorkspace account={account} data={data} initialTab={initialTab} />;
+    return <SettingsWorkspace account={account} data={data} initialTab={initialTab} />;
+  });
 }

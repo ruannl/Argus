@@ -1,5 +1,6 @@
 "use client";
 
+import { accountFilterLabel } from "@/lib/account-label";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
@@ -414,7 +415,7 @@ export default function SalaryCycleWorkspace({
               <option value="">All accounts</option>
               {accounts.map((account) => (
                 <option key={account.id} value={account.id}>
-                  {account.display_name}
+                  {accountFilterLabel(account)}
                   {account.is_archived ? " (archived)" : ""}
                 </option>
               ))}

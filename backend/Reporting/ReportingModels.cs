@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using argus.Server.Transactions;
 
 namespace argus.Server.Reporting;
@@ -29,7 +30,8 @@ public sealed record ReportPeriodRequest(string? Mode,
 public sealed record ReportFiltersRequest(Guid? FinancialAccountId,
                                           Guid? CategoryId,
                                           string? MerchantTag,
-                                          string? Direction);
+                                          string? Direction,
+                                          Guid[]? FinancialAccountIds = null);
 
 public sealed record ReportQueryRequest(string? View,
                                         ReportPeriodRequest? Period,
@@ -58,7 +60,7 @@ public sealed record SalaryCycleListQuery(string? BeforeDate);
 public sealed record ReportQueryPlan(string View,
                                      ReportPeriodRequest? Period,
                                      bool PeriodNotFound,
-                                     Guid? FinancialAccountId,
+                                     Guid[] FinancialAccountIds,
                                      Guid? CategoryId,
                                      Guid? MerchantTagId,
                                      bool Untagged,
@@ -137,7 +139,8 @@ public sealed record ReportFilterDescriptor(string StartDate,
                                             string Visibility,
                                             string? CalculationScope,
                                             Guid[]? ExcludedCategoryIds,
-                                            bool? CategoryConfirmed = null);
+                                            bool? CategoryConfirmed = null,
+                                            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? FinancialAccountIds = null);
 
 public sealed record ReportGapResponse(string StartDate, string EndDate, long Days);
 
@@ -190,6 +193,38 @@ public sealed record ReportGroupTotalsResponse(string Kind,
                                                string MoneyOut,
                                                string Net,
                                                long Count);
+
+/// <summary>
+/// One constituent Expense category inside the alternate Money out grouping.
+/// A prior-only category has a current amount of zero and no current drill-down
+/// descriptor.
+/// </summary>
+public sealed record ReportExpenseGroupCategoryResponse(Guid Id,
+                                                         string DisplayName,
+                                                         bool IsArchived,
+                                                         string Amount,
+                                                         long Count,
+                                                         string? PriorAmount,
+                                                         long? PriorCount,
+                                                         ReportFilterDescriptor? Descriptor);
+
+/// <summary>
+/// One named Expense group in the alternate Money out projection. The subtotal
+/// is additive over its constituent categories; it is never a second headline.
+/// </summary>
+public sealed record ReportExpenseGroupResponse(Guid Id,
+                                                 string DisplayName,
+                                                 string Amount,
+                                                 string? PriorAmount,
+                                                 ReportExpenseGroupCategoryResponse[] Categories);
+
+/// <summary>
+/// The alternate Overview Money out breakdown. Every category in the union of
+/// current and available comparison outflows appears exactly once, under its
+/// current group or as an ungrouped row.
+/// </summary>
+public sealed record ReportExpenseGroupBreakdownResponse(ReportExpenseGroupResponse[] Groups,
+                                                         ReportExpenseGroupCategoryResponse[] Ungrouped);
 
 public sealed record ReportUntaggedResponse(string Amount,
                                             long Count,
@@ -368,6 +403,9 @@ public sealed record ReportResponse(string Status,
                                     ReportTransactionPageResponse? Transactions,
                                     ReportCategoryChangesResponse? CategoryChanges,
                                     ReportSetupResponse? Setup,
+                                    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                                    ReportExpenseGroupBreakdownResponse? ExpenseGroupBreakdown,
+                                    TransactionHealthResponse? TransactionHealth,
                                     string[] PolicyLabels);
 
 // --- Salary cycle responses -------------------------------------------------
@@ -498,19 +536,38 @@ public static class ReportRequestParser
 
     public static bool TryParseFilters(ReportFiltersRequest? request,
                                        string view,
-                                       out Guid? financialAccountId,
+                                       out Guid[] financialAccountIds,
                                        out Guid? categoryId,
                                        out Guid? merchantTagId,
                                        out bool untagged,
                                        out string? direction)
     {
-        financialAccountId = request?.FinancialAccountId;
+        financialAccountIds = [];
         categoryId = request?.CategoryId;
         merchantTagId = null;
         untagged = false;
         direction = request?.Direction;
 
-        if (financialAccountId == Guid.Empty || categoryId == Guid.Empty)
+        if (request?.FinancialAccountId is Guid singleAccountId)
+        {
+            if (singleAccountId == Guid.Empty || request.FinancialAccountIds is not null)
+            {
+                return false;
+            }
+            financialAccountIds = [singleAccountId];
+        }
+        if (request?.FinancialAccountIds is not null)
+        {
+            if (request.FinancialAccountIds.Length is 0 or > ReportingLimits.MaxFinancialAccountIds ||
+                request.FinancialAccountIds.Any(id => id == Guid.Empty) ||
+                request.FinancialAccountIds.Distinct().Count() != request.FinancialAccountIds.Length)
+            {
+                return false;
+            }
+            financialAccountIds = request.FinancialAccountIds.Order().ToArray();
+        }
+
+        if (categoryId == Guid.Empty)
         {
             return false;
         }
@@ -552,7 +609,7 @@ public static class ReportRequestParser
 
     public static bool TryParseReportQuery(ReportQueryRequest? request, out ReportQueryPlan plan)
     {
-        plan = new ReportQueryPlan("overview", null, false, null, null, null, false, null, 1, 1, 1, 1, 1, 0);
+        plan = new ReportQueryPlan("overview", null, false, [], null, null, false, null, 1, 1, 1, 1, 1, 0);
         if (request is null || !TryParseView(request.View, out string view))
         {
             return false;
@@ -563,7 +620,7 @@ public static class ReportRequestParser
             return false;
         }
 
-        if (!TryParseFilters(request.Filters, view, out Guid? accountId, out Guid? categoryId, out Guid? merchantTagId, out bool untagged, out string? direction))
+        if (!TryParseFilters(request.Filters, view, out Guid[] accountIds, out Guid? categoryId, out Guid? merchantTagId, out bool untagged, out string? direction))
         {
             return false;
         }
@@ -591,7 +648,7 @@ public static class ReportRequestParser
             view,
             request.Period,
             notFound,
-            accountId,
+            accountIds,
             categoryId,
             merchantTagId,
             untagged,

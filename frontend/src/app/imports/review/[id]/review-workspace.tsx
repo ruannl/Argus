@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 import {
   EDITOR_ROW_CLASS,
@@ -14,11 +14,12 @@ import {
   TD_CLASS,
   TH_CLASS,
 } from "@/components/table-styles";
-import { createMerchantTagAction } from "@/lib/server/finance-actions";
+import { createCategoryAction, createMerchantTagAction } from "@/lib/server/finance-actions";
 import {
   abandonImportReviewAction,
   commitImportReviewAction,
   patchImportReviewAction,
+  queryImportReviewAction,
   refreshImportReviewAction,
 } from "@/lib/server/import-actions";
 import type { ImportActionResult } from "@/lib/server/import-actions";
@@ -27,11 +28,25 @@ import type {
   ImportReviewDecision,
   ImportReviewDetail,
   ImportReviewRow,
+  ImportReviewSummary,
   MerchantTag,
 } from "@/lib/server/backend-client";
 
 import { sortByDisplayName } from "@/lib/display-order";
+import {
+  sameReviewCategorySuggestions,
+  type ReviewCategoryChoiceHint,
+} from "@/lib/import-review-category-suggestions";
+import { IMPORT_REVIEW_DESCRIPTION_FILTER_MAX_SCALARS } from "@/lib/import-review-view";
+import { suggestionEvidenceLabel } from "@/lib/suggestion-evidence";
 
+import CommitRecovery from "./commit-recovery";
+import {
+  clearCommitTupleIfMatches,
+  saveCommitTuple,
+  useCommitTuple,
+  type CommitTuple,
+} from "./commit-tuple";
 import { REVIEW_PAGE_SIZES } from "./review-page-sizes";
 
 type ReviewWorkspaceProps = {
@@ -88,6 +103,76 @@ function blockingReason(row: ImportReviewRow): string | null {
   return null;
 }
 
+/**
+ * A row can carry a deliberate category only when the import will use it as a
+ * transaction. Skipped, suppressed-without-override and invalid rows cannot
+ * contribute one, so category controls never offer automatic acceptance for
+ * them.
+ */
+function categorisable(row: ImportReviewRow): boolean {
+  return (
+    !row.skip &&
+    !(suppressed(row) && !row.override) &&
+    row.within_file_state !== "pending" &&
+    row.validation_codes.length === 0 &&
+    row.transaction_date !== null &&
+    row.amount !== null
+  );
+}
+
+function decideRow(row: ImportReviewRow, decision: ImportReviewDecision): ImportReviewRow {
+  if (decision.within_file_action) {
+    if (row.within_file_group !== decision.within_file_group) {
+      return row;
+    }
+    const skip = decision.within_file_action === "skip_all";
+    return {
+      ...row,
+      skip,
+      within_file_state: skip ? "skip" : "keep",
+      override: skip ? false : row.override,
+    };
+  }
+  if (row.row_id !== decision.row_id) {
+    return row;
+  }
+  const selectedCategoryId = decision.reset_category_to_suggestion
+    ? row.suggested_category_id
+    : decision.selected_category_id !== undefined
+      ? decision.selected_category_id
+      : row.selected_category_id;
+  const categoryDecided = decision.reset_category_to_suggestion
+    ? false
+    : decision.selected_category_id !== undefined
+      ? true
+      : row.category_decided;
+  return {
+    ...row,
+    skip: decision.skip ?? row.skip,
+    override: decision.override ?? row.override,
+    within_file_state: decision.within_file_state ?? row.within_file_state,
+    selected_tag_ids: decision.selected_tag_ids ?? row.selected_tag_ids,
+    selected_category_id: selectedCategoryId,
+    category_decided: categoryDecided,
+  };
+}
+
+function categoryChoiceHintsFromRows(
+  rows: readonly ImportReviewRow[],
+): Record<string, ReviewCategoryChoiceHint> {
+  const hints: Record<string, ReviewCategoryChoiceHint> = {};
+  for (const row of rows) {
+    if (categorisable(row) && row.category_decided && row.selected_category_id !== null) {
+      hints[row.row_id] = {
+        rowId: row.row_id,
+        description: row.description,
+        categoryId: row.selected_category_id,
+      };
+    }
+  }
+  return hints;
+}
+
 function reviewHref(
   reviewId: string,
   page: number,
@@ -134,25 +219,87 @@ export default function ReviewWorkspace({
   const [version, setVersion] = useState(summary.version);
   const [hash, setHash] = useState(summary.summary_hash);
   const [rows, setRows] = useState(review.page.rows);
+  const [viewTotal, setViewTotal] = useState(review.page.total);
+  const [viewPage, setViewPage] = useState(review.page.page);
+  const [viewPageSize, setViewPageSize] = useState(review.page.page_size);
+  const [descriptionInput, setDescriptionInput] = useState("");
+  const [descriptionFilter, setDescriptionFilter] = useState("");
   const [tagList, setTagList] = useState(tags);
-  const categoryList = categories;
+  const [categoryList, setCategoryList] = useState(categories);
+  const [categoryChoiceHints, setCategoryChoiceHints] = useState<
+    Record<string, ReviewCategoryChoiceHint>
+  >(() => categoryChoiceHintsFromRows(rows));
   const categoriesById = new Map(categoryList.map((category) => [category.id, category]));
   const assignableCategories = sortByDisplayName(
     categoryList.filter((category) => !category.is_archived && category.kind !== "Uncategorised"),
+  );
+  const sameReviewSuggestions = sameReviewCategorySuggestions(
+    rows,
+    categoriesById,
+    Object.values(categoryChoiceHints),
   );
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
   const [repeat, setRepeat] = useState<string[] | null>(null);
   const [confirmAbandon, setConfirmAbandon] = useState(false);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
+  const [memoryTuple, setMemoryTuple] = useState<CommitTuple | null>(null);
+  const [mutationBlocked, setMutationBlocked] = useState(false);
+  const [authRequired, setAuthRequired] = useState(false);
+  const viewKey = `${review.summary.id}:${review.page.page}:${review.page.page_size}:${sortDirection}:${possibleOnly}:${excludePossible}:${repeatsInFile}:${untaggedOnly}`;
+  // The rows, page metadata, version and hash are adopted together. A view
+  // change is read-only until a coherent read for the requested view arrives.
+  const [adoptedViewKey, setAdoptedViewKey] = useState(viewKey);
+  const viewPending = adoptedViewKey !== viewKey;
+  const commitRecord = useCommitTuple(summary.id);
+  const pendingCommit =
+    memoryTuple !== null || commitRecord.state === "found" || commitRecord.state === "invalid";
+  const inFlightRef = useRef(false);
+  const versionRef = useRef(version);
+  const hashRef = useRef(hash);
+  const reviewIdRef = useRef(summary.id);
+  const adoptedViewKeyRef = useRef(viewKey);
+  const staleRefreshRef = useRef<string | null>(null);
+  const targetingInvalidRef = useRef(false);
+  const descriptionFilterRef = useRef(descriptionFilter);
+  const viewPageRef = useRef(viewPage);
+  const queryDescriptionViewRef = useRef<
+    (
+      targetPage: number,
+      nextFilter: string,
+      options?: { preserveMessage?: boolean; preserveDescription?: boolean },
+    ) => Promise<void>
+  >(async () => {});
   const tagsById = new Map(tagList.map((tag) => [tag.id, tag]));
-  const totalPages = Math.max(1, Math.ceil(review.page.total / review.page.page_size));
+  const totalPages = Math.max(1, Math.ceil(viewTotal / viewPageSize));
   const invalidUnskipped = summary.invalid_unskipped_count > 0;
   const pendingGroups = summary.within_file_pending_count > 0;
   const hasReviewedOutcome = summary.imported_count > 0 || summary.suppressed_count > 0;
   const includedCount = summary.imported_count;
-  const canCommit = !busy && !invalidUnskipped && !pendingGroups && hasReviewedOutcome;
+  const signInReturnTo = reviewHref(
+    summary.id,
+    review.page.page,
+    pageSize,
+    sortDirection,
+    possibleOnly,
+    excludePossible,
+    repeatsInFile,
+    untaggedOnly,
+  );
+  const canCommit =
+    !busy &&
+    !pendingCommit &&
+    !mutationBlocked &&
+    !viewPending &&
+    !invalidUnskipped &&
+    !pendingGroups &&
+    hasReviewedOutcome;
   const commitBlockers: string[] = [];
+  if (pendingCommit) {
+    commitBlockers.push(
+      "An earlier commit attempt has no confirmed result. Check it above before starting another.",
+    );
+  }
   if (invalidUnskipped) {
     commitBlockers.push(
       `${summary.invalid_unskipped_count} invalid row${
@@ -166,7 +313,7 @@ export default function ReviewWorkspace({
         summary.within_file_pending_count === 1 ? "" : "s"
       } still need${
         summary.within_file_pending_count === 1 ? "s" : ""
-      } a decision. Open Details on a row marked "Repeats in file" and choose keep all, skip all, or skip this row only.`,
+      } a decision. Open Classify on a row marked "Repeats in file" and choose keep all, skip all, or skip this row only.`,
     );
   }
   if (!hasReviewedOutcome) {
@@ -175,25 +322,194 @@ export default function ReviewWorkspace({
     );
   }
 
+  useEffect(() => {
+    descriptionFilterRef.current = descriptionFilter;
+    viewPageRef.current = viewPage;
+    queryDescriptionViewRef.current = queryDescriptionView;
+  });
+
+  // The review page keeps one client owner across page, sort and filter
+  // changes. The confirmed version wins; a newer version invalidates any
+  // targeting made against the previous version, and a current read is the
+  // only thing that clears a blocked mutation state. Rows, page metadata,
+  // version and hash are adopted as one snapshot: while the requested view
+  // has no coherent read, every category control stays inert.
+  useEffect(() => {
+    const viewChanged = adoptedViewKeyRef.current !== viewKey;
+
+    const incomingVersion = review.summary.version;
+    if (review.summary.id !== reviewIdRef.current) {
+      // A different review never inherits selection, focus or recovery state.
+      reviewIdRef.current = review.summary.id;
+      versionRef.current = incomingVersion;
+      hashRef.current = review.summary.summary_hash;
+      adoptedViewKeyRef.current = viewKey;
+      setAdoptedViewKey(viewKey);
+      setSummary(review.summary);
+      setVersion(incomingVersion);
+      setHash(review.summary.summary_hash);
+      setRows(review.page.rows);
+      setViewTotal(review.page.total);
+      setViewPage(review.page.page);
+      setViewPageSize(review.page.page_size);
+      setDescriptionInput("");
+      setDescriptionFilter("");
+      setCategoryChoiceHints(categoryChoiceHintsFromRows(review.page.rows));
+      setMemoryTuple(null);
+      setMutationBlocked(false);
+      setAuthRequired(false);
+      setMessage(null);
+      targetingInvalidRef.current = false;
+      staleRefreshRef.current = null;
+      return;
+    }
+
+    if (incomingVersion < versionRef.current) {
+      // A newer confirmed state already exists locally. Keep the confirmed
+      // rows and make the mismatched view read-only until a coherent read
+      // succeeds; do not let a late page response enable stale controls.
+      if (viewChanged && staleRefreshRef.current !== viewKey) {
+        staleRefreshRef.current = viewKey;
+        router.refresh();
+      }
+      return;
+    }
+
+    const versionChanged = incomingVersion > versionRef.current;
+    const targetingInvalid = targetingInvalidRef.current;
+    const hasDescriptionFilter = !viewChanged && descriptionFilterRef.current !== "";
+    versionRef.current = incomingVersion;
+    hashRef.current = review.summary.summary_hash;
+    adoptedViewKeyRef.current = viewKey;
+    setAdoptedViewKey(viewKey);
+    staleRefreshRef.current = null;
+    targetingInvalidRef.current = false;
+    setSummary(review.summary);
+    setVersion(incomingVersion);
+    setHash(review.summary.summary_hash);
+    if (!hasDescriptionFilter) {
+      setRows(review.page.rows);
+      setViewTotal(review.page.total);
+      setViewPage(review.page.page);
+      setViewPageSize(review.page.page_size);
+      if (viewChanged) {
+        setDescriptionInput("");
+        setDescriptionFilter("");
+      }
+    } else if (versionChanged) {
+      // An RSC refresh for the same view carries unfiltered rows; reapply
+      // the private description filter against the newer review snapshot.
+      void queryDescriptionViewRef.current(viewPageRef.current, descriptionFilterRef.current, {
+        preserveMessage: true,
+      });
+    }
+    setMutationBlocked(false);
+    setAuthRequired(false);
+
+    if (targetingInvalid || versionChanged) {
+      setMessage({
+        tone: "status",
+        text: targetingInvalid
+          ? "The earlier change was not confirmed. Review the current row before editing again."
+          : "The review changed. Review the latest rows before editing.",
+      });
+    }
+  }, [review, viewKey, router]);
+
+  // A failed category inventory makes category editing unusable until the
+  // review reloads with a current category list.
+  const previousCategoriesUnavailableRef = useRef(categoriesUnavailable);
+  useEffect(() => {
+    if (categoriesUnavailable && !previousCategoriesUnavailableRef.current) {
+      targetingInvalidRef.current = true;
+      setMessage({
+        tone: "error",
+        text: "Category choices could not be loaded. Category controls stay disabled until the review reloads.",
+      });
+    }
+    previousCategoriesUnavailableRef.current = categoriesUnavailable;
+  }, [categoriesUnavailable]);
+
   async function run(
     action: () => Promise<ImportActionResult>,
     onSuccess?: (result: ImportActionResult) => void,
     refreshAfter = false,
+    requiresReview = false,
   ): Promise<ImportActionResult | null> {
+    if (inFlightRef.current) return null;
+    inFlightRef.current = true;
     setBusy(true);
     setMessage(null);
     try {
       const result = await action();
-      setMessage({ tone: result.ok ? "status" : "error", text: result.message });
-      if (result.review) {
-        setSummary(result.review);
-        setVersion(result.review.version);
-        setHash(result.review.summary_hash);
+
+      if (result.ok && requiresReview && !result.review) {
+        targetingInvalidRef.current = true;
+        setMessage({
+          tone: "error",
+          text: "The review response was incomplete, so the current state is unknown. Reload the review before editing or committing.",
+        });
+        setMutationBlocked(true);
+        return result;
       }
+
+      let applied = true;
+      if (result.ok && result.review) {
+        if (result.review.id !== reviewIdRef.current) {
+          targetingInvalidRef.current = true;
+          setMessage({
+            tone: "error",
+            text: "The response did not describe this review. Reload before editing or committing.",
+          });
+          setMutationBlocked(true);
+          return result;
+        }
+        if (result.review.version < versionRef.current) {
+          // A newer read is already on screen. The older acknowledgement is
+          // not allowed to replace it or to apply its decision over it.
+          applied = false;
+          setMessage({
+            tone: "status",
+            text: "A newer review state was already loaded; the earlier response was not applied.",
+          });
+        } else {
+          if (
+            result.review.version === versionRef.current &&
+            result.review.summary_hash !== hashRef.current
+          ) {
+            targetingInvalidRef.current = true;
+            setMessage({
+              tone: "error",
+              text: "The review response did not match the displayed state. Reload before editing or committing.",
+            });
+            setMutationBlocked(true);
+            return result;
+          }
+          const gap = result.review.version > versionRef.current + 1;
+          versionRef.current = result.review.version;
+          hashRef.current = result.review.summary_hash;
+          setSummary(result.review);
+          setVersion(result.review.version);
+          setHash(result.review.summary_hash);
+          setMessage({ tone: result.ok ? "status" : "error", text: result.message });
+          if (gap) {
+            targetingInvalidRef.current = true;
+            setMutationBlocked(true);
+            setMessage({
+              tone: "error",
+              text: "The review changed in another tab. Reload it before editing or committing.",
+            });
+            router.refresh();
+          }
+        }
+      } else {
+        setMessage({ tone: result.ok ? "status" : "error", text: result.message });
+      }
+
       if (!result.ok && result.errorKind === "statement_repeat") {
         setRepeat(result.existingImportIds ?? []);
       }
-      if (result.ok) {
+      if (result.ok && applied) {
         onSuccess?.(result);
         if (refreshAfter) {
           router.refresh();
@@ -201,11 +517,131 @@ export default function ReviewWorkspace({
       }
       return result;
     } catch {
-      setMessage({ tone: "error", text: "Something went wrong. Please try again." });
+      targetingInvalidRef.current = true;
+      setMessage({
+        tone: "error",
+        text: "That change could not be confirmed; it may still have been saved. Reload the review before editing or committing. No automatic retry was made.",
+      });
+      setMutationBlocked(true);
       return null;
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
+  }
+
+  async function queryDescriptionView(
+    targetPage: number,
+    nextFilter: string,
+    options?: { preserveMessage?: boolean; preserveDescription?: boolean },
+  ): Promise<void> {
+    if (inFlightRef.current || viewPending) return;
+    const trimmed = nextFilter.trim();
+    if (Array.from(trimmed).length > IMPORT_REVIEW_DESCRIPTION_FILTER_MAX_SCALARS) {
+      setMessage({
+        tone: "error",
+        text: `Description filter must be ${IMPORT_REVIEW_DESCRIPTION_FILTER_MAX_SCALARS} characters or fewer.`,
+      });
+      return;
+    }
+    inFlightRef.current = true;
+    setBusy(true);
+    if (!options?.preserveMessage) {
+      setMessage(null);
+    }
+    try {
+      const result = await queryImportReviewAction(reviewIdRef.current, {
+        page: targetPage,
+        page_size: pageSize,
+        sort_direction: sortDirection,
+        ...(possibleOnly
+          ? { duplicates: "possible" as const }
+          : excludePossible
+            ? { duplicates: "exclude" as const }
+            : {}),
+        ...(repeatsInFile ? { repeats: "file" as const } : {}),
+        ...(untaggedOnly ? { untagged: true } : {}),
+        ...(trimmed ? { description: trimmed } : {}),
+      });
+      if (!result.ok) {
+        if (result.authRequired) {
+          targetingInvalidRef.current = true;
+          setAuthRequired(true);
+          setMutationBlocked(true);
+          setMessage({
+            tone: "error",
+            text: "Your session expired; the description filter could not be applied. Sign in again, then reload the review.",
+          });
+          return;
+        }
+        setMessage({
+          tone: "error",
+          text:
+            trimmed === ""
+              ? "The filtered review could not be refreshed. Your review changes are unchanged; try again or reload the review."
+              : result.message,
+        });
+        return;
+      }
+      const detail = result.review;
+      if (detail.summary.id !== reviewIdRef.current) {
+        setMessage({
+          tone: "error",
+          text: "The response did not describe this review. Reload before editing or committing.",
+        });
+        setMutationBlocked(true);
+        return;
+      }
+      if (detail.summary.version < versionRef.current) {
+        setMessage({
+          tone: "status",
+          text: "A newer review state was already loaded; the filtered rows were not applied.",
+        });
+        return;
+      }
+      const versionChanged = detail.summary.version !== versionRef.current;
+      versionRef.current = detail.summary.version;
+      hashRef.current = detail.summary.summary_hash;
+      setSummary(detail.summary);
+      setVersion(detail.summary.version);
+      setHash(detail.summary.summary_hash);
+      setAuthRequired(false);
+      if (versionChanged) {
+        targetingInvalidRef.current = false;
+        setMessage({
+          tone: "status",
+          text: "The review changed. Review the latest rows before editing.",
+        });
+      }
+      setRows(detail.page.rows);
+      setViewPage(detail.page.page);
+      setViewTotal(detail.page.total);
+      setViewPageSize(detail.page.page_size);
+      if (!options?.preserveDescription) {
+        setDescriptionFilter(trimmed);
+        setDescriptionInput(trimmed);
+      }
+    } catch {
+      setMessage({
+        tone: "error",
+        text:
+          trimmed === ""
+            ? "The filtered review could not be refreshed. Your review changes are unchanged; try again or reload the review."
+            : "The description filter could not be loaded. Your review changes are unchanged; try again or reload the review.",
+      });
+    } finally {
+      inFlightRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function clearDescriptionFilter() {
+    if (inFlightRef.current || viewPending) return;
+    if (descriptionFilter === "") {
+      setDescriptionInput("");
+      return;
+    }
+    await queryDescriptionView(review.page.page, "");
   }
 
   /**
@@ -214,66 +650,157 @@ export default function ReviewWorkspace({
    * requests and could exhaust the finance IP budget during a large review.
    */
   function applyDecision(decision: ImportReviewDecision) {
-    setRows((current) => {
-      const updated = current.map((row) => {
-        if (decision.within_file_action) {
-          if (row.within_file_group !== decision.within_file_group) {
-            return row;
+    setRows((current) =>
+      current
+        .map((row) => decideRow(row, decision))
+        .filter((row) => {
+          if (possibleOnly && row.skip) {
+            return false;
           }
-          const skip = decision.within_file_action === "skip_all";
-          return {
-            ...row,
-            skip,
-            within_file_state: skip ? "skip" : "keep",
-            override: skip ? false : row.override,
-          };
-        }
-        if (row.row_id !== decision.row_id) {
-          return row;
-        }
-        const selectedCategoryId = decision.reset_category_to_suggestion
-          ? row.suggested_category_id
-          : decision.selected_category_id !== undefined
-            ? decision.selected_category_id
-            : row.selected_category_id;
-        const categoryDecided = decision.reset_category_to_suggestion
-          ? false
-          : decision.selected_category_id !== undefined
-            ? true
-            : row.category_decided;
-        return {
-          ...row,
-          skip: decision.skip ?? row.skip,
-          override: decision.override ?? row.override,
-          within_file_state: decision.within_file_state ?? row.within_file_state,
-          selected_tag_ids: decision.selected_tag_ids ?? row.selected_tag_ids,
-          selected_category_id: selectedCategoryId,
-          category_decided: categoryDecided,
-        };
-      });
+          if (untaggedOnly && row.selected_tag_ids.length > 0) {
+            return false;
+          }
+          return true;
+        }),
+    );
+  }
 
-      return updated.filter((row) => {
-        if (possibleOnly && row.skip) {
-          return false;
-        }
-        if (untaggedOnly && row.selected_tag_ids.length > 0) {
-          return false;
-        }
-        return true;
+  /**
+   * A definite refusal means the write did not happen. An unavailable reply
+   * means the write may still arrive, so the page keeps the confirmed version
+   * and never resubmits automatically.
+   */
+  function handlePatchFailure(result: ImportActionResult) {
+    if (result.authRequired) {
+      targetingInvalidRef.current = true;
+      setAuthRequired(true);
+      setMutationBlocked(true);
+      setMessage({
+        tone: "error",
+        text: "Your session expired; the change was not saved. Sign in again, then reload the review before editing or committing.",
       });
+      return;
+    }
+    if (!result.errorKind || result.errorKind === "unavailable") {
+      targetingInvalidRef.current = true;
+      setMutationBlocked(true);
+      setMessage({
+        tone: "error",
+        text: "That change could not be confirmed; it may still have been saved. The latest review state is unknown, so editing and commit are stopped until a reload succeeds. No automatic retry was made.",
+      });
+      return;
+    }
+    if (result.errorKind === "version_conflict" || result.errorKind === "review_stale") {
+      targetingInvalidRef.current = true;
+      setMutationBlocked(true);
+      setMessage({
+        tone: "error",
+        text: "The review changed before this change could be saved. Reload it to see the current state before editing or committing.",
+      });
+      return;
+    }
+    if (result.errorKind === "category_unavailable") {
+      setMessage({
+        tone: "error",
+        text: "That category is no longer available. The change was not saved; choose another category or clear it.",
+      });
+      return;
+    }
+    setMessage({ tone: "error", text: result.message });
+  }
+
+  function recordReviewCategoryHint(row: ImportReviewRow) {
+    setCategoryChoiceHints((current) => {
+      const shouldRecord =
+        categorisable(row) && row.category_decided && row.selected_category_id !== null;
+      const existing = current[row.row_id];
+      if (!shouldRecord) {
+        if (existing === undefined) {
+          return current;
+        }
+        const next = { ...current };
+        delete next[row.row_id];
+        return next;
+      }
+      if (
+        existing !== undefined &&
+        existing.categoryId === row.selected_category_id &&
+        existing.description === row.description
+      ) {
+        return current;
+      }
+      return {
+        ...current,
+        [row.row_id]: {
+          rowId: row.row_id,
+          description: row.description,
+          categoryId: row.selected_category_id!,
+        },
+      };
     });
   }
 
-  function patch(decision: ImportReviewDecision, statementOverride?: boolean) {
+  function patch(
+    decision: ImportReviewDecision,
+    statementOverride?: boolean,
+    options?: {
+      successMessage?: string;
+      membershipChange?: boolean;
+    },
+  ) {
+    if (inFlightRef.current || viewPending) return;
+    const expectedVersion = versionRef.current;
+    const changedRow =
+      decision.within_file_action === undefined
+        ? (rows.find((row) => row.row_id === decision.row_id) ?? null)
+        : null;
+    const refreshAfter = (possibleOnly || untaggedOnly) && options?.membershipChange !== false;
     void run(
-      () => patchImportReviewAction(summary.id, version, [decision], statementOverride),
-      () => applyDecision(decision),
-      // A filtered view can gain rows as well as lose them after a group or
-      // tag decision. Reload the filtered page so its membership and counts
-      // stay authoritative; the local update still makes the current row
-      // respond immediately.
-      possibleOnly || untaggedOnly,
-    );
+      () => patchImportReviewAction(summary.id, expectedVersion, [decision], statementOverride),
+      () => {
+        applyDecision(decision);
+        if (changedRow !== null) {
+          recordReviewCategoryHint(decideRow(changedRow, decision));
+        }
+        if (options?.successMessage) {
+          setMessage({ tone: "status", text: options.successMessage });
+        }
+      },
+      // Refresh only the filtered review rows through the bounded query action
+      // instead of re-rendering the whole route, which also re-fetched the
+      // category and tag inventories after every membership change.
+      false,
+      true,
+    ).then((result) => {
+      if (result && !result.ok) {
+        handlePatchFailure(result);
+      } else if (result?.ok && refreshAfter) {
+        void queryDescriptionView(viewPage, descriptionFilter, {
+          preserveMessage: true,
+          preserveDescription: true,
+        });
+      }
+    });
+  }
+
+  function acceptSuggestion(row: ImportReviewRow) {
+    // The control displays this exact suggestion UUID; send that snapshot even
+    // when the row's current selection or a newer view differs.
+    const suggestionId = row.suggested_category_id;
+    if (!suggestionId || row.category_decided || busy || mutationBlocked || viewPending) return;
+    if (!categorisable(row)) return;
+    const suggestionCategory = categoriesById.get(suggestionId);
+    if (
+      suggestionCategory === undefined ||
+      suggestionCategory.is_archived ||
+      suggestionCategory.kind === "Uncategorised"
+    ) {
+      return;
+    }
+    patch({ row_id: row.row_id, selected_category_id: suggestionId }, undefined, {
+      membershipChange: false,
+      successMessage: "Category decision saved for the import.",
+    });
   }
 
   function toggleSkip(row: ImportReviewRow) {
@@ -288,44 +815,62 @@ export default function ReviewWorkspace({
     if (row.within_file_group) {
       decision.within_file_state = next ? "skip" : "keep";
     }
-    patch(decision);
+    patch(decision, undefined, { membershipChange: possibleOnly });
   }
 
   function toggleOverride(row: ImportReviewRow) {
-    patch({ row_id: row.row_id, override: !row.override });
+    patch({ row_id: row.row_id, override: !row.override }, undefined, {
+      membershipChange: possibleOnly,
+    });
   }
 
   function groupDecision(row: ImportReviewRow, action: "keep_all" | "skip_all") {
     if (!row.within_file_group) return;
-    patch({
-      row_id: row.row_id,
-      within_file_group: row.within_file_group,
-      within_file_action: action,
-    });
+    patch(
+      {
+        row_id: row.row_id,
+        within_file_group: row.within_file_group,
+        within_file_action: action,
+      },
+      undefined,
+      { membershipChange: possibleOnly },
+    );
   }
 
   function addTag(row: ImportReviewRow, tagId: string) {
     if (row.selected_tag_ids.includes(tagId)) return;
-    patch({ row_id: row.row_id, selected_tag_ids: [...row.selected_tag_ids, tagId] });
-  }
-
-  function removeTag(row: ImportReviewRow, tagId: string) {
-    patch({
-      row_id: row.row_id,
-      selected_tag_ids: row.selected_tag_ids.filter((id) => id !== tagId),
+    patch({ row_id: row.row_id, selected_tag_ids: [...row.selected_tag_ids, tagId] }, undefined, {
+      membershipChange: untaggedOnly,
     });
   }
 
+  function removeTag(row: ImportReviewRow, tagId: string) {
+    patch(
+      {
+        row_id: row.row_id,
+        selected_tag_ids: row.selected_tag_ids.filter((id) => id !== tagId),
+      },
+      undefined,
+      { membershipChange: untaggedOnly },
+    );
+  }
+
   function changeCategory(row: ImportReviewRow, categoryId: string) {
-    patch({ row_id: row.row_id, selected_category_id: categoryId });
+    patch({ row_id: row.row_id, selected_category_id: categoryId }, undefined, {
+      membershipChange: false,
+    });
   }
 
   function clearCategory(row: ImportReviewRow) {
-    patch({ row_id: row.row_id, selected_category_id: null });
+    patch({ row_id: row.row_id, selected_category_id: null }, undefined, {
+      membershipChange: false,
+    });
   }
 
   function restoreSuggestedCategory(row: ImportReviewRow) {
-    patch({ row_id: row.row_id, reset_category_to_suggestion: true });
+    patch({ row_id: row.row_id, reset_category_to_suggestion: true }, undefined, {
+      membershipChange: false,
+    });
   }
 
   function categoryLabel(row: ImportReviewRow): string {
@@ -339,48 +884,280 @@ export default function ReviewWorkspace({
     return `${category.display_name} (${category.kind})${category.is_archived ? " — archived" : ""}`;
   }
 
-  async function commit() {
+  function handleCommitFailure(result: ImportActionResult, tuple: CommitTuple) {
+    if (result.authRequired) {
+      targetingInvalidRef.current = true;
+      setAuthRequired(true);
+      setMutationBlocked(true);
+      setMessage({
+        tone: "error",
+        text: "Your session expired before the commit result could be confirmed. Sign in again; the attempt is kept in this tab for checking. Do not upload the statement again.",
+      });
+      return;
+    }
+    if (!result.errorKind || result.errorKind === "unavailable") {
+      targetingInvalidRef.current = true;
+      setMutationBlocked(true);
+      setMessage({
+        tone: "error",
+        text: "The commit result could not be confirmed; it may still have completed. The attempt is kept in this tab. Check the earlier commit before doing anything else, and do not upload the statement again.",
+      });
+      return;
+    }
+    if (result.ownershipUnverified) {
+      // A different signed-in customer can receive the same ordinary
+      // not-found response as an unknown operation. That cannot prove this
+      // attempt did not commit, so the exact record must survive.
+      targetingInvalidRef.current = true;
+      setMutationBlocked(true);
+      setMessage({
+        tone: "error",
+        text: "This sign-in cannot prove the earlier commit attempt. The attempt is kept in this tab. If you started it as a different customer, sign in as that customer and check again; otherwise check Imports. Do not upload the statement again.",
+      });
+      return;
+    }
+    if (result.errorKind === "rate_limited" || result.errorKind === "import_busy") {
+      targetingInvalidRef.current = true;
+      setMutationBlocked(true);
+      setMessage({
+        tone: "error",
+        text: "The commit check could not run, so the earlier attempt is still unconfirmed. The attempt is kept in this tab; check it again later. Do not upload the statement again.",
+      });
+      return;
+    }
+
+    clearCommitTupleIfMatches(tuple);
+    setMemoryTuple(null);
+
+    if (result.errorKind === "version_conflict" || result.errorKind === "review_stale") {
+      setMutationBlocked(true);
+      setMessage({
+        tone: "error",
+        text: "The review changed before this commit could be saved. Reload it to see the current state; no import was created by this attempt.",
+      });
+      return;
+    }
+    if (result.errorKind === "statement_repeat") {
+      setRepeat(result.existingImportIds ?? []);
+      setMessage({ tone: "error", text: result.message });
+      return;
+    }
+    if (result.errorKind === "not_found") {
+      setMessage({
+        tone: "error",
+        text: "No committed receipt was found for this review, so this attempt did not create an import. Check Imports if you expected a different result.",
+      });
+      return;
+    }
+    if (result.errorKind === "import_deleted") {
+      setMessage({
+        tone: "error",
+        text: "An import for this review was committed and then deleted. This browser cannot prove that it was this exact attempt; no new import was created.",
+      });
+      return;
+    }
+    if (result.errorKind === "idempotency_conflict") {
+      setMessage({
+        tone: "error",
+        text: "A different commit attempt was confirmed for this review. This attempt did not create an import. Open Imports to see the result.",
+      });
+      return;
+    }
+    if (result.errorKind === "review_expired") {
+      setMessage({
+        tone: "error",
+        text: "The review expired without a commit being recorded. No import was created by this attempt.",
+      });
+      return;
+    }
+    setMessage({ tone: "error", text: result.message });
+  }
+
+  async function startCommit(expectedVersion: number, confirmedSummaryHash: string) {
+    if (inFlightRef.current || viewPending) return;
+    inFlightRef.current = true;
+
+    const tuple: CommitTuple = {
+      reviewId: summary.id,
+      expectedVersion,
+      confirmedSummaryHash,
+    };
+    // The exact tuple is saved before the request; a blocked or unreadable
+    // store falls back to mounted-page memory without overwriting a record.
+    const save = saveCommitTuple(tuple);
+    if (save === "existing" || save === "unreadable") {
+      inFlightRef.current = false;
+      setMessage({
+        tone: "error",
+        text:
+          save === "existing"
+            ? "An earlier commit attempt is stored in this tab. Check it above before starting another commit."
+            : "The stored commit recovery record cannot be read, so another attempt cannot safely replace it. Check Imports before starting a new review.",
+      });
+      return;
+    }
+
+    setMemoryTuple(tuple);
     setBusy(true);
     setMessage(null);
     try {
-      const result = await commitImportReviewAction(summary.id, version, hash);
+      const result = await commitImportReviewAction(
+        summary.id,
+        expectedVersion,
+        confirmedSummaryHash,
+      );
       if (result.ok && result.statementId) {
+        clearCommitTupleIfMatches(tuple);
+        setMemoryTuple(null);
         router.push(`/imports/${result.statementId}`);
         return;
       }
-      setMessage({ tone: "error", text: result.message });
-      if (result.errorKind === "statement_repeat") {
-        setRepeat(result.existingImportIds ?? []);
-      }
+      handleCommitFailure(result, tuple);
+    } catch {
+      targetingInvalidRef.current = true;
+      setMutationBlocked(true);
+      setMessage({
+        tone: "error",
+        text: "The commit result could not be confirmed; it may still have completed. The attempt is kept in this tab. Check the earlier commit before doing anything else, and do not upload the statement again.",
+      });
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
   }
 
+  async function commit() {
+    await startCommit(versionRef.current, hashRef.current);
+  }
+
   async function confirmRepeat() {
+    if (inFlightRef.current || viewPending) return;
+    inFlightRef.current = true;
     setBusy(true);
     setMessage(null);
+    let patchedSummary: ImportReviewSummary | null = null;
     try {
-      const patched = await patchImportReviewAction(summary.id, version, [], true);
+      const expectedVersion = versionRef.current;
+      const expectedHash = hashRef.current;
+      const patched = await patchImportReviewAction(summary.id, expectedVersion, [], true);
       if (!patched.ok || !patched.review) {
-        setMessage({ tone: "error", text: patched.message });
+        if (patched.authRequired) {
+          targetingInvalidRef.current = true;
+          setAuthRequired(true);
+          setMutationBlocked(true);
+          setMessage({
+            tone: "error",
+            text: "Your session expired before the repeat confirmation could run. No import was attempted. Sign in again, then reload the review before confirming again.",
+          });
+        } else if (!patched.errorKind || patched.errorKind === "unavailable") {
+          targetingInvalidRef.current = true;
+          setMutationBlocked(true);
+          setMessage({
+            tone: "error",
+            text: "The repeat confirmation could not be confirmed; no import was attempted. Reload the review and check whether the override is active before confirming again. No automatic retry was made.",
+          });
+        } else if (
+          patched.errorKind === "version_conflict" ||
+          patched.errorKind === "review_stale"
+        ) {
+          targetingInvalidRef.current = true;
+          setMutationBlocked(true);
+          setMessage({
+            tone: "error",
+            text: "The review changed before the repeat confirmation could be saved. Reload it before confirming again; no import was attempted.",
+          });
+        } else {
+          setMessage({ tone: "error", text: patched.message });
+        }
         return;
       }
-      setSummary(patched.review);
-      setVersion(patched.review.version);
-      setHash(patched.review.summary_hash);
-      const committed = await commitImportReviewAction(
-        summary.id,
-        patched.review.version,
-        patched.review.summary_hash,
-      );
-      if (committed.ok && committed.statementId) {
-        router.push(`/imports/${committed.statementId}`);
+      const acknowledged = patched.review;
+      if (acknowledged.id !== reviewIdRef.current) {
+        targetingInvalidRef.current = true;
+        setMutationBlocked(true);
+        setMessage({
+          tone: "error",
+          text: "The repeat confirmation response did not describe this review. Reload before confirming again.",
+        });
         return;
       }
-      setMessage({ tone: "error", text: committed.message });
+      if (versionRef.current !== expectedVersion || hashRef.current !== expectedHash) {
+        // A newer read was adopted while this override was in flight. Its
+        // acknowledgement cannot replace that read or start a commit.
+        targetingInvalidRef.current = true;
+        setMutationBlocked(true);
+        setMessage({
+          tone: "error",
+          text: "The review changed while the repeat confirmation was in progress. Reload it before confirming again.",
+        });
+        return;
+      }
+      if (acknowledged.version <= expectedVersion) {
+        targetingInvalidRef.current = true;
+        setMutationBlocked(true);
+        setMessage({
+          tone: "error",
+          text: "The repeat confirmation did not produce a new review version, so the override is unconfirmed. Reload before confirming again.",
+        });
+        return;
+      }
+      if (acknowledged.version > expectedVersion + 1) {
+        targetingInvalidRef.current = true;
+        setMutationBlocked(true);
+        setMessage({
+          tone: "error",
+          text: "The review changed in another tab before the repeat confirmation completed. Reload it before confirming again.",
+        });
+        router.refresh();
+        return;
+      }
+      if (!acknowledged.statement_override) {
+        targetingInvalidRef.current = true;
+        setMutationBlocked(true);
+        setMessage({
+          tone: "error",
+          text: "The repeat override is not active, so no import was attempted. Reload the review before confirming again.",
+        });
+        return;
+      }
+      patchedSummary = acknowledged;
+      versionRef.current = acknowledged.version;
+      hashRef.current = acknowledged.summary_hash;
+      setSummary(acknowledged);
+      setVersion(acknowledged.version);
+      setHash(acknowledged.summary_hash);
+    } catch {
+      targetingInvalidRef.current = true;
+      setMutationBlocked(true);
+      setMessage({
+        tone: "error",
+        text: "The repeat confirmation could not be confirmed; no import was attempted. Reload the review and check whether the override is active before confirming again. No automatic retry was made.",
+      });
+      return;
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
+    }
+
+    if (patchedSummary !== null) {
+      // The override changed the review, so the exact attempt is the one
+      // returned by that confirmed patch, never the pre-override version.
+      await startCommit(patchedSummary.version, patchedSummary.summary_hash);
+    }
+  }
+
+  async function refreshDuplicates() {
+    const localRefresh = descriptionFilter !== "";
+    const result = await run(
+      () => refreshImportReviewAction(summary.id, versionRef.current),
+      undefined,
+      !localRefresh,
+      true,
+    );
+    if (result && !result.ok) {
+      handlePatchFailure(result);
+    } else if (result?.ok && localRefresh) {
+      await queryDescriptionView(viewPage, descriptionFilter, { preserveMessage: true });
     }
   }
 
@@ -424,8 +1201,8 @@ export default function ReviewWorkspace({
           </time>
         </p>
         <p className="mt-1">
-          Committing an untouched suggested category does not confirm it. Confirm or change it in
-          Transactions after import.
+          Accept a suggestion to confirm it. Committing an untouched suggestion does not confirm it;
+          you can still change or defer it in Transactions after import.
         </p>
       </section>
 
@@ -452,6 +1229,64 @@ export default function ReviewWorkspace({
         </p>
       ) : null}
 
+      <CommitRecovery
+        currentTuple={memoryTuple}
+        disabled={busy}
+        onSettled={() => setMemoryTuple(null)}
+        onStatementRepeat={(existingImportIds) => setRepeat(existingImportIds)}
+        reviewId={summary.id}
+        signInReturnTo={signInReturnTo}
+      />
+
+      {viewPending ? (
+        <p
+          className="rounded-xl border border-line bg-elevated p-3 text-sm font-semibold text-ink"
+          role="status"
+        >
+          This page is still loading the selected view. Editing and commit stay paused until the
+          review rows and page match.{" "}
+          <button
+            className="font-bold underline underline-offset-4"
+            onClick={() => {
+              staleRefreshRef.current = null;
+              router.refresh();
+            }}
+            type="button"
+          >
+            Reload review
+          </button>
+        </p>
+      ) : null}
+
+      {mutationBlocked ? (
+        <p
+          className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm font-semibold text-warning-ink"
+          role="alert"
+        >
+          The latest review state is unknown, so editing and commit are stopped.{" "}
+          <button
+            className="font-bold underline underline-offset-4"
+            onClick={() => router.refresh()}
+            type="button"
+          >
+            Reload review
+          </button>{" "}
+          and check the result before changing or committing anything.
+        </p>
+      ) : null}
+
+      {authRequired ? (
+        <p className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm font-semibold text-warning-ink">
+          <Link
+            className="font-bold underline underline-offset-4"
+            href={`/login?returnTo=${encodeURIComponent(signInReturnTo)}`}
+          >
+            Sign in again
+          </Link>{" "}
+          to check the current review. Do not upload the statement again.
+        </p>
+      ) : null}
+
       {summary.statement_override ? (
         <p className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm font-semibold text-warning-ink">
           A repeat-statement override is active for this review.
@@ -470,720 +1305,1080 @@ export default function ReviewWorkspace({
       ) : null}
 
       <section aria-labelledby="review-rows-title">
-        <div className="flex flex-wrap items-end justify-between gap-2">
-          <h2 className="text-lg font-bold text-ink" id="review-rows-title">
-            Review rows
-          </h2>
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="text-xs text-muted">
-              Expand details for raw source values, duplicate evidence, and group decisions.
-            </p>
-            <label className="flex items-center gap-2 text-xs font-semibold text-ink">
-              <input
-                checked={possibleOnly}
-                disabled={busy}
-                onChange={(event) =>
-                  router.push(
-                    reviewHref(
-                      summary.id,
-                      1,
-                      pageSize,
-                      sortDirection,
-                      event.target.checked,
-                      event.target.checked ? false : excludePossible,
-                      repeatsInFile,
-                      untaggedOnly,
-                    ),
-                  )
-                }
-                type="checkbox"
-              />
-              Possible duplicates only ({summary.possible_duplicate_count})
-            </label>
-            <label className="flex items-center gap-2 text-xs font-semibold text-ink">
-              <input
-                checked={excludePossible}
-                disabled={busy}
-                onChange={(event) =>
-                  router.push(
-                    reviewHref(
-                      summary.id,
-                      1,
-                      pageSize,
-                      sortDirection,
-                      event.target.checked ? false : possibleOnly,
-                      event.target.checked,
-                      repeatsInFile,
-                      untaggedOnly,
-                    ),
-                  )
-                }
-                type="checkbox"
-              />
-              Exclude duplicates
-            </label>
-            <label className="flex items-center gap-2 text-xs font-semibold text-ink">
-              <input
-                checked={repeatsInFile}
-                disabled={busy}
-                onChange={(event) =>
-                  router.push(
-                    reviewHref(
-                      summary.id,
-                      1,
-                      pageSize,
-                      sortDirection,
-                      possibleOnly,
-                      excludePossible,
-                      event.target.checked,
-                      untaggedOnly,
-                    ),
-                  )
-                }
-                type="checkbox"
-              />
-              Repeats in file only
-            </label>
-            <label className="flex items-center gap-2 text-xs font-semibold text-ink">
-              <input
-                checked={untaggedOnly}
-                disabled={busy}
-                onChange={(event) =>
-                  router.push(
-                    reviewHref(
-                      summary.id,
-                      1,
-                      pageSize,
-                      sortDirection,
-                      possibleOnly,
-                      excludePossible,
-                      repeatsInFile,
-                      event.target.checked,
-                    ),
-                  )
-                }
-                type="checkbox"
-              />
-              No tags only
-            </label>
+        <fieldset
+          aria-busy={viewPending}
+          className="m-0 min-w-0 border-0 p-0"
+          disabled={pendingCommit || mutationBlocked || viewPending}
+        >
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <h2 className="text-lg font-bold text-ink" id="review-rows-title">
+              Review rows
+            </h2>
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="text-xs text-muted">
+                Expand details for raw source values, duplicate evidence, and group decisions.
+              </p>
+              <label className="flex items-center gap-2 text-xs font-semibold text-ink">
+                <input
+                  checked={possibleOnly}
+                  disabled={busy}
+                  onChange={(event) =>
+                    router.push(
+                      reviewHref(
+                        summary.id,
+                        1,
+                        pageSize,
+                        sortDirection,
+                        event.target.checked,
+                        event.target.checked ? false : excludePossible,
+                        repeatsInFile,
+                        untaggedOnly,
+                      ),
+                    )
+                  }
+                  type="checkbox"
+                />
+                Possible duplicates only ({summary.possible_duplicate_count})
+              </label>
+              <label className="flex items-center gap-2 text-xs font-semibold text-ink">
+                <input
+                  checked={excludePossible}
+                  disabled={busy}
+                  onChange={(event) =>
+                    router.push(
+                      reviewHref(
+                        summary.id,
+                        1,
+                        pageSize,
+                        sortDirection,
+                        event.target.checked ? false : possibleOnly,
+                        event.target.checked,
+                        repeatsInFile,
+                        untaggedOnly,
+                      ),
+                    )
+                  }
+                  type="checkbox"
+                />
+                Exclude duplicates
+              </label>
+              <label className="flex items-center gap-2 text-xs font-semibold text-ink">
+                <input
+                  checked={repeatsInFile}
+                  disabled={busy}
+                  onChange={(event) =>
+                    router.push(
+                      reviewHref(
+                        summary.id,
+                        1,
+                        pageSize,
+                        sortDirection,
+                        possibleOnly,
+                        excludePossible,
+                        event.target.checked,
+                        untaggedOnly,
+                      ),
+                    )
+                  }
+                  type="checkbox"
+                />
+                Repeats in file only
+              </label>
+              <label className="flex items-center gap-2 text-xs font-semibold text-ink">
+                <input
+                  checked={untaggedOnly}
+                  disabled={busy}
+                  onChange={(event) =>
+                    router.push(
+                      reviewHref(
+                        summary.id,
+                        1,
+                        pageSize,
+                        sortDirection,
+                        possibleOnly,
+                        excludePossible,
+                        repeatsInFile,
+                        event.target.checked,
+                      ),
+                    )
+                  }
+                  type="checkbox"
+                />
+                No tags only
+              </label>
+            </div>
           </div>
-        </div>
 
-        <nav aria-label="Review pages" className="mt-4 flex flex-wrap items-center gap-2">
-          {Array.from({ length: totalPages }, (_, index) => index + 1).map((pageNumber) => (
-            <Link
-              aria-current={pageNumber === review.page.page ? "page" : undefined}
-              className={
-                pageNumber === review.page.page
+          <form
+            className="mt-4 flex flex-wrap items-end gap-2 rounded-xl border border-line bg-surface p-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const trimmed = descriptionInput.trim();
+              if (trimmed === "" && descriptionFilter === "") return;
+              void queryDescriptionView(1, trimmed);
+            }}
+          >
+            <label
+              className="min-w-[14rem] flex-1 text-xs font-semibold text-ink"
+              htmlFor="review-description-filter"
+            >
+              Filter description
+              <input
+                className="mt-1 w-full rounded-lg border border-line bg-page px-3 py-1.5 text-sm font-normal text-ink outline-none focus:border-accent-text focus-visible:ring-2 focus-visible:ring-accent-ring"
+                disabled={busy || pendingCommit || mutationBlocked || viewPending}
+                id="review-description-filter"
+                onChange={(event) => setDescriptionInput(event.target.value)}
+                placeholder="One literal substring"
+                type="search"
+                value={descriptionInput}
+              />
+            </label>
+            <button
+              className="rounded-full border border-line bg-surface px-4 py-2 text-sm font-bold text-ink disabled:opacity-50"
+              disabled={
+                busy ||
+                pendingCommit ||
+                mutationBlocked ||
+                viewPending ||
+                (descriptionInput.trim() === "" && descriptionFilter === "")
+              }
+              type="submit"
+            >
+              Filter
+            </button>
+            {descriptionFilter !== "" ? (
+              <button
+                className="rounded-full border border-line px-4 py-2 text-sm font-bold text-ink disabled:opacity-50"
+                disabled={busy || pendingCommit || mutationBlocked || viewPending}
+                onClick={() => void clearDescriptionFilter()}
+                type="button"
+              >
+                Clear description filter
+              </button>
+            ) : null}
+            <p className="w-full text-xs text-muted" role="status">
+              {descriptionFilter !== ""
+                ? `Showing ${viewTotal} row${viewTotal === 1 ? "" : "s"} whose description contains “${descriptionFilter}”. This filter stays off the URL; changing sort, page size or another filter clears it.`
+                : "Filter rows by a case-insensitive literal substring. The text stays in this page only and is not added to the URL."}
+            </p>
+          </form>
+
+          <nav aria-label="Review pages" className="mt-4 flex flex-wrap items-center gap-2">
+            {Array.from({ length: totalPages }, (_, index) => index + 1).map((pageNumber) => {
+              const pageClass =
+                pageNumber === viewPage
                   ? "rounded-full bg-ink px-3 py-1.5 text-xs font-bold text-page"
-                  : "rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink"
+                  : "rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink";
+              if (descriptionFilter !== "") {
+                return (
+                  <button
+                    aria-current={pageNumber === viewPage ? "page" : undefined}
+                    className={`${pageClass} disabled:opacity-60`}
+                    disabled={busy || pendingCommit || mutationBlocked || viewPending}
+                    key={pageNumber}
+                    onClick={() => void queryDescriptionView(pageNumber, descriptionFilter)}
+                    type="button"
+                  >
+                    {pageNumber}
+                  </button>
+                );
               }
-              href={reviewHref(
-                summary.id,
-                pageNumber,
-                pageSize,
-                sortDirection,
-                possibleOnly,
-                excludePossible,
-                repeatsInFile,
-                untaggedOnly,
-              )}
-              key={pageNumber}
-            >
-              {pageNumber}
-            </Link>
-          ))}
-          <span className="text-xs text-muted">
-            {includedCount} row{includedCount === 1 ? "" : "s"} currently included across the
-            review.
-          </span>
-          <label className="ml-auto flex items-center gap-2 text-xs font-semibold text-ink">
-            Sort by date
-            <select
-              className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm font-normal text-ink"
-              disabled={busy}
-              onChange={(event) =>
-                router.push(
-                  reviewHref(
+              return (
+                <Link
+                  aria-current={pageNumber === viewPage ? "page" : undefined}
+                  className={pageClass}
+                  href={reviewHref(
                     summary.id,
-                    1,
+                    pageNumber,
                     pageSize,
-                    event.target.value as "asc" | "desc",
-                    possibleOnly,
-                    excludePossible,
-                    repeatsInFile,
-                    untaggedOnly,
-                  ),
-                )
-              }
-              value={sortDirection}
-            >
-              <option value="asc">Oldest first</option>
-              <option value="desc">Newest first</option>
-            </select>
-          </label>
-          <label className="flex items-center gap-2 text-xs font-semibold text-ink">
-            Rows per page
-            <select
-              className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm font-normal text-ink"
-              disabled={busy}
-              onChange={(event) =>
-                router.push(
-                  reviewHref(
-                    summary.id,
-                    1,
-                    Number.parseInt(event.target.value, 10),
                     sortDirection,
                     possibleOnly,
                     excludePossible,
                     repeatsInFile,
                     untaggedOnly,
-                  ),
-                )
-              }
-              value={pageSize}
+                  )}
+                  key={pageNumber}
+                >
+                  {pageNumber}
+                </Link>
+              );
+            })}
+            <span className="text-xs text-muted">
+              {includedCount} row{includedCount === 1 ? "" : "s"} currently included across the
+              review.
+            </span>
+            <label className="ml-auto flex items-center gap-2 text-xs font-semibold text-ink">
+              Sort by date
+              <select
+                className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm font-normal text-ink"
+                disabled={busy}
+                onChange={(event) =>
+                  router.push(
+                    reviewHref(
+                      summary.id,
+                      1,
+                      pageSize,
+                      event.target.value as "asc" | "desc",
+                      possibleOnly,
+                      excludePossible,
+                      repeatsInFile,
+                      untaggedOnly,
+                    ),
+                  )
+                }
+                value={sortDirection}
+              >
+                <option value="asc">Oldest first</option>
+                <option value="desc">Newest first</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-2 text-xs font-semibold text-ink">
+              Rows per page
+              <select
+                className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm font-normal text-ink"
+                disabled={busy}
+                onChange={(event) =>
+                  router.push(
+                    reviewHref(
+                      summary.id,
+                      1,
+                      Number.parseInt(event.target.value, 10),
+                      sortDirection,
+                      possibleOnly,
+                      excludePossible,
+                      repeatsInFile,
+                      untaggedOnly,
+                    ),
+                  )
+                }
+                value={pageSize}
+              >
+                {REVIEW_PAGE_SIZES.map((size) => (
+                  <option key={size} value={size}>
+                    {size}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </nav>
+
+          <div className={TABLE_WRAPPER_CLASS}>
+            <table
+              role="table"
+              aria-label="Import review rows"
+              className={`${TABLE_CLASS} finance-review-record-table min-w-[58rem] table-fixed`}
             >
-              {REVIEW_PAGE_SIZES.map((size) => (
-                <option key={size} value={size}>
-                  {size}
-                </option>
-              ))}
-            </select>
-          </label>
-        </nav>
-
-        <div className={`${TABLE_WRAPPER_CLASS} finance-review-table-frame`}>
-          <table
-            role="table"
-            aria-label="Import review rows"
-            className={`${TABLE_CLASS} finance-review-record-table min-w-[58rem] table-fixed`}
-          >
-            <colgroup>
-              {/* The widths total 66rem so Category, Status and Actions all stay
-                  inside the desktop frame; the table stacks at 70rem and below. */}
-              <col className="w-[4.5rem]" />
-              <col className="w-[6rem]" />
-              <col className="w-[20rem]" />
-              <col className="w-[6rem]" />
-              <col className="w-[8.5rem]" />
-              <col className="w-[10rem]" />
-              <col className="w-[5.5rem]" />
-              <col className="w-[5.5rem]" />
-            </colgroup>
-            <thead className={TABLE_HEAD_CLASS}>
-              <tr>
-                <th className={TH_CLASS} scope="col">
-                  Row
-                </th>
-                <th className={TH_CLASS} scope="col">
-                  Date
-                </th>
-                <th className={TH_CLASS} scope="col">
-                  Description
-                </th>
-                <th className={`${TH_CLASS} text-right`} scope="col">
-                  Amount
-                </th>
-                <th className={TH_CLASS} scope="col">
-                  Tags
-                </th>
-                <th className={TH_CLASS} scope="col">
-                  Category
-                </th>
-                <th className={TH_CLASS} scope="col">
-                  Status
-                </th>
-                <th className={`${TH_CLASS} text-right`} scope="col">
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.length === 0 ? (
+              <colgroup>
+                {/* The widths total 70rem so Tags, Category, Status and Actions
+                  all stay inside the desktop frame; the table stacks at 70rem
+                  and below. */}
+                <col className="w-[4.5rem]" />
+                <col className="w-[6rem]" />
+                <col className="w-[22rem]" />
+                <col className="w-[6rem]" />
+                <col className="w-[9.5rem]" />
+                <col className="w-[10.5rem]" />
+                <col className="w-[5.5rem]" />
+                <col className="w-[6rem]" />
+              </colgroup>
+              <thead className={TABLE_HEAD_CLASS}>
                 <tr>
-                  <td className="px-4 py-6 text-sm text-muted" colSpan={8}>
-                    No rows match this filter.
-                  </td>
+                  <th className={TH_CLASS} scope="col">
+                    Row
+                  </th>
+                  <th className={TH_CLASS} scope="col">
+                    Date
+                  </th>
+                  <th className={TH_CLASS} scope="col">
+                    Description
+                  </th>
+                  <th className={`${TH_CLASS} text-right`} scope="col">
+                    Amount
+                  </th>
+                  <th className={TH_CLASS} scope="col">
+                    Tags
+                  </th>
+                  <th className={TH_CLASS} scope="col">
+                    Category
+                  </th>
+                  <th className={TH_CLASS} scope="col">
+                    Status
+                  </th>
+                  <th className={`${TH_CLASS} text-right`} scope="col">
+                    Actions
+                  </th>
                 </tr>
-              ) : null}
-              {rows.map((row, index) => {
-                const rowNumber = (review.page.page - 1) * review.page.page_size + index + 1;
-                const suggestions = row.suggested_tag_ids
-                  .filter((id) => !row.selected_tag_ids.includes(id))
-                  .map((id) => tagsById.get(id))
-                  .filter((tag): tag is MerchantTag => tag !== undefined && !tag.is_archived);
-                const selected = row.selected_tag_ids.map((id) => ({
-                  id,
-                  tag: tagsById.get(id),
-                }));
-                const missingSelected = selected.filter((entry) => entry.tag === undefined);
-                const selectedCategory = row.selected_category_id
-                  ? categoriesById.get(row.selected_category_id)
-                  : undefined;
-                const categoryMissing =
-                  !categoriesUnavailable && row.selected_category_id !== null && !selectedCategory;
-                const isExpanded = expandedRowId === row.row_id;
-                const detailId = `review-row-detail-${row.row_id}`;
-                const blocking = blockingReason(row);
+              </thead>
+              <tbody>
+                {rows.length === 0 ? (
+                  <tr>
+                    <td className="px-4 py-6 text-sm text-muted" colSpan={8}>
+                      No rows match this filter.
+                    </td>
+                  </tr>
+                ) : null}
+                {rows.map((row, index) => {
+                  const rowNumber = (viewPage - 1) * viewPageSize + index + 1;
+                  const suggestions = row.suggested_tag_ids
+                    .filter((id) => !row.selected_tag_ids.includes(id))
+                    .map((id) => tagsById.get(id))
+                    .filter((tag): tag is MerchantTag => tag !== undefined && !tag.is_archived);
+                  const selected = row.selected_tag_ids.map((id) => ({
+                    id,
+                    tag: tagsById.get(id),
+                  }));
+                  const missingSelected = selected.filter((entry) => entry.tag === undefined);
+                  const selectedCategory = row.selected_category_id
+                    ? categoriesById.get(row.selected_category_id)
+                    : undefined;
+                  const categoryMissing =
+                    !categoriesUnavailable &&
+                    row.selected_category_id !== null &&
+                    !selectedCategory;
+                  const isExpanded = expandedRowId === row.row_id;
+                  const detailId = `review-row-detail-${row.row_id}`;
+                  const blocking = blockingReason(row);
+                  const canCategorise = categorisable(row);
+                  const suggestionCategory = row.suggested_category_id
+                    ? categoriesById.get(row.suggested_category_id)
+                    : undefined;
+                  const suggestionAvailable =
+                    suggestionCategory !== undefined &&
+                    !suggestionCategory.is_archived &&
+                    suggestionCategory.kind !== "Uncategorised";
+                  const suggestionName = suggestionCategory?.display_name ?? "suggested category";
+                  const categoryEvidence = suggestionEvidenceLabel(row.suggested_category_evidence);
+                  const tagEvidenceByTag = row.suggested_tag_evidence ?? {};
+                  const sameReviewSuggestion = sameReviewSuggestions.get(row.row_id);
+                  const suggestedTagNames = suggestions.map((tag) => tag.display_name).join(", ");
+                  const suggestedTagTooltipId = `review-row-suggestions-${row.row_id}`;
+                  const categorySummaryLabel = selectedCategory
+                    ? `${selectedCategory.display_name}${selectedCategory.is_archived ? " (archived)" : ""}`
+                    : row.selected_category_id !== null
+                      ? categoriesUnavailable
+                        ? "Category list unavailable"
+                        : "Unavailable category"
+                      : "Uncategorised";
+                  const categorySummaryText = categoryMissing
+                    ? "Unavailable — classify to fix"
+                    : !row.category_decided && row.selected_category_id !== null
+                      ? `Suggested${categoryEvidence ? ` · ${categoryEvidence}` : ""}`
+                      : sameReviewSuggestion
+                        ? "Suggested in this import"
+                        : row.category_decided && row.selected_category_id !== null
+                          ? "Saved for import"
+                          : row.category_decided
+                            ? "Cleared"
+                            : "No category evidence";
 
-                return (
-                  <Fragment key={row.row_id}>
-                    <tr
-                      className={
-                        blocking ? `${TABLE_ROW_CLASS} bg-warning-soft/40` : TABLE_ROW_CLASS
-                      }
-                    >
-                      <td data-label="Row" className={TD_CLASS}>
-                        <p className="font-semibold text-ink">Row {rowNumber}</p>
-                        <p className="mt-0.5 text-xs text-muted">
-                          {row.source_page !== null ? `Page ${row.source_page} · ` : ""}Line{" "}
-                          {row.source_line}
-                        </p>
-                      </td>
-                      <td data-label="Date" className={`${TD_CLASS} whitespace-nowrap text-muted`}>
-                        {row.transaction_date ?? "Date unresolved"}
-                      </td>
-                      <td data-label="Description" className={TD_CLASS}>
-                        <p className="whitespace-normal break-words text-sm font-semibold text-ink">
-                          {row.description}
-                        </p>
-                      </td>
-                      <td
-                        data-label="Amount (ZAR)"
-                        className={`${TD_CLASS} text-right font-mono font-semibold whitespace-nowrap tabular-nums text-ink`}
+                  return (
+                    <Fragment key={row.row_id}>
+                      <tr
+                        className={
+                          blocking ? `${TABLE_ROW_CLASS} bg-warning-soft/40` : TABLE_ROW_CLASS
+                        }
                       >
-                        {row.amount ?? "—"}
-                      </td>
-                      <td data-label="Tags" className={`${TD_CLASS} max-w-sm`}>
-                        <div className="flex flex-wrap gap-1.5 text-xs">
-                          {selected.map(({ id, tag }) => (
-                            <span
-                              className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border border-success-line bg-page px-2 py-1 font-semibold break-words text-ink"
-                              key={id}
-                            >
-                              {tag ? tag.display_name : `Unavailable tag ${id.slice(0, 8)}`}
-                              {tag?.is_archived ? " (archived)" : ""}
-                              <button
-                                className="text-muted underline underline-offset-2"
-                                disabled={busy}
-                                onClick={() => removeTag(row, id)}
-                                type="button"
-                              >
-                                Remove
-                              </button>
-                            </span>
-                          ))}
-                          {selected.length === 0 ? (
-                            <span className="font-semibold text-warning-text">
-                              No tags selected.
-                            </span>
-                          ) : null}
-                        </div>
-
-                        {suggestions.length > 0 ? (
-                          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-                            <span className="font-semibold text-muted">Suggestions:</span>
-                            {suggestions.map((tag) => (
-                              <button
-                                className="max-w-full rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold break-words text-suggestion-ink disabled:opacity-60"
-                                disabled={busy}
-                                key={tag.id}
-                                onClick={() => addTag(row, tag.id)}
-                                type="button"
-                              >
-                                Add {tag.display_name}
-                              </button>
-                            ))}
-                          </div>
-                        ) : null}
-
-                        {missingSelected.length > 0 ? (
-                          <p className="mt-2 text-xs font-semibold text-warning-ink">
-                            A selected tag is no longer available. Remove it or choose another
-                            before committing.
+                        <td data-label="Row" className={TD_CLASS}>
+                          <p className="font-semibold text-ink">Row {rowNumber}</p>
+                          <p className="mt-0.5 text-xs text-muted">
+                            {row.source_page !== null ? `Page ${row.source_page} · ` : ""}Line{" "}
+                            {row.source_line}
                           </p>
-                        ) : null}
-
-                        <label className="mt-2 grid max-w-[13rem] gap-1 text-xs font-semibold text-ink">
-                          Choose another tag
-                          <select
-                            className="w-full rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
-                            disabled={busy}
-                            onChange={(event) => {
-                              if (event.target.value) addTag(row, event.target.value);
-                              event.target.value = "";
-                            }}
-                            value=""
-                          >
-                            <option value="">Select a tag…</option>
-                            {tags
-                              .filter(
-                                (tag) => !tag.is_archived && !row.selected_tag_ids.includes(tag.id),
-                              )
-                              .map((tag) => (
-                                <option key={tag.id} value={tag.id}>
-                                  {tag.display_name}
-                                </option>
-                              ))}
-                          </select>
-                        </label>
-
-                        <form
-                          action={async (formData) => {
-                            const result = await createMerchantTagAction(formData);
-                            if (!result.ok || !result.value) {
-                              setMessage({ tone: "error", text: result.message });
-                              return;
-                            }
-                            setTagList((current) =>
-                              current.some((tag) => tag.id === result.value!.id)
-                                ? current
-                                : [...current, result.value!],
-                            );
-                            addTag(row, result.value.id);
-                          }}
-                          className="mt-2 grid max-w-[13rem] gap-2"
+                        </td>
+                        <td
+                          data-label="Date"
+                          className={`${TD_CLASS} whitespace-nowrap text-muted`}
                         >
-                          <label className="grid min-w-0 gap-1 text-xs font-semibold text-ink">
-                            New tag
-                            <input
-                              aria-label={`New tag name for row ${rowNumber}`}
-                              className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
-                              disabled={busy}
-                              name="display_name"
-                              placeholder="e.g. Landlord"
-                              required
-                            />
-                          </label>
-                          <button
-                            aria-label={`Create and add a tag for row ${rowNumber}`}
-                            className="w-fit rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
-                            disabled={busy}
-                            type="submit"
-                          >
-                            Create and add
-                          </button>
-                        </form>
-                      </td>
-                      <td data-label="Category" className={TD_CLASS}>
-                        <div className="flex flex-col gap-2 text-xs">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={
-                                row.selected_category_id === null
-                                  ? "rounded-full border border-warning-line bg-surface px-2 py-1 font-semibold text-ink"
-                                  : row.category_decided
-                                    ? "rounded-full border border-line bg-page px-2 py-1 font-semibold text-ink"
-                                    : "rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold text-suggestion-ink"
-                              }
-                            >
-                              {categoryLabel(row)}
-                            </span>
-                            {!row.category_decided && row.selected_category_id !== null ? (
-                              <span className="font-semibold text-suggestion-ink">
-                                Suggested from your history or alias
+                          {row.transaction_date ?? "Date unresolved"}
+                        </td>
+                        <td data-label="Description" className={TD_CLASS}>
+                          <p className="whitespace-normal break-words text-sm font-semibold text-ink">
+                            {row.description}
+                          </p>
+                        </td>
+                        <td
+                          data-label="Amount (ZAR)"
+                          className={`${TD_CLASS} text-right font-mono font-semibold whitespace-nowrap tabular-nums text-ink`}
+                        >
+                          {row.amount ?? "—"}
+                        </td>
+                        <td data-label="Tags" className={TD_CLASS}>
+                          <div className="flex flex-wrap gap-1 text-xs">
+                            {selected.length === 0 ? (
+                              suggestions.length > 0 ? (
+                                <button
+                                  aria-label={`Use suggested tag ${suggestions[0].display_name} for row ${rowNumber}`}
+                                  className="max-w-full rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-semibold break-words text-suggestion-ink disabled:opacity-60"
+                                  disabled={busy || mutationBlocked}
+                                  onClick={() => addTag(row, suggestions[0].id)}
+                                  type="button"
+                                >
+                                  Use {suggestions[0].display_name}
+                                </button>
+                              ) : (
+                                <span className="rounded-full border border-warning-line bg-surface px-2 py-0.5 font-semibold text-ink">
+                                  None
+                                </span>
+                              )
+                            ) : null}
+                            {selected.slice(0, 2).map(({ id, tag }) => (
+                              <span
+                                className="max-w-full truncate rounded-full border border-success-line bg-page px-2 py-0.5 font-semibold text-ink"
+                                key={id}
+                              >
+                                {tag ? tag.display_name : `Unavailable ${id.slice(0, 8)}`}
+                                {tag?.is_archived ? " (archived)" : ""}
                               </span>
-                            ) : null}
-                            {!row.category_decided && row.selected_category_id === null ? (
-                              <span className="font-semibold text-muted">No category evidence</span>
-                            ) : null}
-                            {row.category_decided && row.selected_category_id === null ? (
-                              <span className="font-semibold text-muted">Cleared</span>
-                            ) : null}
-                            {categoryMissing ? (
-                              <span className="font-semibold text-warning-ink">
-                                Unavailable — choose again or clear
+                            ))}
+                            {selected.length > 2 ? (
+                              <span className="rounded-full bg-elevated px-2 py-0.5 font-semibold text-muted">
+                                +{selected.length - 2}
                               </span>
                             ) : null}
                           </div>
-                          <select
-                            aria-label={`Category for row ${rowNumber}`}
-                            className="w-full rounded-lg border border-line bg-page px-2 py-1.5 text-xs font-normal text-ink"
-                            disabled={busy || categoriesUnavailable}
-                            onChange={(event) => {
-                              if (event.target.value) {
-                                changeCategory(row, event.target.value);
-                              }
-                            }}
-                            value={row.selected_category_id ?? ""}
-                          >
-                            <option value="" disabled>
-                              Choose a category…
-                            </option>
-                            {selectedCategory ? (
-                              <option value={selectedCategory.id}>
-                                {selectedCategory.display_name} ({selectedCategory.kind})
-                                {selectedCategory.is_archived ? " — archived" : ""}
-                              </option>
-                            ) : null}
-                            {categoryMissing ? (
-                              <option value={row.selected_category_id!}>
-                                Unavailable category
-                              </option>
-                            ) : null}
-                            {assignableCategories.map((category) => (
-                              <option key={category.id} value={category.id}>
-                                {category.display_name} ({category.kind})
-                              </option>
-                            ))}
-                          </select>
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              className="rounded-full border border-line px-2 py-1 text-xs font-bold text-ink disabled:opacity-60"
-                              disabled={
-                                busy || categoriesUnavailable || row.selected_category_id === null
-                              }
-                              onClick={() => clearCategory(row)}
-                              type="button"
-                            >
-                              Clear
-                            </button>
-                            {row.category_decided ? (
+                          {suggestions.length > 0 ? (
+                            <p className="mt-1 flex flex-wrap items-baseline gap-1 text-[11px] font-semibold text-suggestion-line">
+                              <span
+                                aria-describedby={suggestedTagTooltipId}
+                                className="cursor-help text-suggestion-line"
+                                title={`Suggested tag${suggestions.length === 1 ? "" : "s"}: ${suggestedTagNames}`}
+                              >
+                                {suggestions.length} suggested
+                              </span>
+                              <span className="sr-only" id={suggestedTagTooltipId}>
+                                Suggested tag{suggestions.length === 1 ? "" : "s"}:{" "}
+                                {suggestedTagNames}
+                              </span>
+                            </p>
+                          ) : null}
+                          {missingSelected.length > 0 ? (
+                            <p className="mt-1 text-[11px] font-semibold text-warning-ink">
+                              Tag unavailable
+                            </p>
+                          ) : null}
+                        </td>
+                        <td data-label="Category" className={TD_CLASS}>
+                          <div className="flex flex-col items-start gap-1 text-xs">
+                            {sameReviewSuggestion ? (
                               <button
-                                className="rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
-                                disabled={busy || categoriesUnavailable}
-                                onClick={() => restoreSuggestedCategory(row)}
+                                aria-label={`Use suggested category ${sameReviewSuggestion.categoryName} for row ${rowNumber}`}
+                                className="max-w-full break-words rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-bold text-suggestion-ink disabled:opacity-60"
+                                disabled={busy || mutationBlocked || categoriesUnavailable}
+                                onClick={() => changeCategory(row, sameReviewSuggestion.categoryId)}
                                 type="button"
                               >
-                                Restore suggestion
+                                Use {sameReviewSuggestion.categoryName}
+                              </button>
+                            ) : (
+                              <span
+                                className={
+                                  row.selected_category_id === null
+                                    ? "max-w-full break-words rounded-full border border-warning-line bg-surface px-2 py-0.5 font-semibold text-ink"
+                                    : row.category_decided
+                                      ? "max-w-full break-words rounded-full border border-line bg-page px-2 py-0.5 font-semibold text-ink"
+                                      : "max-w-full break-words rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-semibold text-suggestion-ink"
+                                }
+                              >
+                                {categorySummaryLabel}
+                              </span>
+                            )}
+                            <span
+                              className={
+                                categoryMissing
+                                  ? "text-[11px] font-semibold text-warning-ink"
+                                  : sameReviewSuggestion
+                                    ? "text-[11px] font-semibold text-suggestion-line"
+                                    : "text-[11px] font-medium text-muted"
+                              }
+                            >
+                              {categorySummaryText}
+                            </span>
+                          </div>
+                        </td>
+                        <td data-label="Status" className={TD_CLASS}>
+                          <div className="flex flex-wrap gap-1.5 text-xs">
+                            {blocking ? (
+                              <span
+                                className={`${STATUS_PILL_CLASS} border border-warning-line bg-warning-soft font-bold text-warning-ink`}
+                                title={blocking}
+                              >
+                                Blocks import
+                              </span>
+                            ) : null}
+                            {row.skip ? (
+                              <span className={`${STATUS_PILL_CLASS} bg-elevated text-muted`}>
+                                Skipped
+                              </span>
+                            ) : null}
+                            {row.override ? (
+                              <span
+                                className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
+                              >
+                                Override active
+                              </span>
+                            ) : null}
+                            {suppressed(row) ? (
+                              <span
+                                className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
+                              >
+                                Suppressed duplicate
+                              </span>
+                            ) : row.duplicate_state === "within_file" ? (
+                              <span
+                                className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
+                              >
+                                Repeats in file
+                              </span>
+                            ) : null}
+                            {possibleDuplicate(row) ? (
+                              <span
+                                className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
+                              >
+                                Possible duplicate
+                              </span>
+                            ) : null}
+                            {row.validation_codes.map((code) => (
+                              <span
+                                className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
+                                key={code}
+                                title={code}
+                              >
+                                {VALIDATION_MESSAGES[code] ?? code}
+                              </span>
+                            ))}
+                            {row.warnings.map((warning) => (
+                              <span
+                                className={`${STATUS_PILL_CLASS} bg-elevated text-muted`}
+                                key={warning}
+                                title={warning}
+                              >
+                                {VALIDATION_MESSAGES[warning] ?? warning}
+                              </span>
+                            ))}
+                            {row.skip ||
+                            row.override ||
+                            suppressed(row) ||
+                            row.duplicate_state === "within_file" ||
+                            row.validation_codes.length > 0 ||
+                            row.warnings.length > 0 ? null : (
+                              <span className="text-muted">OK</span>
+                            )}
+                          </div>
+                        </td>
+                        <td data-label="Actions" className={TD_CLASS}>
+                          <div className="flex flex-col items-end gap-2">
+                            <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+                              <input
+                                aria-label={`Skip row ${rowNumber}`}
+                                checked={row.skip}
+                                disabled={busy}
+                                onChange={() => toggleSkip(row)}
+                                type="checkbox"
+                              />
+                              Skip row
+                            </label>
+                            {suppressed(row) ? (
+                              <button
+                                className={
+                                  row.override
+                                    ? "rounded-full border border-warning-line bg-warning-soft px-3 py-1.5 text-xs font-bold text-warning-ink"
+                                    : "rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink"
+                                }
+                                disabled={busy || row.skip}
+                                onClick={() => toggleOverride(row)}
+                                type="button"
+                              >
+                                {row.override ? "Override active" : "Include anyway"}
                               </button>
                             ) : null}
-                          </div>
-                        </div>
-                      </td>
-                      <td data-label="Status" className={TD_CLASS}>
-                        <div className="flex flex-wrap gap-1.5 text-xs">
-                          {blocking ? (
-                            <span
-                              className={`${STATUS_PILL_CLASS} border border-warning-line bg-warning-soft font-bold text-warning-ink`}
-                              title={blocking}
-                            >
-                              Blocks import
-                            </span>
-                          ) : null}
-                          {row.skip ? (
-                            <span className={`${STATUS_PILL_CLASS} bg-elevated text-muted`}>
-                              Skipped
-                            </span>
-                          ) : null}
-                          {row.override ? (
-                            <span
-                              className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
-                            >
-                              Override active
-                            </span>
-                          ) : null}
-                          {suppressed(row) ? (
-                            <span
-                              className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
-                            >
-                              Suppressed duplicate
-                            </span>
-                          ) : row.duplicate_state === "within_file" ? (
-                            <span
-                              className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
-                            >
-                              Repeats in file
-                            </span>
-                          ) : null}
-                          {possibleDuplicate(row) ? (
-                            <span
-                              className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
-                            >
-                              Possible duplicate
-                            </span>
-                          ) : null}
-                          {row.validation_codes.map((code) => (
-                            <span
-                              className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
-                              key={code}
-                              title={code}
-                            >
-                              {VALIDATION_MESSAGES[code] ?? code}
-                            </span>
-                          ))}
-                          {row.warnings.map((warning) => (
-                            <span
-                              className={`${STATUS_PILL_CLASS} bg-elevated text-muted`}
-                              key={warning}
-                              title={warning}
-                            >
-                              {VALIDATION_MESSAGES[warning] ?? warning}
-                            </span>
-                          ))}
-                          {row.skip ||
-                          row.override ||
-                          suppressed(row) ||
-                          row.duplicate_state === "within_file" ||
-                          row.validation_codes.length > 0 ||
-                          row.warnings.length > 0 ? null : (
-                            <span className="text-muted">OK</span>
-                          )}
-                        </div>
-                      </td>
-                      <td data-label="Actions" className={TD_CLASS}>
-                        <div className="flex flex-col items-end gap-2">
-                          <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink">
-                            <input
-                              aria-label={`Skip row ${rowNumber}`}
-                              checked={row.skip}
-                              disabled={busy}
-                              onChange={() => toggleSkip(row)}
-                              type="checkbox"
-                            />
-                            Skip row
-                          </label>
-                          {suppressed(row) ? (
                             <button
-                              className={
-                                row.override
-                                  ? "rounded-full border border-warning-line bg-warning-soft px-3 py-1.5 text-xs font-bold text-warning-ink"
-                                  : "rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink"
+                              aria-controls={detailId}
+                              aria-expanded={isExpanded}
+                              aria-label={`${isExpanded ? "Hide" : "Show"} classification and details for row ${rowNumber}`}
+                              className="rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink"
+                              onClick={() =>
+                                setExpandedRowId((current) =>
+                                  current === row.row_id ? null : row.row_id,
+                                )
                               }
-                              disabled={busy || row.skip}
-                              onClick={() => toggleOverride(row)}
                               type="button"
                             >
-                              {row.override ? "Override active" : "Include anyway"}
+                              {isExpanded ? "Hide details" : "Classify"}
                             </button>
-                          ) : null}
-                          <button
-                            aria-controls={detailId}
-                            aria-expanded={isExpanded}
-                            aria-label={`${isExpanded ? "Hide" : "Show"} details for row ${rowNumber}`}
-                            className="rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink"
-                            onClick={() =>
-                              setExpandedRowId((current) =>
-                                current === row.row_id ? null : row.row_id,
-                              )
-                            }
-                            type="button"
-                          >
-                            {isExpanded ? "Hide details" : "Details"}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-
-                    <tr className={EDITOR_ROW_CLASS} hidden={!isExpanded} id={detailId}>
-                      <td className="px-4 py-4" colSpan={8}>
-                        <div className="grid gap-4 lg:grid-cols-2">
-                          <div>
-                            <p className="text-xs font-semibold tracking-[0.12em] text-muted uppercase">
-                              Source values · physical line {row.source_line}
-                            </p>
-                            <dl className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
-                              {Object.entries(row.raw_values)
-                                .filter(([, value]) => value !== null && value !== "")
-                                .map(([name, value]) => (
-                                  <div className="break-words" key={name}>
-                                    <dt className="inline font-semibold">{name}: </dt>
-                                    <dd className="inline font-mono">{value}</dd>
-                                  </div>
-                                ))}
-                            </dl>
                           </div>
+                        </td>
+                      </tr>
 
-                          <div className="space-y-3">
-                            {row.duplicate_reasons.length > 0 ? (
-                              <div className="rounded-xl border border-line bg-surface p-3 text-sm">
-                                <p className="font-semibold text-ink">
-                                  {suppressed(row)
-                                    ? "Matches an existing occurrence"
-                                    : "Possible duplicate warning"}
-                                </p>
-                                <p className="mt-1 text-muted">
-                                  {row.duplicate_reasons.join(" · ")}
-                                </p>
-                                {row.matching_import_ids.length > 0 ? (
-                                  <p className="mt-1 flex flex-wrap gap-2 text-xs">
-                                    {row.matching_import_ids.map((id) => (
-                                      <Link
-                                        className="font-semibold text-accent-text underline underline-offset-4"
-                                        href={`/imports/${id}`}
-                                        key={id}
+                      {isExpanded ? (
+                        <tr className={EDITOR_ROW_CLASS} id={detailId}>
+                          <td className="px-4 py-4" colSpan={8}>
+                            <div className="grid gap-4 lg:grid-cols-2">
+                              <section
+                                aria-label={`Row ${rowNumber} tag classification`}
+                                className="rounded-xl border border-line bg-surface p-3"
+                              >
+                                <h3 className="text-xs font-semibold tracking-[0.12em] text-muted uppercase">
+                                  Tags
+                                </h3>
+                                <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
+                                  {selected.map(({ id, tag }) => (
+                                    <span
+                                      className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border border-success-line bg-page px-2 py-1 font-semibold break-words text-ink"
+                                      key={id}
+                                    >
+                                      {tag ? tag.display_name : `Unavailable tag ${id.slice(0, 8)}`}
+                                      {tag?.is_archived ? " (archived)" : ""}
+                                      <button
+                                        className="text-muted underline underline-offset-2"
+                                        disabled={busy}
+                                        onClick={() => removeTag(row, id)}
+                                        type="button"
                                       >
-                                        matching import
-                                      </Link>
-                                    ))}
+                                        Remove
+                                      </button>
+                                    </span>
+                                  ))}
+                                  {selected.length === 0 ? (
+                                    <span className="font-semibold text-warning-text">
+                                      No tags selected.
+                                    </span>
+                                  ) : null}
+                                </div>
+
+                                {suggestions.length > 0 ? (
+                                  <div className="mt-3 flex flex-wrap items-start gap-1.5 text-xs">
+                                    <span className="font-semibold text-muted">Suggestions:</span>
+                                    {suggestions.map((tag) => {
+                                      const evidence = suggestionEvidenceLabel(
+                                        tagEvidenceByTag[tag.id],
+                                      );
+                                      return (
+                                        <span
+                                          className="inline-flex max-w-full flex-col items-start gap-0.5"
+                                          key={tag.id}
+                                        >
+                                          <button
+                                            className="max-w-full rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold break-words text-suggestion-ink disabled:opacity-60"
+                                            disabled={busy}
+                                            onClick={() => addTag(row, tag.id)}
+                                            type="button"
+                                          >
+                                            Use {tag.display_name}
+                                          </button>
+                                          {evidence ? (
+                                            <span className="text-[10px] leading-4 font-medium text-muted">
+                                              {evidence}
+                                            </span>
+                                          ) : null}
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                ) : null}
+
+                                {missingSelected.length > 0 ? (
+                                  <p className="mt-2 text-xs font-semibold text-warning-ink">
+                                    A selected tag is no longer available. Remove it or choose
+                                    another before committing.
                                   </p>
                                 ) : null}
-                                {row.near_candidates.length > 0 ? (
-                                  <ul className="mt-2 space-y-1 text-xs text-muted">
-                                    {row.near_candidates.map((candidate) => (
-                                      <li key={`${candidate.candidate_id}-${candidate.source}`}>
-                                        {candidate.transaction_date} · {candidate.amount} ·{" "}
-                                        {candidate.description} · {candidate.reasons.join(", ")} ·{" "}
-                                        {Math.round(candidate.similarity * 100)}%
-                                        {candidate.import_id ? (
-                                          <>
-                                            {" "}
-                                            ·{" "}
-                                            <Link
-                                              className="font-semibold text-accent-text underline underline-offset-4"
-                                              href={`/imports/${candidate.import_id}`}
-                                            >
-                                              view import
-                                            </Link>
-                                          </>
-                                        ) : null}
-                                      </li>
-                                    ))}
-                                    {row.near_candidate_total > row.near_candidates.length ? (
-                                      <li>
-                                        {row.near_candidate_total - row.near_candidates.length} more
-                                        candidate(s)
-                                      </li>
-                                    ) : null}
-                                  </ul>
-                                ) : null}
-                              </div>
-                            ) : null}
 
-                            {row.within_file_group && row.within_file_state === "pending" ? (
-                              <div className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm">
-                                <p className="font-semibold text-warning-ink">
-                                  This row repeats within the file. Decide the group before
-                                  committing.
-                                </p>
+                                <label className="mt-3 grid max-w-[16rem] gap-1 text-xs font-semibold text-ink">
+                                  Choose another tag
+                                  <select
+                                    className="w-full rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
+                                    disabled={busy}
+                                    onChange={(event) => {
+                                      if (event.target.value) addTag(row, event.target.value);
+                                      event.target.value = "";
+                                    }}
+                                    value=""
+                                  >
+                                    <option value="">Select a tag…</option>
+                                    {tags
+                                      .filter(
+                                        (tag) =>
+                                          !tag.is_archived &&
+                                          !row.selected_tag_ids.includes(tag.id),
+                                      )
+                                      .map((tag) => (
+                                        <option key={tag.id} value={tag.id}>
+                                          {tag.display_name}
+                                        </option>
+                                      ))}
+                                  </select>
+                                </label>
+
+                                <form
+                                  action={async (formData) => {
+                                    const result = await createMerchantTagAction(formData);
+                                    if (!result.ok || !result.value) {
+                                      setMessage({ tone: "error", text: result.message });
+                                      return;
+                                    }
+                                    setTagList((current) =>
+                                      current.some((tag) => tag.id === result.value!.id)
+                                        ? current
+                                        : [...current, result.value!],
+                                    );
+                                    addTag(row, result.value.id);
+                                  }}
+                                  className="mt-3 flex flex-wrap items-end gap-2"
+                                >
+                                  <label className="grid min-w-[10rem] flex-1 gap-1 text-xs font-semibold text-ink">
+                                    New tag
+                                    <input
+                                      aria-label={`New tag name for row ${rowNumber}`}
+                                      className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
+                                      disabled={busy}
+                                      name="display_name"
+                                      placeholder="e.g. Landlord"
+                                      required
+                                    />
+                                  </label>
+                                  <button
+                                    aria-label={`Create and add a tag for row ${rowNumber}`}
+                                    className="w-fit rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
+                                    disabled={busy}
+                                    type="submit"
+                                  >
+                                    Create and add
+                                  </button>
+                                </form>
+                              </section>
+
+                              <section
+                                aria-label={`Row ${rowNumber} category classification`}
+                                className="rounded-xl border border-line bg-surface p-3"
+                              >
+                                <h3 className="text-xs font-semibold tracking-[0.12em] text-muted uppercase">
+                                  Category
+                                </h3>
+                                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+                                  <span
+                                    className={
+                                      row.selected_category_id === null
+                                        ? "rounded-full border border-warning-line bg-surface px-2 py-1 font-semibold text-ink"
+                                        : row.category_decided
+                                          ? "rounded-full border border-line bg-page px-2 py-1 font-semibold text-ink"
+                                          : "rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold text-suggestion-ink"
+                                    }
+                                  >
+                                    {categoryLabel(row)}
+                                  </span>
+                                  {!row.category_decided && row.selected_category_id !== null ? (
+                                    <>
+                                      <span className="font-semibold text-suggestion-ink">
+                                        {categoryEvidence
+                                          ? `Evidence: ${categoryEvidence}`
+                                          : "Suggested from your history or alias"}
+                                      </span>
+                                      <span className="font-semibold text-muted">
+                                        Not confirmed
+                                      </span>
+                                    </>
+                                  ) : null}
+                                  {row.category_decided && row.selected_category_id !== null ? (
+                                    <span className="font-semibold text-muted">
+                                      Saved for import
+                                    </span>
+                                  ) : null}
+                                  {!row.category_decided && row.selected_category_id === null ? (
+                                    <span className="font-semibold text-muted">
+                                      No category evidence
+                                    </span>
+                                  ) : null}
+                                  {row.category_decided && row.selected_category_id === null ? (
+                                    <span className="font-semibold text-muted">Cleared</span>
+                                  ) : null}
+                                  {categoryMissing ? (
+                                    <span className="font-semibold text-warning-ink">
+                                      Unavailable — choose again or clear
+                                    </span>
+                                  ) : null}
+                                </div>
+                                {sameReviewSuggestion ? (
+                                  <div className="mt-2 rounded-lg border border-suggestion-line bg-suggestion-soft p-2">
+                                    <p className="text-xs font-semibold text-suggestion-ink">
+                                      Chosen for{" "}
+                                      {sameReviewSuggestion.sourceCount === 1
+                                        ? "a similar row"
+                                        : `${sameReviewSuggestion.sourceCount} similar rows`}{" "}
+                                      in this import
+                                    </p>
+                                    <button
+                                      aria-label={`Use ${sameReviewSuggestion.categoryName} for row ${rowNumber}`}
+                                      className="mt-2 w-fit rounded-full border border-suggestion-line bg-surface px-3 py-1.5 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                                      disabled={busy || categoriesUnavailable || mutationBlocked}
+                                      onClick={() =>
+                                        changeCategory(row, sameReviewSuggestion.categoryId)
+                                      }
+                                      type="button"
+                                    >
+                                      Use {sameReviewSuggestion.categoryName}
+                                    </button>
+                                  </div>
+                                ) : null}
+                                {row.suggested_category_id !== null &&
+                                !row.category_decided &&
+                                suggestionAvailable &&
+                                canCategorise ? (
+                                  <button
+                                    aria-label={`Use ${suggestionName} for row ${rowNumber}`}
+                                    className="mt-2 w-fit rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1.5 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                                    disabled={busy || categoriesUnavailable || mutationBlocked}
+                                    onClick={() => acceptSuggestion(row)}
+                                    type="button"
+                                  >
+                                    Use {suggestionName}
+                                  </button>
+                                ) : null}
+                                {row.suggested_category_id !== null &&
+                                !row.category_decided &&
+                                !suggestionAvailable &&
+                                !categoriesUnavailable ? (
+                                  <p className="mt-2 text-xs font-semibold text-warning-ink">
+                                    Suggestion unavailable — choose a category
+                                  </p>
+                                ) : null}
+                                <select
+                                  aria-label={`Category for row ${rowNumber}`}
+                                  className="mt-3 w-full max-w-[18rem] rounded-lg border border-line bg-page px-2 py-1.5 text-xs font-normal text-ink"
+                                  disabled={busy || categoriesUnavailable}
+                                  onChange={(event) => {
+                                    if (event.target.value) {
+                                      changeCategory(row, event.target.value);
+                                    }
+                                  }}
+                                  value={row.selected_category_id ?? ""}
+                                >
+                                  <option value="" disabled>
+                                    Choose a category…
+                                  </option>
+                                  {selectedCategory ? (
+                                    <option value={selectedCategory.id}>
+                                      {selectedCategory.display_name} ({selectedCategory.kind})
+                                      {selectedCategory.is_archived ? " — archived" : ""}
+                                    </option>
+                                  ) : null}
+                                  {categoryMissing ? (
+                                    <option value={row.selected_category_id!}>
+                                      Unavailable category
+                                    </option>
+                                  ) : null}
+                                  {assignableCategories.map((category) => (
+                                    <option key={category.id} value={category.id}>
+                                      {category.display_name} ({category.kind})
+                                    </option>
+                                  ))}
+                                </select>
+                                {assignableCategories.length === 0 && !categoriesUnavailable ? (
+                                  <p className="mt-2 text-xs font-semibold text-muted">
+                                    No assignable categories are available. Create one below.
+                                  </p>
+                                ) : null}
                                 <div className="mt-2 flex flex-wrap gap-2">
                                   <button
-                                    className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
-                                    disabled={busy}
-                                    onClick={() => groupDecision(row, "keep_all")}
+                                    className="rounded-full border border-line px-2 py-1 text-xs font-bold text-ink disabled:opacity-60"
+                                    disabled={
+                                      busy ||
+                                      categoriesUnavailable ||
+                                      row.selected_category_id === null
+                                    }
+                                    onClick={() => clearCategory(row)}
                                     type="button"
                                   >
-                                    Keep all in group
+                                    Clear
                                   </button>
-                                  <button
-                                    className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
-                                    disabled={busy}
-                                    onClick={() => groupDecision(row, "skip_all")}
-                                    type="button"
-                                  >
-                                    Skip all in group
-                                  </button>
-                                  <button
-                                    className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
-                                    disabled={busy}
-                                    onClick={() => toggleSkip(row)}
-                                    type="button"
-                                  >
-                                    Skip this row only
-                                  </button>
+                                  {row.category_decided ? (
+                                    <button
+                                      className="rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                                      disabled={busy || categoriesUnavailable}
+                                      onClick={() => restoreSuggestedCategory(row)}
+                                      type="button"
+                                    >
+                                      Restore suggestion
+                                    </button>
+                                  ) : null}
                                 </div>
+                                <form
+                                  action={async (formData) => {
+                                    const result = await createCategoryAction(formData);
+                                    if (!result.ok || !result.value) {
+                                      setMessage({ tone: "error", text: result.message });
+                                      return;
+                                    }
+                                    setCategoryList((current) =>
+                                      current.some((category) => category.id === result.value!.id)
+                                        ? current
+                                        : [...current, result.value!],
+                                    );
+                                    changeCategory(row, result.value.id);
+                                  }}
+                                  className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_auto] sm:items-end"
+                                >
+                                  <label className="grid min-w-0 gap-1 text-xs font-semibold text-ink">
+                                    New category
+                                    <input
+                                      aria-label={`New category name for row ${rowNumber}`}
+                                      className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
+                                      disabled={busy || categoriesUnavailable}
+                                      name="display_name"
+                                      placeholder="e.g. Pet care"
+                                      required
+                                    />
+                                  </label>
+                                  <label className="grid min-w-0 gap-1 text-xs font-semibold text-ink">
+                                    Kind
+                                    <select
+                                      aria-label={`New category kind for row ${rowNumber}`}
+                                      className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
+                                      defaultValue={
+                                        row.amount !== null &&
+                                        !row.amount.startsWith("-") &&
+                                        /[1-9]/.test(row.amount)
+                                          ? "Income"
+                                          : "Expense"
+                                      }
+                                      disabled={busy || categoriesUnavailable}
+                                      name="kind"
+                                    >
+                                      <option value="Expense">Expense</option>
+                                      <option value="Income">Income</option>
+                                      <option value="Transfer">Transfer</option>
+                                      <option value="Excluded">Excluded</option>
+                                    </select>
+                                  </label>
+                                  <button
+                                    aria-label={`Create and add a category for row ${rowNumber}`}
+                                    className="w-fit rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
+                                    disabled={busy || categoriesUnavailable}
+                                    type="submit"
+                                  >
+                                    Create and add
+                                  </button>
+                                </form>
+                              </section>
+                            </div>
+                            <div className="mt-4 grid gap-4 border-t border-line pt-4 lg:grid-cols-2">
+                              <div>
+                                <p className="text-xs font-semibold tracking-[0.12em] text-muted uppercase">
+                                  Source values · physical line {row.source_line}
+                                </p>
+                                <dl className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
+                                  {Object.entries(row.raw_values)
+                                    .filter(([, value]) => value !== null && value !== "")
+                                    .map(([name, value]) => (
+                                      <div className="break-words" key={name}>
+                                        <dt className="inline font-semibold">{name}: </dt>
+                                        <dd className="inline font-mono">{value}</dd>
+                                      </div>
+                                    ))}
+                                </dl>
                               </div>
-                            ) : null}
-                          </div>
-                        </div>
-                      </td>
-                    </tr>
-                  </Fragment>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+
+                              <div className="space-y-3">
+                                {row.duplicate_reasons.length > 0 ? (
+                                  <div className="rounded-xl border border-line bg-surface p-3 text-sm">
+                                    <p className="font-semibold text-ink">
+                                      {suppressed(row)
+                                        ? "Matches an existing occurrence"
+                                        : "Possible duplicate warning"}
+                                    </p>
+                                    <p className="mt-1 text-muted">
+                                      {row.duplicate_reasons.join(" · ")}
+                                    </p>
+                                    {row.matching_import_ids.length > 0 ? (
+                                      <p className="mt-1 flex flex-wrap gap-2 text-xs">
+                                        {row.matching_import_ids.map((id) => (
+                                          <Link
+                                            className="font-semibold text-accent-text underline underline-offset-4"
+                                            href={`/imports/${id}`}
+                                            key={id}
+                                          >
+                                            matching import
+                                          </Link>
+                                        ))}
+                                      </p>
+                                    ) : null}
+                                    {row.near_candidates.length > 0 ? (
+                                      <ul className="mt-2 space-y-1 text-xs text-muted">
+                                        {row.near_candidates.map((candidate) => (
+                                          <li key={`${candidate.candidate_id}-${candidate.source}`}>
+                                            {candidate.transaction_date} · {candidate.amount} ·{" "}
+                                            {candidate.description} · {candidate.reasons.join(", ")}{" "}
+                                            · {Math.round(candidate.similarity * 100)}%
+                                            {candidate.import_id ? (
+                                              <>
+                                                {" "}
+                                                ·{" "}
+                                                <Link
+                                                  className="font-semibold text-accent-text underline underline-offset-4"
+                                                  href={`/imports/${candidate.import_id}`}
+                                                >
+                                                  view import
+                                                </Link>
+                                              </>
+                                            ) : null}
+                                          </li>
+                                        ))}
+                                        {row.near_candidate_total > row.near_candidates.length ? (
+                                          <li>
+                                            {row.near_candidate_total - row.near_candidates.length}{" "}
+                                            more candidate(s)
+                                          </li>
+                                        ) : null}
+                                      </ul>
+                                    ) : null}
+                                  </div>
+                                ) : null}
+
+                                {row.within_file_group && row.within_file_state === "pending" ? (
+                                  <div className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm">
+                                    <p className="font-semibold text-warning-ink">
+                                      This row repeats within the file. Decide the group before
+                                      committing.
+                                    </p>
+                                    <div className="mt-2 flex flex-wrap gap-2">
+                                      <button
+                                        className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
+                                        disabled={busy}
+                                        onClick={() => groupDecision(row, "keep_all")}
+                                        type="button"
+                                      >
+                                        Keep all in group
+                                      </button>
+                                      <button
+                                        className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
+                                        disabled={busy}
+                                        onClick={() => groupDecision(row, "skip_all")}
+                                        type="button"
+                                      >
+                                        Skip all in group
+                                      </button>
+                                      <button
+                                        className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
+                                        disabled={busy}
+                                        onClick={() => toggleSkip(row)}
+                                        type="button"
+                                      >
+                                        Skip this row only
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : null}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </fieldset>
       </section>
 
       {repeat ? (
@@ -1211,7 +2406,7 @@ export default function ReviewWorkspace({
           <div className="mt-3 flex flex-wrap gap-2">
             <button
               className="rounded-full border border-warning-line bg-surface px-4 py-2 text-sm font-bold text-warning-ink"
-              disabled={busy}
+              disabled={busy || pendingCommit || mutationBlocked || viewPending}
               onClick={confirmRepeat}
               type="button"
             >
@@ -1243,17 +2438,15 @@ export default function ReviewWorkspace({
           <div className="flex flex-wrap gap-2">
             <button
               className="rounded-full border border-line px-4 py-2 text-sm font-bold text-ink"
-              disabled={busy}
-              onClick={() =>
-                run(() => refreshImportReviewAction(summary.id, version), undefined, true)
-              }
+              disabled={busy || pendingCommit || mutationBlocked || viewPending}
+              onClick={() => void refreshDuplicates()}
               type="button"
             >
               Refresh duplicates
             </button>
             <button
               className="rounded-full border border-line px-4 py-2 text-sm font-bold text-ink"
-              disabled={busy}
+              disabled={busy || pendingCommit || mutationBlocked || viewPending}
               onClick={() => setConfirmAbandon(true)}
               type="button"
             >
@@ -1292,7 +2485,7 @@ export default function ReviewWorkspace({
           <div className="mt-3 flex flex-wrap gap-2">
             <button
               className="rounded-full border border-warning-line bg-surface px-4 py-2 text-sm font-bold text-warning-ink"
-              disabled={busy}
+              disabled={busy || pendingCommit || mutationBlocked || viewPending}
               onClick={abandon}
               type="button"
             >

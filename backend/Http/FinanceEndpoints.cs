@@ -16,30 +16,30 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
 
     public void Map(WebApplication app)
     {
-        app.MapGet("/v1/finance/accounts", ListAccountsAsync);
-        app.MapPost("/v1/finance/accounts", CreateAccountAsync);
-        app.MapPatch("/v1/finance/accounts/{id:guid}", UpdateAccountAsync);
-        app.MapPost("/v1/finance/accounts/{id:guid}/archive", ArchiveAccountAsync);
-        app.MapPost("/v1/finance/accounts/{id:guid}/restore", RestoreAccountAsync);
+        app.MapGet("/v1/finance/accounts", ListAccountsAsync).Observe("accounts.list");
+        app.MapPost("/v1/finance/accounts", CreateAccountAsync).Observe("accounts.create");
+        app.MapPatch("/v1/finance/accounts/{id:guid}", UpdateAccountAsync).Observe("accounts.update");
+        app.MapPost("/v1/finance/accounts/{id:guid}/archive", ArchiveAccountAsync).Observe("accounts.archive");
+        app.MapPost("/v1/finance/accounts/{id:guid}/restore", RestoreAccountAsync).Observe("accounts.restore");
 
-        app.MapGet("/v1/finance/categories", ListCategoriesAsync);
-        app.MapPost("/v1/finance/categories", CreateCategoryAsync);
-        app.MapPatch("/v1/finance/categories/{id:guid}", UpdateCategoryAsync);
-        app.MapPost("/v1/finance/categories/{id:guid}/archive", ArchiveCategoryAsync);
-        app.MapPost("/v1/finance/categories/{id:guid}/restore", RestoreCategoryAsync);
-        app.MapDelete("/v1/finance/categories/{id:guid}", DeleteCategoryAsync);
+        app.MapGet("/v1/finance/categories", ListCategoriesAsync).Observe("categories.list");
+        app.MapPost("/v1/finance/categories", CreateCategoryAsync).Observe("categories.create");
+        app.MapPatch("/v1/finance/categories/{id:guid}", UpdateCategoryAsync).Observe("categories.update");
+        app.MapPost("/v1/finance/categories/{id:guid}/archive", ArchiveCategoryAsync).Observe("categories.archive");
+        app.MapPost("/v1/finance/categories/{id:guid}/restore", RestoreCategoryAsync).Observe("categories.restore");
+        app.MapDelete("/v1/finance/categories/{id:guid}", DeleteCategoryAsync).Observe("categories.delete");
 
-        app.MapGet("/v1/finance/merchant-tags", ListMerchantTagsAsync);
-        app.MapPost("/v1/finance/merchant-tags", CreateMerchantTagAsync);
-        app.MapPatch("/v1/finance/merchant-tags/{id:guid}", UpdateMerchantTagAsync);
-        app.MapPost("/v1/finance/merchant-tags/{id:guid}/archive", ArchiveMerchantTagAsync);
-        app.MapPost("/v1/finance/merchant-tags/{id:guid}/restore", RestoreMerchantTagAsync);
-        app.MapDelete("/v1/finance/merchant-tags/{id:guid}", DeleteMerchantTagAsync);
+        app.MapGet("/v1/finance/merchant-tags", ListMerchantTagsAsync).Observe("merchant_tags.list");
+        app.MapPost("/v1/finance/merchant-tags", CreateMerchantTagAsync).Observe("merchant_tags.create");
+        app.MapPatch("/v1/finance/merchant-tags/{id:guid}", UpdateMerchantTagAsync).Observe("merchant_tags.update");
+        app.MapPost("/v1/finance/merchant-tags/{id:guid}/archive", ArchiveMerchantTagAsync).Observe("merchant_tags.archive");
+        app.MapPost("/v1/finance/merchant-tags/{id:guid}/restore", RestoreMerchantTagAsync).Observe("merchant_tags.restore");
+        app.MapDelete("/v1/finance/merchant-tags/{id:guid}", DeleteMerchantTagAsync).Observe("merchant_tags.delete");
 
-        app.MapGet("/v1/finance/merchant-aliases", ListMerchantAliasesAsync);
-        app.MapPost("/v1/finance/merchant-aliases", CreateMerchantAliasAsync);
-        app.MapPatch("/v1/finance/merchant-aliases/{id:guid}", UpdateMerchantAliasAsync);
-        app.MapDelete("/v1/finance/merchant-aliases/{id:guid}", DeleteMerchantAliasAsync);
+        app.MapGet("/v1/finance/merchant-aliases", ListMerchantAliasesAsync).Observe("aliases.list");
+        app.MapPost("/v1/finance/merchant-aliases", CreateMerchantAliasAsync).Observe("aliases.create");
+        app.MapPatch("/v1/finance/merchant-aliases/{id:guid}", UpdateMerchantAliasAsync).Observe("aliases.update");
+        app.MapDelete("/v1/finance/merchant-aliases/{id:guid}", DeleteMerchantAliasAsync).Observe("aliases.delete");
     }
 
     // --- Guard -------------------------------------------------------------
@@ -47,13 +47,13 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
     private Task<(FinanceAuthority? Authority, IResult? Failure)> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken) =>
         guard.AuthenticateAsync(context, cancellationToken);
 
-    private Task<IResult> GuardedAsync(Func<Task<IResult>> action, string operation) =>
-        FinanceGuard.GuardedAsync(action, operation, _logger);
+    private Task<IResult> GuardedAsync(HttpContext context, Func<Task<IResult>> action, string operation) =>
+        FinanceGuard.GuardedAsync(action, operation, _logger, context);
 
     // --- Financial accounts ------------------------------------------------
 
     private Task<IResult> ListAccountsAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -66,7 +66,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         }, "accounts_list");
 
     private Task<IResult> CreateAccountAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -97,7 +97,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         }, "accounts_create");
 
     private Task<IResult> UpdateAccountAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -140,7 +140,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         SetAccountArchivedAsync(context, cancellationToken, archived: false);
 
     private Task<IResult> SetAccountArchivedAsync(HttpContext context, CancellationToken cancellationToken, bool archived) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -173,7 +173,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
     // --- Categories --------------------------------------------------------
 
     private Task<IResult> ListCategoriesAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -186,7 +186,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         }, "categories_list");
 
     private Task<IResult> CreateCategoryAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -206,7 +206,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         }, "categories_create");
 
     private Task<IResult> UpdateCategoryAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -255,7 +255,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         SetCategoryArchivedAsync(context, cancellationToken, archived: false);
 
     private Task<IResult> SetCategoryArchivedAsync(HttpContext context, CancellationToken cancellationToken, bool archived) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -275,7 +275,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         }, archived ? "categories_archive" : "categories_restore");
 
     private Task<IResult> DeleteCategoryAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -388,7 +388,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
     // --- Merchant tags -----------------------------------------------------
 
     private Task<IResult> ListMerchantTagsAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -401,7 +401,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         }, "merchant_tags_list");
 
     private Task<IResult> CreateMerchantTagAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -421,7 +421,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         }, "merchant_tags_create");
 
     private Task<IResult> UpdateMerchantTagAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -453,7 +453,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         SetMerchantTagArchivedAsync(context, cancellationToken, archived: false);
 
     private Task<IResult> SetMerchantTagArchivedAsync(HttpContext context, CancellationToken cancellationToken, bool archived) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -473,7 +473,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         }, archived ? "merchant_tags_archive" : "merchant_tags_restore");
 
     private Task<IResult> DeleteMerchantTagAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -504,7 +504,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
     // --- Merchant aliases --------------------------------------------------
 
     private Task<IResult> ListMerchantAliasesAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -517,7 +517,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         }, "merchant_aliases_list");
 
     private Task<IResult> CreateMerchantAliasAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -542,7 +542,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         }, "merchant_aliases_create");
 
     private Task<IResult> UpdateMerchantAliasAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -574,7 +574,7 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         }, "merchant_aliases_update");
 
     private Task<IResult> DeleteMerchantAliasAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)

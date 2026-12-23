@@ -1,9 +1,15 @@
 import Link from "next/link";
+import {
+  markAccountReadFailure,
+  markOperationFailure,
+  observeOperation,
+} from "@/lib/server/operational-health/observations";
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
 import AppShell from "@/components/app-shell";
 import WorkspaceExpired from "@/components/workspace-expired";
+import { parseReviewReturnPath } from "@/lib/goal-return";
 import {
   getCurrentAccount,
   getImportReview,
@@ -11,10 +17,13 @@ import {
   listMerchantTags,
 } from "@/lib/server/backend-client";
 import type { ImportErrorKind } from "@/lib/server/backend-client";
+import CommitRecovery from "./commit-recovery";
 import ReviewWorkspace from "./review-workspace";
 import { DEFAULT_REVIEW_PAGE_SIZE, REVIEW_PAGE_SIZES } from "./review-page-sizes";
 
 export const dynamic = "force-dynamic";
+
+const REVIEW_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function parsePageSize(value: string | undefined): number {
   const parsed = Number.parseInt(value ?? "", 10);
@@ -23,17 +32,26 @@ function parsePageSize(value: string | undefined): number {
     : DEFAULT_REVIEW_PAGE_SIZE;
 }
 
-function ReviewUnavailable({ kind }: { kind: ImportErrorKind }) {
+function ReviewUnavailable({
+  kind,
+  reviewId,
+  returnTo,
+}: {
+  kind: ImportErrorKind;
+  reviewId: string;
+  returnTo?: string | null;
+}) {
   const message =
     kind === "review_expired"
-      ? "This review has expired. Upload the statement again to prepare a new review."
+      ? "This review has expired. If you started a commit, check the exact attempt saved in this tab before starting a new review."
       : kind === "not_found"
-        ? "That review no longer exists."
-        : "That review could not be loaded. Refresh the page or start a new review.";
+        ? "That review no longer exists. If you started a commit, this browser can only check the exact attempt saved in this tab."
+        : "That review could not be loaded. If you started a commit, this browser can only check the exact attempt saved in this tab.";
   return (
     <section className="mt-8 rounded-[2rem] border border-line bg-surface p-6 card-shadow sm:p-8">
       <h2 className="text-2xl font-semibold tracking-[-0.03em] text-ink">Review unavailable</h2>
       <p className="mt-3 max-w-2xl text-base leading-7 text-muted">{message}</p>
+      <CommitRecovery reviewId={reviewId} showNoRecordNotice signInReturnTo={returnTo} />
       <Link
         className="primary-link mt-5 inline-flex items-center justify-center rounded-full px-5 py-3 text-sm font-bold"
         href="/imports"
@@ -58,86 +76,116 @@ export default async function ReviewPage({
     untagged?: string;
   }>;
 }) {
-  const token = (await auth())?.user?.backendToken;
-  if (!token) {
-    redirect("/login");
-  }
+  return observeOperation("page.import_review.data", async () => {
+    const { id } = await params;
+    const {
+      page: pageParam,
+      page_size: pageSizeParam,
+      sort_direction: sortParam,
+      duplicates: duplicatesParam,
+      repeats: repeatsParam,
+      untagged: untaggedParam,
+    } = await searchParams;
+    const page = Math.max(1, Number.parseInt(pageParam ?? "1", 10) || 1);
+    const pageSize = parsePageSize(pageSizeParam);
+    const sortDirection = sortParam === "desc" ? "desc" : "asc";
+    const possibleOnly = duplicatesParam === "possible";
+    const excludePossible = duplicatesParam === "exclude";
+    const repeatsInFile = repeatsParam === "file";
+    const untaggedOnly = untaggedParam === "true";
 
-  let account = null;
-  try {
-    account = await getCurrentAccount(token);
-  } catch {
-    // Fail closed below.
-  }
-  if (!account) {
-    return <WorkspaceExpired />;
-  }
+    const returnQuery = new URLSearchParams({
+      page: String(page),
+      page_size: String(pageSize),
+      sort_direction: sortDirection,
+    });
+    if (possibleOnly) {
+      returnQuery.set("duplicates", "possible");
+    } else if (excludePossible) {
+      returnQuery.set("duplicates", "exclude");
+    }
+    if (repeatsInFile) {
+      returnQuery.set("repeats", "file");
+    }
+    if (untaggedOnly) {
+      returnQuery.set("untagged", "true");
+    }
+    const reviewId = REVIEW_ID_PATTERN.test(id) ? id.toLowerCase() : id;
+    const reviewReturn = parseReviewReturnPath(
+      `/imports/review/${reviewId}?${returnQuery.toString()}`,
+    );
 
-  const { id } = await params;
-  const {
-    page: pageParam,
-    page_size: pageSizeParam,
-    sort_direction: sortParam,
-    duplicates: duplicatesParam,
-    repeats: repeatsParam,
-    untagged: untaggedParam,
-  } = await searchParams;
-  const page = Math.max(1, Number.parseInt(pageParam ?? "1", 10) || 1);
-  const pageSize = parsePageSize(pageSizeParam);
-  const sortDirection = sortParam === "desc" ? "desc" : "asc";
-  const possibleOnly = duplicatesParam === "possible";
-  const excludePossible = duplicatesParam === "exclude";
-  const repeatsInFile = repeatsParam === "file";
-  const untaggedOnly = untaggedParam === "true";
-  const [review, tags, categories] = await Promise.all([
-    getImportReview(
-      token,
-      id,
-      page,
-      pageSize,
-      sortDirection,
-      possibleOnly,
-      untaggedOnly,
-      repeatsInFile,
-      excludePossible,
-    ),
-    listMerchantTags(token),
-    listCategories(token),
-  ]);
+    const token = (await auth())?.user?.backendToken;
+    if (!token) {
+      markOperationFailure("unauthorized");
+      redirect(
+        reviewReturn === null ? "/login" : `/login?returnTo=${encodeURIComponent(reviewReturn)}`,
+      );
+    }
 
-  if (!review.ok) {
+    let account = null;
+    try {
+      account = await getCurrentAccount(token);
+    } catch (error) {
+      markAccountReadFailure(error);
+      // Fail closed below.
+    }
+    if (!account) {
+      return <WorkspaceExpired returnTo={reviewReturn} />;
+    }
+
+    const [review, tags, categories] = await Promise.all([
+      getImportReview(
+        token,
+        reviewId,
+        page,
+        pageSize,
+        sortDirection,
+        possibleOnly,
+        untaggedOnly,
+        repeatsInFile,
+        excludePossible,
+      ),
+      listMerchantTags(token),
+      listCategories(token),
+    ]);
+
+    if (!review.ok) {
+      markOperationFailure(review.authRequired ? "unauthorized" : review.kind);
+      return (
+        <AppShell
+          account={account}
+          activeNav="imports"
+          description="Review a statement before committing it."
+          title="Import review"
+        >
+          <ReviewUnavailable kind={review.kind} reviewId={reviewId} returnTo={reviewReturn} />
+        </AppShell>
+      );
+    }
+    if (!tags.ok) markOperationFailure(tags.kind);
+    if (!categories.ok) markOperationFailure(categories.kind);
+
     return (
       <AppShell
         account={account}
         activeNav="imports"
-        description="Review a statement before committing it."
+        description="Every row is read-only. Decisions are limited to skip, duplicate override, category, and tag selection."
         title="Import review"
       >
-        <ReviewUnavailable kind={review.kind} />
+        <ReviewWorkspace
+          pageSize={pageSize}
+          possibleOnly={possibleOnly}
+          excludePossible={excludePossible}
+          repeatsInFile={repeatsInFile}
+          review={review.value}
+          untaggedOnly={untaggedOnly}
+          categories={categories.ok ? categories.value.categories : []}
+          categoriesUnavailable={!categories.ok}
+          sortDirection={sortDirection}
+          tags={tags.ok ? tags.value.merchant_tags : []}
+        />
       </AppShell>
     );
-  }
-
-  return (
-    <AppShell
-      account={account}
-      activeNav="imports"
-      description="Every row is read-only. Decisions are limited to skip, duplicate override, category, and tag selection."
-      title="Import review"
-    >
-      <ReviewWorkspace
-        key={`${review.value.summary.version}:${page}:${pageSize}:${sortDirection}:${possibleOnly}:${excludePossible}:${repeatsInFile}:${untaggedOnly}`}
-        pageSize={pageSize}
-        possibleOnly={possibleOnly}
-        excludePossible={excludePossible}
-        repeatsInFile={repeatsInFile}
-        review={review.value}
-        untaggedOnly={untaggedOnly}
-        categories={categories.ok ? categories.value.categories : []}
-        categoriesUnavailable={!categories.ok}
-        sortDirection={sortDirection}
-        tags={tags.ok ? tags.value.merchant_tags : []}
-      />
-    </AppShell>
-  );
+  });
 }

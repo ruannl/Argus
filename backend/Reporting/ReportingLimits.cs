@@ -25,5 +25,7 @@ public static class ReportingLimits
 
     public const int MaxExcludedCategoryIds = 6;
 
+    public const int MaxFinancialAccountIds = 20;
+
     public const int MaxSalaryStartPageSize = 25;
 }

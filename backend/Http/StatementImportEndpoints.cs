@@ -2,7 +2,9 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using argus.Server.Data;
+using argus.Server.Finance;
 using argus.Server.Imports;
+using argus.Server.OperationalHealth;
 using argus.Server.Security;
 using Npgsql;
 
@@ -26,25 +28,26 @@ public sealed class StatementImportApi(FinanceGuard guard,
 
     public void Map(WebApplication app)
     {
-        app.MapPost("/v1/finance/imports/inspect", InspectAsync);
-        app.MapPost("/v1/finance/imports/reviews", CreateReviewAsync);
-        app.MapGet("/v1/finance/imports/reviews", ListReviewsAsync);
-        app.MapGet("/v1/finance/imports/reviews/{id:guid}", GetReviewAsync);
-        app.MapPatch("/v1/finance/imports/reviews/{id:guid}", PatchReviewAsync);
-        app.MapPost("/v1/finance/imports/reviews/{id:guid}/refresh", RefreshReviewAsync);
-        app.MapPost("/v1/finance/imports/reviews/{id:guid}/commit", CommitReviewAsync);
-        app.MapPost("/v1/finance/imports/reviews/{id:guid}/abandon", AbandonReviewAsync);
-        app.MapGet("/v1/finance/imports", ListHistoryAsync);
-        app.MapGet("/v1/finance/imports/{id:guid}", GetImportAsync);
-        app.MapPost("/v1/finance/imports/{id:guid}/hide", HideAsync);
-        app.MapPost("/v1/finance/imports/{id:guid}/restore", RestoreAsync);
-        app.MapDelete("/v1/finance/imports/{id:guid}", DeleteAsync);
+        app.MapPost("/v1/finance/imports/inspect", InspectAsync).Observe("imports.inspect");
+        app.MapPost("/v1/finance/imports/reviews", CreateReviewAsync).Observe("imports.prepare");
+        app.MapGet("/v1/finance/imports/reviews", ListReviewsAsync).Observe("imports.list_reviews");
+        app.MapGet("/v1/finance/imports/reviews/{id:guid}", GetReviewAsync).Observe("imports.get_review");
+        app.MapPost("/v1/finance/imports/reviews/{id:guid}/query", QueryReviewAsync).Observe("imports.query_review");
+        app.MapPatch("/v1/finance/imports/reviews/{id:guid}", PatchReviewAsync).Observe("imports.update_review");
+        app.MapPost("/v1/finance/imports/reviews/{id:guid}/refresh", RefreshReviewAsync).Observe("imports.refresh_review");
+        app.MapPost("/v1/finance/imports/reviews/{id:guid}/commit", CommitReviewAsync).Observe("imports.commit");
+        app.MapPost("/v1/finance/imports/reviews/{id:guid}/abandon", AbandonReviewAsync).Observe("imports.abandon");
+        app.MapGet("/v1/finance/imports", ListHistoryAsync).Observe("imports.list_history");
+        app.MapGet("/v1/finance/imports/{id:guid}", GetImportAsync).Observe("imports.current");
+        app.MapPost("/v1/finance/imports/{id:guid}/hide", HideAsync).Observe("imports.hide");
+        app.MapPost("/v1/finance/imports/{id:guid}/restore", RestoreAsync).Observe("imports.restore");
+        app.MapDelete("/v1/finance/imports/{id:guid}", DeleteAsync).Observe("imports.delete");
     }
 
     private async Task<(FinanceAuthority? Authority, IResult? Failure)> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken) =>
         await guard.AuthenticateAsync(context, cancellationToken);
 
-    private async Task<IResult> GuardedAsync(Func<Task<IResult>> action, string operation)
+    private async Task<IResult> GuardedAsync(HttpContext context, Func<Task<IResult>> action, string operation)
     {
         try
         {
@@ -52,6 +55,16 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }
         catch (StatementRejectedException exception)
         {
+            BackendObservation? observation = context.Features.Get<BackendObservation>();
+            if (exception.Provenance == ParserRejection.Internal)
+            {
+                observation?.ParserFailure();
+            }
+            else if (exception.Provenance == ParserRejection.Cancelled)
+            {
+                observation?.Cancel();
+            }
+
             return ParserError(exception.Reason);
         }
         catch (StatementRepeatException exception)
@@ -68,11 +81,13 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }
         catch (PostgresException exception)
         {
+            context.Features.Get<BackendObservation>()?.ProviderFailure();
             _logger.LogError("finance_operation_failed operation={Operation} error_class={ErrorClass} sql_state={SqlState}", operation, "postgres", exception.SqlState);
             return Errors.Internal();
         }
         catch (Exception exception) when (PersistenceErrors.FindPostgresException(exception) is { } postgres)
         {
+            context.Features.Get<BackendObservation>()?.ProviderFailure();
             // Tracked EF writes wrap provider failures. Log only the safe
             // PostgreSQL metadata; the wrapper can carry primary text that
             // echoes financial source values.
@@ -81,6 +96,15 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }
         catch (Exception exception)
         {
+            if (exception is OperationCanceledException && context.RequestAborted.IsCancellationRequested)
+            {
+                context.Features.Get<BackendObservation>()?.Cancel();
+            }
+            else if (exception is NpgsqlException)
+            {
+                context.Features.Get<BackendObservation>()?.ProviderFailure();
+            }
+
             _logger.LogError(exception, "finance_operation_failed operation={Operation} error_class={ErrorClass}", operation, exception.GetType().Name);
             return Errors.Internal();
         }
@@ -89,7 +113,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
     // --- Inspect and prepare -----------------------------------------------
 
     private Task<IResult> InspectAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -126,6 +150,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
 
             var result = await StatementParser.InspectAsync(multipart.FileBytes, sourceKind, options.ParserConfig, start, end, pdfRunner, parserAdmission, cancellationToken);
             var previousImports = await store.ListPreviousStatementsAsync(authority!, options.FinancialAccountId.Value, result.SourceType, PreviousImportLimit, cancellationToken);
+            context.Features.Get<BackendObservation>()?.Import(ImportMilestone.Inspected);
 
             return Results.Json(new
             {
@@ -150,7 +175,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }, "imports_inspect");
 
     private Task<IResult> CreateReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -184,13 +209,14 @@ public sealed class StatementImportApi(FinanceGuard guard,
             };
             var parsed = await StatementParser.PrepareAsync(multipart.FileBytes, sourceKind, config, start, end, pdfRunner, parserAdmission, cancellationToken);
             var detail = await store.CreateReviewAsync(authority!, options.FinancialAccountId.Value, sourceKind, config, start, end, parsed, cancellationToken);
+            context.Features.Get<BackendObservation>()?.Import(ImportMilestone.Prepared);
 
             _audit.LogInformation("audit.import_review_created customer_id={CustomerId} review_id={ReviewId} rows={Rows}", authority!.CustomerId, detail.Summary.Id, detail.Summary.TotalRows);
             return Results.Json(ReviewResponse.From(detail), statusCode: 201);
         }, "imports_review_create");
 
     private Task<IResult> ListReviewsAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -200,7 +226,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }, "imports_reviews_list");
 
     private Task<IResult> GetReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -220,12 +246,93 @@ public sealed class StatementImportApi(FinanceGuard guard,
             }
             bool untaggedOnly = string.Equals(context.Request.Query["untagged"].ToString(), "true", StringComparison.OrdinalIgnoreCase);
             bool repeatsInFileOnly = string.Equals(context.Request.Query["repeats"].ToString(), "file", StringComparison.OrdinalIgnoreCase);
-            var detail = await store.GetReviewAsync(authority!, id.Value, page, pageSize, sortDirection, possibleDuplicatesOnly, untaggedOnly, repeatsInFileOnly, excludePossibleDuplicates, cancellationToken);
+            var detail = await store.GetReviewAsync(authority!, id.Value, page, pageSize, sortDirection, possibleDuplicatesOnly, untaggedOnly, repeatsInFileOnly, excludePossibleDuplicates, null, cancellationToken);
             return Results.Json(ReviewResponse.From(detail));
         }, "imports_review_get");
 
+    private Task<IResult> QueryReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
+        GuardedAsync(context, async () =>
+        {
+            var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
+            if (failure is not null) return failure;
+
+            var id = RouteGuid(context);
+            if (id is null) return Errors.NotFound();
+
+            byte[] body = await ReadJsonBytesAsync(context.Request, ImportLimits.QueryBodyBytes, cancellationToken);
+            var parsed = JsonBody.ParseBytes<ImportReviewQueryRequest>(body);
+            if (!parsed.Parsed || parsed.Value is null)
+            {
+                return Errors.InvalidRequest();
+            }
+
+            var request = parsed.Value;
+            int page = request.Page ?? 1;
+            int pageSize = request.PageSize ?? ImportLimits.DefaultPageSize;
+            if (page < 1 || pageSize < 1 || pageSize > ImportLimits.MaxPageSize)
+            {
+                return Errors.InvalidRequest();
+            }
+
+            string sortDirection = request.SortDirection ?? string.Empty;
+            if (sortDirection.Length > 0 && sortDirection is not ("asc" or "desc"))
+            {
+                return Errors.InvalidRequest();
+            }
+
+            string duplicates = request.Duplicates ?? string.Empty;
+            bool possibleDuplicatesOnly = string.Equals(duplicates, "possible", StringComparison.OrdinalIgnoreCase);
+            bool excludePossibleDuplicates = string.Equals(duplicates, "exclude", StringComparison.OrdinalIgnoreCase);
+            if (duplicates.Length > 0 && !possibleDuplicatesOnly && !excludePossibleDuplicates)
+            {
+                return Errors.InvalidRequest();
+            }
+
+            string repeats = request.Repeats ?? string.Empty;
+            if (repeats.Length > 0 && !string.Equals(repeats, "file", StringComparison.OrdinalIgnoreCase))
+            {
+                return Errors.InvalidRequest();
+            }
+
+            string? description = request.Description?.Trim();
+            if (string.IsNullOrEmpty(description))
+            {
+                description = null;
+            }
+            else
+            {
+                if (description.Contains('\0'))
+                {
+                    return Errors.InvalidRequest();
+                }
+                int scalars = 0;
+                foreach (var _ in description.EnumerateRunes())
+                {
+                    scalars++;
+                    if (scalars > ImportLimits.MaxDescriptionFilterScalars)
+                    {
+                        return Errors.InvalidRequest();
+                    }
+                }
+            }
+
+            var detail = await store.GetReviewAsync(
+                authority!,
+                id.Value,
+                page,
+                pageSize,
+                sortDirection,
+                possibleDuplicatesOnly,
+                request.Untagged == true,
+                string.Equals(repeats, "file", StringComparison.OrdinalIgnoreCase),
+                excludePossibleDuplicates,
+                description,
+                cancellationToken);
+            return Results.Json(ReviewResponse.From(detail));
+        }, "imports_review_query");
+
     private Task<IResult> PatchReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -293,7 +400,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }, "imports_review_patch");
 
     private Task<IResult> RefreshReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -313,7 +420,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }, "imports_review_refresh");
 
     private Task<IResult> CommitReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -328,13 +435,14 @@ public sealed class StatementImportApi(FinanceGuard guard,
                 return Errors.InvalidRequest();
             }
 
-            var result = await store.CommitReviewAsync(authority!, id.Value, parsed.Value.ExpectedReviewVersion.Value, parsed.Value.ConfirmedSummaryHash, cancellationToken);
+            var result = await store.CommitReviewAsync(authority!, id.Value, parsed.Value.ExpectedReviewVersion.Value,
+                                                       parsed.Value.ConfirmedSummaryHash, context.Features.Get<BackendObservation>(), cancellationToken);
             _audit.LogInformation("audit.import_committed customer_id={CustomerId} statement_id={StatementId} rows={Rows} replayed={Replayed}", authority!.CustomerId, result.Summary.Id, result.Summary.ImportedCount, result.Replayed);
             return Results.Json(CommitResponse.From(result), statusCode: result.Replayed ? 200 : 201);
         }, "imports_review_commit");
 
     private Task<IResult> AbandonReviewAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -356,7 +464,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
     // --- History, detail, and statement lifecycle --------------------------
 
     private Task<IResult> ListHistoryAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -370,7 +478,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }, "imports_history_list");
 
     private Task<IResult> GetImportAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -398,7 +506,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         SetVisibilityAsync(context, cancellationToken, hidden: false);
 
     private Task<IResult> SetVisibilityAsync(HttpContext context, CancellationToken cancellationToken, bool hidden) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -418,7 +526,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         }, hidden ? "imports_statement_hide" : "imports_statement_restore");
 
     private Task<IResult> DeleteAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null) return failure;
@@ -460,9 +568,12 @@ public sealed class StatementImportApi(FinanceGuard guard,
     private static Guid? QueryGuid(HttpContext context, string name) =>
         Guid.TryParse(context.Request.Query[name].ToString(), out var value) ? value : null;
 
-    private static async Task<byte[]> ReadJsonBytesAsync(HttpRequest request, CancellationToken cancellationToken)
+    private static async Task<byte[]> ReadJsonBytesAsync(HttpRequest request, CancellationToken cancellationToken) =>
+        await ReadJsonBytesAsync(request, ImportLimits.MaxJsonBodyBytes, cancellationToken);
+
+    private static async Task<byte[]> ReadJsonBytesAsync(HttpRequest request, int maxBytes, CancellationToken cancellationToken)
     {
-        if (request.ContentLength is > ImportLimits.MaxJsonBodyBytes)
+        if (request.ContentLength is > 0 && request.ContentLength > maxBytes)
         {
             throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
         }
@@ -471,7 +582,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
         int read;
         while ((read = await request.Body.ReadAsync(buffer, cancellationToken)) > 0)
         {
-            if (output.Length + read > ImportLimits.MaxJsonBodyBytes)
+            if (output.Length + read > maxBytes)
             {
                 throw new ImportStoreException(ImportErrorCodes.ProcessingLimit);
             }
@@ -521,6 +632,14 @@ public sealed record ImportOptionsRequest(Guid? FinancialAccountId,
                                           string? Currency,
                                           bool? ConfirmZar,
                                           bool? StatementOverride);
+
+public sealed record ImportReviewQueryRequest(int? Page,
+                                              int? PageSize,
+                                              string? SortDirection,
+                                              string? Duplicates,
+                                              bool? Untagged,
+                                              string? Repeats,
+                                              string? Description);
 
 public sealed record ImportReviewPatchRequest(int? ExpectedReviewVersion, ReviewDecisionRequest[]? Decisions, bool? StatementOverride);
 
@@ -664,7 +783,9 @@ public sealed record ReviewRowResponse(Guid RowId,
                                        Guid[] SelectedTagIds,
                                        Guid? SuggestedCategoryId,
                                        Guid? SelectedCategoryId,
-                                       bool CategoryDecided)
+                                       bool CategoryDecided,
+                                       IReadOnlyDictionary<Guid, SuggestionEvidence> SuggestedTagEvidence,
+                                       SuggestionEvidence? SuggestedCategoryEvidence)
 {
     public static ReviewRowResponse From(ImportReviewRowRecord row) => new(
         row.RowId,
@@ -690,7 +811,9 @@ public sealed record ReviewRowResponse(Guid RowId,
         row.SelectedTagIds.ToArray(),
         row.SuggestedCategoryId,
         row.SelectedCategoryId,
-        row.CategoryDecided);
+        row.CategoryDecided,
+        row.SuggestedTagEvidence ?? new Dictionary<Guid, SuggestionEvidence>(),
+        row.SuggestedCategoryEvidence);
 }
 
 public sealed record NearCandidateResponse(string CandidateId,

@@ -2,9 +2,11 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import FinanceScrollRegion from "@/components/finance-scroll-region";
+import SessionLogoutForm from "@/components/session-logout-form";
+import WorkspaceTransactionHealth from "@/components/transaction-health-indicator";
 import { PRODUCT_NAME } from "@/lib/brand";
-import { endSessionAction } from "@/lib/server/account-actions";
 import type { CurrentAccount } from "@/lib/server/backend-client";
+import type { TransactionHealth } from "@/lib/transaction-health";
 
 export type WorkspaceNav =
   "overview" | "transactions" | "imports" | "goals" | "budgets" | "settings";
@@ -25,6 +27,8 @@ type AppShellProps = {
   description?: string;
   /** Navigation-only return address for the Overview entry. */
   overviewHref?: string;
+  /** Omit on pages without a transaction scope so the menu loads all visible health. */
+  transactionHealth?: TransactionHealth | null;
   children: ReactNode;
 };
 
@@ -65,12 +69,13 @@ export default function AppShell({
   title,
   description,
   overviewHref = "/home",
+  transactionHealth,
   children,
 }: AppShellProps) {
   return (
     <main className="finance-workspace finance-app min-h-screen">
       <header className="finance-shell border-b border-line bg-surface">
-        <div className="finance-shell-inner mx-auto flex w-full max-w-6xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-1.5 sm:px-6 lg:px-8">
+        <div className="finance-shell-inner mx-auto flex w-full flex-wrap items-center gap-x-4 gap-y-2 px-4 py-1.5 sm:px-6 lg:px-8">
           <Link
             className="text-[0.8125rem] font-semibold tracking-[0.08em] text-ink uppercase"
             href="/home"
@@ -100,22 +105,19 @@ export default function AppShell({
           </nav>
 
           <div className="ml-auto flex flex-wrap items-center gap-1">
+            <WorkspaceTransactionHealth health={transactionHealth} />
             {account.admin ? (
               <Link className="finance-nav-utility finance-nav-utility-accent" href="/admin">
                 Admin
               </Link>
             ) : null}
-            <form action={endSessionAction}>
-              <button className="finance-nav-utility" type="submit">
-                Log out
-              </button>
-            </form>
+            <SessionLogoutForm buttonClassName="finance-nav-utility" />
           </div>
         </div>
       </header>
 
       <FinanceScrollRegion>
-        <div className="finance-content mx-auto w-full max-w-6xl px-4 pt-5 pb-24 sm:px-6 lg:px-8">
+        <div className="finance-content mx-auto w-full px-4 pt-5 pb-24 sm:px-6 lg:px-8">
           <header className="finance-page-heading max-w-3xl">
             <h1 className="text-ink">{title}</h1>
             {description ? <p className="mt-1 text-muted">{description}</p> : null}

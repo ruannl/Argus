@@ -549,10 +549,12 @@ public sealed class ImportReviewRowConfiguration : IEntityTypeConfiguration<Impo
         builder.Property(row => row.Skip).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
         builder.Property(row => row.Override).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
         builder.Property(row => row.SuggestedTagIds).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();
+        builder.Property(row => row.SuggestedTagEvidence).HasColumnType("jsonb").HasDefaultValueSql("'{}'::jsonb").IsRequired();
         builder.Property(row => row.SelectedTagIds).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();
         builder.Property(row => row.CreatedAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.Property(row => row.UpdatedAt).HasColumnType("timestamp with time zone").IsRequired();
         builder.Property(row => row.SuggestedCategoryId).HasColumnType("uuid");
+        builder.Property(row => row.SuggestedCategoryEvidence).HasColumnType("jsonb");
         builder.Property(row => row.SelectedCategoryId).HasColumnType("uuid");
         builder.Property(row => row.CategoryDecided).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
         builder.HasAlternateKey(row => new { row.ReviewId, row.RowId }).HasName("import_review_rows_review_id_row_id_key");
@@ -693,6 +695,76 @@ public sealed class SalaryCycleStateConfiguration : IEntityTypeConfiguration<Sal
             .WithMany()
             .HasForeignKey(state => state.CustomerId)
             .HasConstraintName("salary_cycle_state_customer_id_fkey")
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public sealed class CategoryGroupConfiguration : IEntityTypeConfiguration<CategoryGroup>
+{
+    public void Configure(EntityTypeBuilder<CategoryGroup> builder)
+    {
+        builder.ToTable("category_groups");
+        builder.HasKey(group => new { group.CustomerId, group.Id }).HasName("category_groups_pkey");
+        builder.Property(group => group.Id).HasColumnType("uuid").ValueGeneratedNever();
+        builder.Property(group => group.CustomerId).HasColumnType("uuid").ValueGeneratedNever();
+        builder.Property(group => group.DisplayName).HasColumnType("text").IsRequired();
+        builder.Property(group => group.NormalizedName).HasColumnType("text").IsRequired();
+        builder.Property(group => group.CreatedAt).HasColumnType("timestamp with time zone").IsRequired();
+        builder.Property(group => group.UpdatedAt).HasColumnType("timestamp with time zone").IsRequired();
+        builder.HasAlternateKey(group => new { group.CustomerId, group.NormalizedName })
+            .HasName("category_groups_customer_normalized_name_key");
+        builder.HasOne<Customer>()
+            .WithMany()
+            .HasForeignKey(group => group.CustomerId)
+            .HasConstraintName("category_groups_customer_id_fkey")
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public sealed class CategoryGroupMembershipConfiguration : IEntityTypeConfiguration<CategoryGroupMembership>
+{
+    public void Configure(EntityTypeBuilder<CategoryGroupMembership> builder)
+    {
+        builder.ToTable("category_group_memberships", table =>
+            table.HasCheckConstraint("category_group_memberships_category_kind_check", "category_kind = 'Expense'"));
+        builder.HasKey(membership => new { membership.CustomerId, membership.CategoryId })
+            .HasName("category_group_memberships_pkey");
+        builder.Property(membership => membership.CustomerId).HasColumnType("uuid").ValueGeneratedNever();
+        builder.Property(membership => membership.CategoryId).HasColumnType("uuid").ValueGeneratedNever();
+        builder.Property(membership => membership.CategoryKind).HasColumnType("text").IsRequired();
+        builder.Property(membership => membership.GroupId).HasColumnType("uuid").IsRequired();
+        builder.Property(membership => membership.UpdatedAt).HasColumnType("timestamp with time zone").IsRequired();
+        builder.HasIndex(membership => new { membership.CustomerId, membership.GroupId })
+            .HasDatabaseName("category_group_memberships_group_idx");
+        builder.HasOne<CategoryGroup>()
+            .WithMany()
+            .HasForeignKey(membership => new { membership.CustomerId, membership.GroupId })
+            .HasPrincipalKey(group => new { group.CustomerId, group.Id })
+            .HasConstraintName("category_group_memberships_group_fkey")
+            .OnDelete(DeleteBehavior.NoAction);
+        builder.HasOne<Category>()
+            .WithMany()
+            .HasForeignKey(membership => new { membership.CustomerId, membership.CategoryId, membership.CategoryKind })
+            .HasPrincipalKey(category => new { category.CustomerId, category.Id, category.Kind })
+            .HasConstraintName("category_group_memberships_category_fkey")
+            .OnDelete(DeleteBehavior.NoAction);
+    }
+}
+
+public sealed class CategoryGroupStateConfiguration : IEntityTypeConfiguration<CategoryGroupState>
+{
+    public void Configure(EntityTypeBuilder<CategoryGroupState> builder)
+    {
+        builder.ToTable("category_group_state", table =>
+            table.HasCheckConstraint("category_group_state_revision_check", "revision > 0"));
+        builder.HasKey(state => state.CustomerId).HasName("category_group_state_pkey");
+        builder.Property(state => state.CustomerId).HasColumnType("uuid").ValueGeneratedNever();
+        builder.Property(state => state.Revision).HasColumnType("bigint").IsRequired();
+        builder.Property(state => state.UpdatedAt).HasColumnType("timestamp with time zone").IsRequired();
+        builder.HasOne<Customer>()
+            .WithMany()
+            .HasForeignKey(state => state.CustomerId)
+            .HasConstraintName("category_group_state_customer_id_fkey")
             .OnDelete(DeleteBehavior.Cascade);
     }
 }

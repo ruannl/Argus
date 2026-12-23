@@ -59,11 +59,23 @@ public sealed class TransactionStore(IDbContextFactory<ArgusDbContext> contextFa
             : await TransactionReadQueries.ReadRowsAsync(context, customerId, plan.Filter, plan.SortBy, plan.SortDirection, plan.PageSize, offset, includeVisibility: true, cancellationToken);
 
         TransactionMoneyTotals moneyTotals = await MoneyTotalsAsync(context, customerId, plan.Filter, cancellationToken);
+        TransactionHealthResponse health = await TransactionQuery.HealthAsync(context, customerId, plan.Filter, cancellationToken);
         TransactionSuggestionResponse[] suggestions = await PageSuggestionsAsync(context, customerId, rows, cancellationToken);
 
         await scope.CommitAsync(cancellationToken);
 
-        return new TransactionPageResult(rows.Select(row => row.Response).ToArray(), inventory, visible, hidden, matchingTotal, filteredTotal, plan.Page, plan.PageSize, plan.SortBy, plan.SortDirection, moneyTotals, suggestions);
+        return new TransactionPageResult(rows.Select(row => row.Response).ToArray(), inventory, visible, hidden, matchingTotal, filteredTotal, plan.Page, plan.PageSize, plan.SortBy, plan.SortDirection, moneyTotals, suggestions, health);
+    }
+
+    public async Task<TransactionHealthResponse> HealthAsync(FinanceAuthority authority, CancellationToken cancellationToken = default)
+    {
+        Guid customerId = authority.CustomerId;
+        await using var scope = await CustomerDbScope.OpenAsync(
+            _contextFactory, authority, IsolationLevel.RepeatableRead, exclusiveCustomerLock: false, workspaceTimeouts: false, cancellationToken);
+        TransactionHealthResponse health = await TransactionQuery.HealthAsync(scope.Context, customerId, TransactionFilter.Default, cancellationToken);
+        await scope.CommitAsync(cancellationToken);
+
+        return health;
     }
 
     /// <summary>
@@ -83,13 +95,11 @@ public sealed class TransactionStore(IDbContextFactory<ArgusDbContext> contextFa
         }
 
         IReadOnlyList<(Guid Id, string DisplayName, string[] Tokens)> activeTags = await LoadActiveTagsAsync(context, customerId, cancellationToken);
-        string[] merchantKeys = rows
-            .Select(row => MerchantKey.FromDescription(row.NormalizedDescription))
-            .Where(key => key is not null)
-            .Select(key => key!)
+        string[] normalizedDescriptions = rows
+            .Select(row => row.NormalizedDescription)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        SuggestionData suggestionData = await SuggestionLoader.LoadAsync(context, customerId, merchantKeys, cancellationToken);
+        SuggestionData suggestionData = await SuggestionLoader.LoadAsync(context, customerId, normalizedDescriptions, cancellationToken);
         (Guid Id, string[] Tokens)[] tagInputs = activeTags.Select(tag => (tag.Id, tag.Tokens)).ToArray();
         Dictionary<Guid, (Guid Id, string DisplayName, string[] Tokens)> tagsById = activeTags.ToDictionary(tag => tag.Id);
 
@@ -124,11 +134,21 @@ public sealed class TransactionStore(IDbContextFactory<ArgusDbContext> contextFa
                 .Select(id => tagsById[id])
                 .Select(tag => new TransactionTagRef(tag.Id, tag.DisplayName, false))
                 .ToArray();
+            Dictionary<Guid, SuggestionEvidence> suggestedTagEvidence = suggestedTags
+                .Select(tag => tag.Id)
+                .Where(id => suggestion.TagEvidence.ContainsKey(id))
+                .ToDictionary(id => id, id => suggestion.TagEvidence[id]);
             TransactionCategoryRef? suggestedCategory =
                 suggestion.CategoryId is Guid categoryId && categoriesById.TryGetValue(categoryId, out TransactionCategoryRef? category)
                     ? category
                     : null;
-            return new TransactionSuggestionResponse(entry.Row.Response.Id, suggestedTags, suggestedCategory, matches.Length > TransactionLimits.MaxRowSuggestions);
+            return new TransactionSuggestionResponse(
+                entry.Row.Response.Id,
+                suggestedTags,
+                suggestedCategory,
+                matches.Length > TransactionLimits.MaxRowSuggestions,
+                suggestedTagEvidence,
+                suggestedCategory is null ? null : suggestion.CategoryEvidence);
         }).ToArray();
     }
 
@@ -228,11 +248,10 @@ public sealed class TransactionStore(IDbContextFactory<ArgusDbContext> contextFa
 
         var row = rows[0];
         var activeTags = await LoadActiveTagsAsync(context, customerId, cancellationToken);
-        string? merchantKey = MerchantKey.FromDescription(row.NormalizedDescription);
         SuggestionData suggestionData = await SuggestionLoader.LoadAsync(
             context,
             customerId,
-            merchantKey is null ? [] : [merchantKey],
+            [row.NormalizedDescription],
             cancellationToken);
         SuggestionResult suggestion = MerchantSuggestions.Build(
             row.NormalizedDescription,
@@ -242,13 +261,25 @@ public sealed class TransactionStore(IDbContextFactory<ArgusDbContext> contextFa
         var matches = suggestion.TagIds.Where(id => !assigned.Contains(id)).Take(TransactionLimits.MaxSuggestions + 1).ToArray();
         bool hasMore = matches.Length > TransactionLimits.MaxSuggestions;
         var suggested = matches.Take(TransactionLimits.MaxSuggestions).Select(id => activeTags.First(tag => tag.Id == id)).Select(tag => new TransactionTagRef(tag.Id, tag.DisplayName, false)).ToArray();
+        Dictionary<Guid, SuggestionEvidence> suggestedTagEvidence = suggested
+            .Select(tag => tag.Id)
+            .Where(id => suggestion.TagEvidence.ContainsKey(id))
+            .ToDictionary(id => id, id => suggestion.TagEvidence[id]);
         TransactionCategoryRef? suggestedCategory = suggestion.CategoryId is Guid categoryId
             ? await ReadCategoryRefAsync(context, customerId, categoryId, cancellationToken)
             : null;
 
         await scope.CommitAsync(cancellationToken);
 
-        return new TransactionDetailResult(row.Response, suggested, suggestedCategory, hasMore, row.SourcePage, row.SourceRowNumber);
+        return new TransactionDetailResult(
+            row.Response,
+            suggested,
+            suggestedCategory,
+            hasMore,
+            row.SourcePage,
+            row.SourceRowNumber,
+            suggestedTagEvidence,
+            suggestedCategory is null ? null : suggestion.CategoryEvidence);
     }
 
     // --- Single metadata edits ---------------------------------------------

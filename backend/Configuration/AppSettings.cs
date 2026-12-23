@@ -19,13 +19,31 @@ public sealed class AppSettings
     public required string LogFormat { get; init; }
     public required string ResendApiKey { get; init; }
     public required string ResendFrom { get; init; }
+    public string? DevMailOutboxPath { get; init; }
     public required string BillingWebhookSecret { get; init; }
     public string? SeedDevPassword { get; init; }
     public string? SeedUserPassword { get; init; }
+    public bool OperationalHealthEnabled { get; init; }
+    public string? OperationalHealthDeployment { get; init; }
+    public string? OperationalHealthInstance { get; init; }
+    public string? OperationalHealthLaunchProof { get; init; }
+    public long? OperationalHealthLaunchGeneration { get; init; }
+    public Guid? OperationalHealthLaunchEpoch { get; init; }
+    public string? OperationalHealthFrontendCredentials { get; init; }
+    public string? OperationalHealthPingOrigin { get; init; }
 
     [SuppressMessage("Major Code Smell", "S1075",
         Justification = "Local development default; ARGUS_DATABASE_URL overrides it.")]
     public const string DefaultDatabaseUrl = "postgres://postgres@127.0.0.1:5432/argus";
+
+#if DEBUG
+    /// <summary>
+    /// The placeholder written by the development bootstrap. The local
+    /// development outbox is only allowed with this placeholder, a loopback
+    /// frontend origin and a local database; real delivery uses a real key.
+    /// </summary>
+    internal const string DevelopmentResendApiKey = "dev-placeholder-key-not-for-production";
+#endif
 
     private static readonly string[] _allowedLogLevels = ["trace", "debug", "info", "warn", "error"];
     private static readonly string[] _allowedLogFormats = ["pretty", "json"];
@@ -79,6 +97,16 @@ public sealed class AppSettings
             throw new InvalidOperationException($"{Brand.EnvPrefix}RESEND_FROM must be a local@domain mailbox");
         }
 
+        string? devMailOutboxPath = null;
+        if (Raw("DEV_MAIL_OUTBOX") is { } devMailOutbox)
+        {
+#if DEBUG
+            devMailOutboxPath = ValidateDevMailOutbox(devMailOutbox, resendApiKey, frontendUrl, databaseUrl);
+#else
+            throw new InvalidOperationException($"{Brand.EnvPrefix}DEV_MAIL_OUTBOX is only available in Debug local development builds");
+#endif
+        }
+
         string billingSecret = Required("BILLING_WEBHOOK_SECRET");
         RequireMinimumBytes(billingSecret, 32, "BILLING_WEBHOOK_SECRET");
 
@@ -99,6 +127,12 @@ public sealed class AppSettings
             throw new InvalidOperationException($"{Brand.EnvPrefix}PORT must be a valid TCP port");
         }
 
+        bool operationalHealthEnabled = string.Equals(Raw("OPERATIONAL_HEALTH_ENABLED"), "true", StringComparison.OrdinalIgnoreCase);
+        long? operationalHealthLaunchGeneration =
+            long.TryParse(Raw("OPERATIONAL_HEALTH_LAUNCH_GENERATION"), out long parsedGeneration) ? parsedGeneration : null;
+        Guid? operationalHealthLaunchEpoch =
+            Guid.TryParse(Raw("OPERATIONAL_HEALTH_LAUNCH_EPOCH"), out Guid parsedEpoch) ? parsedEpoch : null;
+
         return new AppSettings
         {
             DatabaseUrl = databaseUrl,
@@ -110,11 +144,71 @@ public sealed class AppSettings
             LogFormat = logFormat,
             ResendApiKey = resendApiKey,
             ResendFrom = resendFrom,
+            DevMailOutboxPath = devMailOutboxPath,
             BillingWebhookSecret = billingSecret,
             SeedDevPassword = Raw("SEED_DEV_PASSWORD"),
             SeedUserPassword = Raw("SEED_USER_PASSWORD"),
+            OperationalHealthEnabled = operationalHealthEnabled,
+            OperationalHealthDeployment = Raw("OPERATIONAL_HEALTH_DEPLOYMENT"),
+            OperationalHealthInstance = Raw("OPERATIONAL_HEALTH_INSTANCE"),
+            OperationalHealthLaunchProof = Raw("OPERATIONAL_HEALTH_LAUNCH_PROOF"),
+            OperationalHealthLaunchGeneration = operationalHealthLaunchGeneration,
+            OperationalHealthLaunchEpoch = operationalHealthLaunchEpoch,
+            OperationalHealthFrontendCredentials = Raw("OPERATIONAL_HEALTH_FRONTEND_CREDENTIALS"),
+            OperationalHealthPingOrigin = Raw("OPERATIONAL_HEALTH_PING_ORIGIN"),
         };
     }
+
+#if DEBUG
+    private static string ValidateDevMailOutbox(string value, string resendApiKey, string frontendUrl, string databaseUrl)
+    {
+        string path = value.Trim();
+        if (path.Length == 0)
+        {
+            throw new InvalidOperationException($"{Brand.EnvPrefix}DEV_MAIL_OUTBOX must be a file path");
+        }
+
+        if (!string.Equals(resendApiKey, DevelopmentResendApiKey, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"{Brand.EnvPrefix}DEV_MAIL_OUTBOX requires the local development Resend placeholder; remove it to use real email delivery");
+        }
+
+        if (!Uri.TryCreate(frontendUrl, UriKind.Absolute, out Uri? frontendUri) || !frontendUri.IsLoopback)
+        {
+            throw new InvalidOperationException($"{Brand.EnvPrefix}DEV_MAIL_OUTBOX is only available for a loopback {Brand.EnvPrefix}FRONTEND_URL");
+        }
+
+        if (!Uri.TryCreate(databaseUrl, UriKind.Absolute, out Uri? databaseUri) || !IsLocalHost(databaseUri.Host))
+        {
+            throw new InvalidOperationException($"{Brand.EnvPrefix}DEV_MAIL_OUTBOX is only available for a local {Brand.EnvPrefix}DATABASE_URL");
+        }
+
+        if (Path.EndsInDirectorySeparator(path))
+        {
+            throw new InvalidOperationException($"{Brand.EnvPrefix}DEV_MAIL_OUTBOX must name a file");
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(path);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new InvalidOperationException($"{Brand.EnvPrefix}DEV_MAIL_OUTBOX must name a file", exception);
+        }
+
+        if (Directory.Exists(fullPath))
+        {
+            throw new InvalidOperationException($"{Brand.EnvPrefix}DEV_MAIL_OUTBOX must name a file");
+        }
+
+        return fullPath;
+    }
+#endif
+
+    private static bool IsLocalHost(string host) =>
+        host.ToLowerInvariant() is "localhost" or "127.0.0.1" or "::1" or "[::1]";
 
     private static void RequireMinimumBytes(string value, int minimum, string name)
     {
@@ -157,9 +251,7 @@ public sealed class AppSettings
             throw new InvalidOperationException($"{Brand.EnvPrefix}DATABASE_URL must be a postgres:// URL");
         }
 
-        string host = uri.Host.ToLowerInvariant();
-        bool isLocal = host is "localhost" or "127.0.0.1" or "::1" or "[::1]";
-        if (isLocal)
+        if (IsLocalHost(uri.Host))
         {
             return;
         }

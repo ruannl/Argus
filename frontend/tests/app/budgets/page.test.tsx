@@ -181,7 +181,7 @@ describe("Budgets page", () => {
     expect(screen.getByRole("button", { name: "Edit plan" })).toBeInTheDocument();
     expect(screen.getAllByText(/R 175\.00 out/).length).toBeGreaterThan(0);
     expect(loadBudgetForState).toHaveBeenCalledWith("backend-token", {
-      view: "summary",
+      view: "overview",
       mode: "salary_cycle",
     });
   });
@@ -200,7 +200,7 @@ describe("Budgets page", () => {
     );
 
     expect(loadBudgetForState).toHaveBeenCalledWith("backend-token", {
-      view: "summary",
+      view: "overview",
       mode: "calendar",
       preset: "previous_month",
     });
@@ -229,10 +229,10 @@ describe("Budgets page", () => {
   it("keeps the Overview return context navigation-only", async () => {
     const context = encodeOverviewContext(
       {
-        view: "charts",
+        view: "categories",
         mode: "calendar",
         preset: "previous_month",
-        account: "00000000-0000-4000-8000-0000000000aa",
+        accounts: ["00000000-0000-4000-8000-0000000000aa"],
         category: categoryId,
         merchantTag: "untagged",
         direction: "out",
@@ -248,7 +248,7 @@ describe("Budgets page", () => {
     );
 
     expect(loadBudgetForState).toHaveBeenCalledWith("backend-token", {
-      view: "summary",
+      view: "overview",
       mode: "calendar",
       preset: "month_to_date",
     });
@@ -256,7 +256,7 @@ describe("Budgets page", () => {
     for (const part of [
       "mode=calendar",
       "preset=previous_month",
-      "view=charts",
+      "view=categories",
       "account=00000000-0000-4000-8000-0000000000aa",
       `category=${categoryId}`,
       "merchant_tag=untagged",

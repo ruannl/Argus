@@ -8,7 +8,7 @@ import type { ReportingState } from "@/lib/reporting-state";
 const state: ReportingState = {
   view: "summary",
   mode: "salary_cycle",
-  account: "11111111-1111-1111-1111-111111111111",
+  accounts: ["11111111-1111-1111-1111-111111111111"],
 };
 
 const descriptor = {
@@ -214,6 +214,7 @@ function report(overrides: Record<string, unknown> = {}): ReportResponse {
     category_changes: null,
     setup: null,
     policy_labels: ["Net is Money in minus Money out."],
+    transaction_health: { total: 30, attention: 0, unconfirmed: 0, uncategorised: 0 },
     ...overrides,
   } as unknown as ReportResponse;
 }
@@ -240,11 +241,11 @@ describe("report detail", () => {
     );
     expect(screen.getByRole("link", { name: "More matching transactions" })).toHaveAttribute(
       "href",
-      "/home/categories/22222222-2222-2222-2222-222222222222?account=11111111-1111-1111-1111-111111111111&transactions_page=2",
+      "/home/categories/22222222-2222-2222-2222-222222222222?view=summary&account=11111111-1111-1111-1111-111111111111&transactions_page=2",
     );
     expect(screen.getByRole("link", { name: "Back to Overview" })).toHaveAttribute(
       "href",
-      "/home?account=11111111-1111-1111-1111-111111111111",
+      "/home?view=summary&account=11111111-1111-1111-1111-111111111111",
     );
   });
 

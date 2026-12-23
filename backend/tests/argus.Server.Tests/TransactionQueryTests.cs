@@ -66,6 +66,68 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
     }
 
     [Fact]
+    public async Task HealthCountsUnconfirmedAndUncategorisedOnceWhileExcludingHiddenRows()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        Guid accountId = await CreateAccountAsync(session);
+        var (systemId, expenseId) = await DefaultCategoriesAsync(session);
+        Guid transferId = (await BodyAsync(await SendAsync(Post(
+            "/v1/finance/categories",
+            Json(new { display_name = "Own transfers", kind = "Transfer" }),
+            session: session)))).GetProperty("id").GetGuid();
+        Guid excludedId = (await BodyAsync(await SendAsync(Post(
+            "/v1/finance/categories",
+            Json(new { display_name = "Excluded movements", kind = "Excluded" }),
+            session: session)))).GetProperty("id").GetGuid();
+        Guid statementId = await SeedStatementAsync(customerId, accountId);
+        Guid hiddenStatementId = await SeedStatementAsync(customerId, accountId, hidden: true);
+
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2024, 1, 1), "Confirmed expense", -10m, 1);
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2024, 1, 2), "Unconfirmed expense", -11m, 2, categoryConfirmed: false);
+        await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 1, 3), "Confirmed uncategorised", -12m, 3);
+        await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 1, 4), "Unconfirmed uncategorised", -13m, 4, categoryConfirmed: false);
+        await SeedTransactionAsync(customerId, accountId, statementId, transferId, new DateOnly(2024, 1, 5), "Confirmed transfer", -14m, 5);
+        await SeedTransactionAsync(customerId, accountId, statementId, excludedId, new DateOnly(2024, 1, 6), "Confirmed excluded", -15m, 6);
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2024, 1, 7), "Hidden unconfirmed", -16m, 7, hidden: true, categoryConfirmed: false);
+        await SeedTransactionAsync(customerId, accountId, hiddenStatementId, systemId, new DateOnly(2024, 1, 8), "Parent-hidden uncategorised", -17m, 1);
+
+        JsonElement page = await QueryAsync(session);
+        JsonElement health = page.GetProperty("transaction_health");
+        Assert.Equal(6, health.GetProperty("total").GetInt64());
+        Assert.Equal(3, health.GetProperty("attention").GetInt64());
+        Assert.Equal(2, health.GetProperty("unconfirmed").GetInt64());
+        Assert.Equal(2, health.GetProperty("uncategorised").GetInt64());
+
+        JsonElement periodPage = await QueryAsync(session, new
+        {
+            filters = new { start_date = "2024-01-02", end_date = "2024-01-03" },
+        });
+        JsonElement periodHealth = periodPage.GetProperty("transaction_health");
+        Assert.Equal(2, periodHealth.GetProperty("total").GetInt64());
+        Assert.Equal(2, periodHealth.GetProperty("attention").GetInt64());
+        Assert.Equal(1, periodHealth.GetProperty("unconfirmed").GetInt64());
+        Assert.Equal(1, periodHealth.GetProperty("uncategorised").GetInt64());
+
+        JsonElement hiddenPage = await QueryAsync(session, new { filters = new { visibility = "hidden" } });
+        Assert.Equal(2, hiddenPage.GetProperty("filtered_total").GetInt64());
+        Assert.Equal(health.GetRawText(), hiddenPage.GetProperty("transaction_health").GetRawText());
+
+        HttpResponseMessage healthResponse = await SendAsync(Get("/v1/finance/transactions/health", session: session));
+        Assert.Equal(HttpStatusCode.OK, healthResponse.StatusCode);
+        Assert.Equal(health.GetRawText(), (await BodyAsync(healthResponse)).GetRawText());
+
+        HttpResponseMessage unauthorized = await SendAsync(Get("/v1/finance/transactions/health"));
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+
+        var (otherSession, _) = await NewCustomerAsync();
+        HttpResponseMessage otherResponse = await SendAsync(Get("/v1/finance/transactions/health", session: otherSession));
+        Assert.Equal(HttpStatusCode.OK, otherResponse.StatusCode);
+        JsonElement otherHealth = await BodyAsync(otherResponse);
+        Assert.Equal(0, otherHealth.GetProperty("total").GetInt64());
+        Assert.Equal(0, otherHealth.GetProperty("attention").GetInt64());
+    }
+
+    [Fact]
     public async Task LargePageNumbersReturnEmptyPagesWithoutOffsetWrapping()
     {
         var (session, customerId) = await NewCustomerAsync();
@@ -193,6 +255,64 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
         Assert.Equal(3, await CountAsync(new { direction = "out" }));
         Assert.Equal(0, await CountAsync(new { category_id = systemId, category_kind = "Expense", }));
         Assert.Equal(3, await CountAsync(new { financial_account_id = accountId }));
+    }
+
+    [Fact]
+    public async Task MultiAccountFilterSelectsOwnedAccountsAndRejectsInvalidLists()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        Guid accountA = await CreateAccountAsync(session, "Everyday");
+        Guid accountB = await CreateAccountAsync(session, "Savings");
+        Guid accountC = await CreateAccountAsync(session, "Other");
+        var (_, expenseId) = await DefaultCategoriesAsync(session);
+        Guid statementA = await SeedStatementAsync(customerId, accountA);
+        Guid statementB = await SeedStatementAsync(customerId, accountB);
+        Guid statementC = await SeedStatementAsync(customerId, accountC);
+        await SeedTransactionAsync(customerId, accountA, statementA, expenseId, new DateOnly(2024, 5, 1), "A row", -10m, 1);
+        await SeedTransactionAsync(customerId, accountB, statementB, expenseId, new DateOnly(2024, 5, 2), "B row", -20m, 2);
+        await SeedTransactionAsync(customerId, accountC, statementC, expenseId, new DateOnly(2024, 5, 3), "C row", -40m, 3);
+
+        JsonElement both = await QueryAsync(session, new
+        {
+            filters = new { financial_account_ids = new[] { accountB, accountA } },
+        });
+        Assert.Equal(2, Count(both, "filtered_total"));
+        Assert.Equal(
+            new[] { accountA, accountB }.Order().ToArray(),
+            Rows(both).Select(row => row.GetProperty("financial_account").GetProperty("id").GetGuid()).Order().ToArray());
+        Assert.Equal("30.00", both.GetProperty("money_totals").GetProperty("money_out").GetString());
+
+        JsonElement singleFromList = await QueryAsync(session, new
+        {
+            filters = new { financial_account_ids = new[] { accountA } },
+        });
+        Assert.Single(Rows(singleFromList));
+        Assert.Equal("10.00", singleFromList.GetProperty("money_totals").GetProperty("money_out").GetString());
+
+        using HttpResponseMessage foreign = await QueryResponseAsync(session, new
+        {
+            filters = new { financial_account_ids = new[] { accountA, Guid.NewGuid() } },
+        });
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.Equal("not_found", await ErrorKindAsync(foreign));
+
+        using HttpResponseMessage mixed = await QueryResponseAsync(session, new
+        {
+            filters = new { financial_account_id = accountA, financial_account_ids = new[] { accountB } },
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, mixed.StatusCode);
+
+        using HttpResponseMessage empty = await QueryResponseAsync(session, new
+        {
+            filters = new { financial_account_ids = Array.Empty<Guid>() },
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
+
+        using HttpResponseMessage duplicate = await QueryResponseAsync(session, new
+        {
+            filters = new { financial_account_ids = new[] { accountA, accountA } },
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
     }
 
     [Fact]
@@ -353,6 +473,11 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
         Assert.True(body.GetProperty("has_more_suggestions").GetBoolean());
         Assert.DoesNotContain(suggestions, tag => tag.GetProperty("id").GetGuid() == assigned);
         Assert.Equal(suggestions.Select(tag => tag.GetProperty("display_name").GetString()).Order().ToArray(), suggestions.Select(tag => tag.GetProperty("display_name").GetString()).ToArray());
+        Guid firstSuggestedId = suggestions[0].GetProperty("id").GetGuid();
+        JsonElement firstEvidence = body.GetProperty("suggested_tag_evidence").GetProperty(firstSuggestedId.ToString());
+        Assert.Equal("tag_name", firstEvidence.GetProperty("kind").GetString());
+        Assert.Equal(JsonValueKind.Null, firstEvidence.GetProperty("used_count").ValueKind);
+        Assert.Equal(JsonValueKind.Null, firstEvidence.GetProperty("total_count").ValueKind);
     }
 
     [Fact]
@@ -371,11 +496,75 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
         var suggested = body.GetProperty("suggested_tags").EnumerateArray().ToArray();
         Assert.Contains(suggested, tag => tag.GetProperty("id").GetGuid() == woolworthsTag);
         Assert.Equal(expenseId, body.GetProperty("suggested_category").GetProperty("id").GetGuid());
+        JsonElement tagEvidence = body.GetProperty("suggested_tag_evidence").GetProperty(woolworthsTag.ToString());
+        Assert.Equal("history", tagEvidence.GetProperty("kind").GetString());
+        Assert.Equal(1, tagEvidence.GetProperty("used_count").GetInt32());
+        Assert.Equal(2, tagEvidence.GetProperty("total_count").GetInt32());
+        JsonElement categoryEvidence = body.GetProperty("suggested_category_evidence");
+        Assert.Equal("history", categoryEvidence.GetProperty("kind").GetString());
+        Assert.Equal(1, categoryEvidence.GetProperty("used_count").GetInt32());
+        Assert.Equal(2, categoryEvidence.GetProperty("total_count").GetInt32());
 
         var page = await QueryAsync(session, new { page = 1, page_size = 25 });
         var pageSuggestion = page.GetProperty("suggestions").EnumerateArray()
             .Single(item => item.GetProperty("transaction_id").GetGuid() == rowId);
         Assert.Equal(expenseId, pageSuggestion.GetProperty("suggested_category").GetProperty("id").GetGuid());
+        Assert.Equal(
+            "history",
+            pageSuggestion.GetProperty("suggested_tag_evidence")
+                .GetProperty(woolworthsTag.ToString())
+                .GetProperty("kind")
+                .GetString());
+        Assert.Equal(
+            "history",
+            pageSuggestion.GetProperty("suggested_category_evidence").GetProperty("kind").GetString());
+    }
+
+    [Fact]
+    public async Task ConfirmedCategoryHistorySuggestsForSimilarMerchantFamilies()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var categories = await ListCategoriesAsync(session);
+        Guid groceriesId = categories.Single(category => category.GetProperty("display_name").GetString() == "Groceries").GetProperty("id").GetGuid();
+        Guid travelId = categories.Single(category => category.GetProperty("display_name").GetString() == "Travel").GetProperty("id").GetGuid();
+        Guid systemId = categories.Single(category => category.GetProperty("is_system").GetBoolean()).GetProperty("id").GetGuid();
+        Guid statementId = await SeedStatementAsync(customerId, accountId);
+
+        await SeedTransactionAsync(customerId, accountId, statementId, groceriesId, new DateOnly(2024, 5, 1), "WOOLWORTHS 410586*6466 22 AUG", -100m, 1);
+        await SeedTransactionAsync(customerId, accountId, statementId, groceriesId, new DateOnly(2024, 5, 2), "WOOLWORTHS ROSEBANK", -80m, 2);
+        await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 5, 3), "WOOLWORTHS SYSTEM ROW", -50m, 3);
+        await SeedTransactionAsync(customerId, accountId, statementId, groceriesId, new DateOnly(2024, 5, 4), "SUPERSPAR MENLYN MA", -70m, 4);
+        await SeedTransactionAsync(customerId, accountId, statementId, travelId, new DateOnly(2024, 5, 5), "CARD PURCHASE ONE", -40m, 5);
+
+        Guid woolworthsRow = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 6, 1), "WOOLWORTHS FOOD MENLYN", -50m, 6);
+        Guid sparRow = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 6, 2), "SPAR DELY ROAD", -30m, 7);
+        Guid sparklesRow = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 6, 3), "SPARKLES STATIONERY", -20m, 8);
+        Guid woolworthsXRow = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 6, 4), "WOOLWORTHSX FOOD", -18m, 9);
+        Guid genericCardRow = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 6, 5), "CARD PAYMENT OTHER MERCHANT", -16m, 10);
+
+        var woolworths = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{woolworthsRow}", session: session)));
+        Assert.Equal(groceriesId, woolworths.GetProperty("suggested_category").GetProperty("id").GetGuid());
+        JsonElement woolworthsEvidence = woolworths.GetProperty("suggested_category_evidence");
+        Assert.Equal("history", woolworthsEvidence.GetProperty("kind").GetString());
+        Assert.Equal(2, woolworthsEvidence.GetProperty("used_count").GetInt32());
+        Assert.Equal(2, woolworthsEvidence.GetProperty("total_count").GetInt32());
+
+        var spar = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{sparRow}", session: session)));
+        Assert.Equal(groceriesId, spar.GetProperty("suggested_category").GetProperty("id").GetGuid());
+        JsonElement sparEvidence = spar.GetProperty("suggested_category_evidence");
+        Assert.Equal("history", sparEvidence.GetProperty("kind").GetString());
+        Assert.Equal(1, sparEvidence.GetProperty("used_count").GetInt32());
+        Assert.Equal(1, sparEvidence.GetProperty("total_count").GetInt32());
+
+        var sparkles = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{sparklesRow}", session: session)));
+        Assert.Equal(JsonValueKind.Null, sparkles.GetProperty("suggested_category").ValueKind);
+
+        var woolworthsX = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{woolworthsXRow}", session: session)));
+        Assert.Equal(JsonValueKind.Null, woolworthsX.GetProperty("suggested_category").ValueKind);
+
+        var genericCard = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{genericCardRow}", session: session)));
+        Assert.Equal(JsonValueKind.Null, genericCard.GetProperty("suggested_category").ValueKind);
     }
 
     [Fact]
@@ -432,10 +621,19 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
         var suggested = body.GetProperty("suggested_tags").EnumerateArray().ToArray();
         Assert.Contains(suggested, tag => tag.GetProperty("id").GetGuid() == pharmacyTag);
         Assert.Equal(pharmacyCategory, body.GetProperty("suggested_category").GetProperty("id").GetGuid());
+        Assert.Equal(
+            "alias",
+            body.GetProperty("suggested_tag_evidence")
+                .GetProperty(pharmacyTag.ToString())
+                .GetProperty("kind")
+                .GetString());
+        Assert.Equal(
+            "alias",
+            body.GetProperty("suggested_category_evidence").GetProperty("kind").GetString());
     }
 
     [Fact]
-    public async Task TagSuggestionAlgorithmMatchesWholeTokensAndTruncatedTagWords()
+    public async Task TagSuggestionAlgorithmMatchesWholeTokensAndTruncatedOrCompoundTagWords()
     {
         (Guid Id, string[] Tokens)[] tags = new (Guid Id, string[] Tokens)[]
         {
@@ -470,6 +668,30 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
         // Short tags never prefix-match: "Spar" must not match "Sparkles".
         var spar = Guid.NewGuid();
         Assert.Empty(TagSuggestions.Match("sparkles supermarket", [(spar, ["spar"])]));
+
+        // Store-banner compounds ending in the tag word still match.
+        Assert.Equal(
+            new[] { spar },
+            TagSuggestions.Match("superspar menlyn ma", [(spar, ["spar"])]));
+        Assert.Equal(
+            new[] { spar },
+            TagSuggestions.Match("kwikspar dely road", [(spar, ["spar"])]));
+        Assert.DoesNotContain(
+            TagSuggestions.MatchWithQuality("superspar menlyn ma", [(spar, ["spar"])]),
+            match => match.Exact);
+        Assert.All(
+            TagSuggestions.MatchWithQuality("spar menlyn ma", [(spar, ["spar"])]),
+            match => Assert.True(match.Exact));
+        SuggestionResult partialSuggestion = MerchantSuggestions.Build(
+            "superspar menlyn ma", [(spar, ["spar"])], SuggestionData.Empty);
+        Assert.Equal(
+            SuggestionEvidenceKinds.TagNamePartial,
+            partialSuggestion.TagEvidence[spar].Kind);
+        SuggestionResult exactSuggestion = MerchantSuggestions.Build(
+            "spar menlyn ma", [(spar, ["spar"])], SuggestionData.Empty);
+        Assert.Equal(
+            SuggestionEvidenceKinds.TagName,
+            exactSuggestion.TagEvidence[spar].Kind);
 
         // Exact words rank above a truncation-only match.
         var exact = Guid.NewGuid();
@@ -744,6 +966,83 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
             [Guid.Parse("00000000-0000-0000-0000-0000000000aa"), Guid.Parse("00000000-0000-0000-0000-0000000000bb")],
             filter.NormalizedExcludedCategoryIds);
         Assert.Equal("included", filter.CalculationScope);
+    }
+
+    [Fact]
+    public void MultiAccountFilterValidationAndCanonicalStayDeterministic()
+    {
+        Guid accountA = Guid.Parse("00000000-0000-0000-0000-0000000000aa");
+        Guid accountB = Guid.Parse("00000000-0000-0000-0000-0000000000bb");
+        Assert.True(TransactionRequestParser.TryParseFilter(
+            new TransactionFiltersRequest(
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "visible",
+                null,
+                null,
+                [accountB, accountA]),
+            out TransactionFilter filter));
+        Assert.Null(filter.FinancialAccountId);
+        Assert.NotNull(filter.FinancialAccountIds);
+        Assert.Equal([accountA, accountB], filter.FinancialAccountIds!);
+        Assert.EndsWith(
+            "|accounts=000000000000000000000000000000aa,000000000000000000000000000000bb",
+            filter.Canonical());
+
+        Assert.True(TransactionRequestParser.TryParseFilter(
+            new TransactionFiltersRequest(
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "visible",
+                null,
+                null,
+                [accountA]),
+            out TransactionFilter single));
+        Assert.Equal(accountA, single.FinancialAccountId);
+        Assert.Null(single.FinancialAccountIds);
+
+        Assert.False(TransactionRequestParser.TryParseFilter(
+            new TransactionFiltersRequest(null, null, null, null, null, null, null, null, null, null, "visible", null, null, []),
+            out _));
+        Assert.False(TransactionRequestParser.TryParseFilter(
+            new TransactionFiltersRequest(null, null, null, null, null, null, null, null, null, null, "visible", null, null, [accountA, accountA]),
+            out _));
+        Assert.False(TransactionRequestParser.TryParseFilter(
+            new TransactionFiltersRequest(null, null, null, accountA, null, null, null, null, null, null, "visible", null, null, [accountB]),
+            out _));
+        Assert.False(TransactionRequestParser.TryParseFilter(
+            new TransactionFiltersRequest(
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "visible",
+                null,
+                null,
+                Enumerable.Range(0, TransactionLimits.MaxFinancialAccountIds + 1).Select(_ => Guid.NewGuid()).ToArray()),
+            out _));
     }
 
     [Fact]

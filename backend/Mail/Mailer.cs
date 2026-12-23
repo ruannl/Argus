@@ -1,4 +1,3 @@
-using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using argus.Server.Configuration;
@@ -58,14 +57,9 @@ public sealed class ResendMailer : IMailer
                                       string frontendUrl,
                                       CancellationToken cancellationToken = default)
     {
-        string link = $"{frontendUrl.TrimEnd('/')}/verify?token={Uri.EscapeDataString(rawToken)}";
+        MailContentMessage message = MailContent.Verification(frontendUrl, rawToken);
 
-        return SendAsync(
-            recipient,
-            "Verify your email address",
-            $"Open this link to choose your password and verify your email address:\n\n{link}\n\nIf you did not request an account, you can ignore this message.",
-            $"<p>Open this link to choose your password and verify your email address:</p><p><a href=\"{WebUtility.HtmlEncode(link)}\">Set password and verify email</a></p><p>If you did not request an account, you can ignore this message.</p>",
-            cancellationToken);
+        return SendAsync(recipient, message.Subject, message.Text, message.Html, cancellationToken);
     }
 
     public Task SendPasswordResetAsync(string recipient,
@@ -73,36 +67,23 @@ public sealed class ResendMailer : IMailer
                                        string frontendUrl,
                                        CancellationToken cancellationToken = default)
     {
-        string link = $"{frontendUrl.TrimEnd('/')}/reset?token={Uri.EscapeDataString(rawToken)}";
+        MailContentMessage message = MailContent.PasswordReset(frontendUrl, rawToken);
 
-        return SendAsync(
-            recipient,
-            "Reset your password",
-            $"Use this link to choose a new password. It expires in one hour:\n\n{link}\n\nIf you did not request a reset, you can ignore this message.",
-            $"<p>Use this link to choose a new password. It expires in one hour:</p><p><a href=\"{WebUtility.HtmlEncode(link)}\">Reset password</a></p><p>If you did not request a reset, you can ignore this message.</p>",
-            cancellationToken);
+        return SendAsync(recipient, message.Subject, message.Text, message.Html, cancellationToken);
     }
 
     public Task SendAlreadyRegisteredAsync(string recipient, string frontendUrl, CancellationToken cancellationToken = default)
     {
-        string link = $"{frontendUrl.TrimEnd('/')}/login";
+        MailContentMessage message = MailContent.AlreadyRegistered(frontendUrl);
 
-        return SendAsync(
-            recipient,
-            "Your account is already set up",
-            $"An account already exists for this address. Sign in here:\n\n{link}",
-            $"<p>An account already exists for this address. <a href=\"{WebUtility.HtmlEncode(link)}\">Sign in</a>.</p>",
-            cancellationToken);
+        return SendAsync(recipient, message.Subject, message.Text, message.Html, cancellationToken);
     }
 
     public Task SendSuspiciousLoginAsync(string recipient, CancellationToken cancellationToken = default)
     {
-        return SendAsync(
-            recipient,
-            "Suspicious sign-in attempts on your account",
-            "We locked your account for a short time after several failed sign-in attempts. If this was not you, reset your password.",
-            "<p>We locked your account for a short time after several failed sign-in attempts.</p><p>If this was not you, reset your password.</p>",
-            cancellationToken);
+        MailContentMessage message = MailContent.SuspiciousLogin();
+
+        return SendAsync(recipient, message.Subject, message.Text, message.Html, cancellationToken);
     }
 
     private async Task SendAsync(string recipient,

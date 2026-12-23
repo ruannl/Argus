@@ -1,4 +1,9 @@
 import { redirect } from "next/navigation";
+import {
+  markAccountReadFailure,
+  markOperationFailure,
+  observeOperation,
+} from "@/lib/server/operational-health/observations";
 
 import { auth } from "@/auth";
 import AppShell from "@/components/app-shell";
@@ -45,6 +50,12 @@ async function loadImportsData(backendToken: string, cursor?: string): Promise<I
     listOpenImportReviews(backendToken),
     listImportHistory(backendToken, { limit: 20, cursor }),
   ]);
+  for (const result of [accounts, reviews, history]) {
+    if (!result.ok)
+      markOperationFailure(
+        "authRequired" in result && result.authRequired ? "unauthorized" : result.kind,
+      );
+  }
 
   const errors: string[] = [];
   if (!accounts.ok) errors.push("accounts");
@@ -93,25 +104,29 @@ export default async function ImportsPage({
 }: {
   searchParams?: Promise<{ cursor?: string; tab?: string | string[] }>;
 } = {}) {
-  const params = await searchParams;
-  const cursor = params?.cursor;
-  const initialTab = parseTab(params?.tab, Boolean(cursor));
-  const backendToken = (await auth())?.user?.backendToken;
-  if (!backendToken) {
-    redirect("/login");
-  }
+  return observeOperation("page.imports.data", async () => {
+    const params = await searchParams;
+    const cursor = params?.cursor;
+    const initialTab = parseTab(params?.tab, Boolean(cursor));
+    const backendToken = (await auth())?.user?.backendToken;
+    if (!backendToken) {
+      markOperationFailure("unauthorized");
+      redirect("/login");
+    }
 
-  let account: CurrentAccount | null = null;
-  try {
-    account = await getCurrentAccount(backendToken);
-  } catch {
-    // Invalid, expired, revoked, and unavailable backend sessions all fail closed.
-  }
+    let account: CurrentAccount | null = null;
+    try {
+      account = await getCurrentAccount(backendToken);
+    } catch (error) {
+      markAccountReadFailure(error);
+      // Invalid, expired, revoked, and unavailable backend sessions all fail closed.
+    }
 
-  if (!account) {
-    return <WorkspaceExpired />;
-  }
+    if (!account) {
+      return <WorkspaceExpired />;
+    }
 
-  const data = await loadImportsData(backendToken, cursor);
-  return <ImportsWorkspace account={account} data={data} initialTab={initialTab} />;
+    const data = await loadImportsData(backendToken, cursor);
+    return <ImportsWorkspace account={account} data={data} initialTab={initialTab} />;
+  });
 }

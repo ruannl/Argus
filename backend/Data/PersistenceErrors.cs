@@ -21,6 +21,24 @@ public static class PersistenceErrors
         return null;
     }
 
+    public static bool IsRetryable(Exception exception) =>
+        FindPostgresException(exception)?.SqlState is
+            PostgresErrorCodes.SerializationFailure or
+            PostgresErrorCodes.DeadlockDetected or
+            PostgresErrorCodes.LockNotAvailable or
+            PostgresErrorCodes.QueryCanceled;
+
+    /// <summary>
+    /// The transient subset that an idempotent read may safely retry. Query
+    /// cancellation is excluded: it may be the caller's cancellation or a
+    /// statement budget breach, not a row-race that a fresh attempt resolves.
+    /// </summary>
+    public static bool IsTransient(Exception exception) =>
+        FindPostgresException(exception)?.SqlState is
+            PostgresErrorCodes.SerializationFailure or
+            PostgresErrorCodes.DeadlockDetected or
+            PostgresErrorCodes.LockNotAvailable;
+
     public static bool IsUniqueViolation(Exception exception) =>
         FindPostgresException(exception)?.SqlState == PostgresErrorCodes.UniqueViolation;
 

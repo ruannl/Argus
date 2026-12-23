@@ -45,6 +45,13 @@ public static class DatabaseIsolationContract
         "category_budget_plans",
     ];
 
+    public static readonly IReadOnlyList<string> CategoryGroupTables =
+    [
+        "category_groups",
+        "category_group_memberships",
+        "category_group_state",
+    ];
+
     /// <summary>
     /// The frozen prefix-11 protected inventory. Migration 0011 and prefix-11
     /// validation keep this exact set so a later table cannot make replay of
@@ -88,16 +95,24 @@ public static class DatabaseIsolationContract
         .. SavingsGoalLedgerTables,
     ];
 
-    /// <summary>The latest protected inventory: prefix 14 plus standing category plans.</summary>
-    public static readonly IReadOnlyList<string> ProtectedTables =
+    /// <summary>The frozen prefix-15 inventory: prefix 14 plus standing category plans.</summary>
+    public static readonly IReadOnlyList<string> ProtectedTablesPrefix15 =
     [
         .. ProtectedTablesPrefix14,
         .. BudgetPlanTables,
     ];
 
+    /// <summary>The latest protected inventory: prefix 15 plus expense category groups.</summary>
+    public static readonly IReadOnlyList<string> ProtectedTables =
+    [
+        .. ProtectedTablesPrefix15,
+        .. CategoryGroupTables,
+    ];
+
     public static IReadOnlyList<string> ProtectedTablesFor(int prefix) => prefix switch
     {
-        >= 15 => ProtectedTables,
+        >= 16 => ProtectedTables,
+        15 => ProtectedTablesPrefix15,
         14 => ProtectedTablesPrefix14,
         13 => ProtectedTablesPrefix13,
         12 => ProtectedTablesPrefix12,
@@ -154,6 +169,7 @@ public static class DatabaseIsolationContract
                 "duplicate_state", "duplicate_reasons", "matching_transaction_ids", "matching_import_ids",
                 "near_candidates", "near_candidate_total", "within_file_group", "within_file_state",
                 "skip", "override", "suggested_tag_ids", "selected_tag_ids", "suggested_category_id",
+                "suggested_tag_evidence", "suggested_category_evidence",
                 "selected_category_id", "category_decided", "validation_codes", "warnings", "updated_at",
             ],
             ["import_commit_receipts"] = ["state", "result", "deletion_digest", "deletion_expected_count", "updated_at"],
@@ -165,12 +181,19 @@ public static class DatabaseIsolationContract
             ],
             ["budget_plan_state"] = ["revision"],
             ["category_budget_plans"] = ["planned_amount", "changed_revision"],
+            ["category_groups"] = ["display_name", "normalized_name", "updated_at"],
+            ["category_group_memberships"] = ["group_id", "updated_at"],
+            ["category_group_state"] = ["revision", "updated_at"],
         };
 
     public static string[] RuntimeUpdateColumnsFor(string table, int prefix) =>
         table == "savings_goals" && prefix <= 13
             ? SavingsGoalPrefix13UpdateColumns
-            : RuntimeUpdateColumns.TryGetValue(table, out string[]? columns) ? columns : [];
+            : table == "import_review_rows" && prefix <= 18
+                ? RuntimeUpdateColumns["import_review_rows"]
+                    .Where(column => column is not ("suggested_tag_evidence" or "suggested_category_evidence"))
+                    .ToArray()
+                : RuntimeUpdateColumns.TryGetValue(table, out string[]? columns) ? columns : [];
 
     /// <summary>
     /// Tables runtime may delete from. Retained receipts and audit ledgers are
@@ -191,6 +214,8 @@ public static class DatabaseIsolationContract
         "transaction_operation_items",
         "salary_cycle_starts",
         "category_budget_plans",
+        "category_groups",
+        "category_group_memberships",
     ];
 
     public static readonly IReadOnlyList<string> RuntimeInsertTables =
@@ -214,6 +239,9 @@ public static class DatabaseIsolationContract
         "savings_goal_entries",
         "budget_plan_state",
         "category_budget_plans",
+        "category_groups",
+        "category_group_memberships",
+        "category_group_state",
     ];
 
     public static readonly string[] CustomerInsertColumns =

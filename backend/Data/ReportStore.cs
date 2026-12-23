@@ -35,7 +35,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             SELECT unnest(range_agg(daterange(start_date, end_date, '[]'))) AS r
             FROM statement_imports
             WHERE customer_id = {0}
-              AND financial_account_id = {1}
+              AND financial_account_id = ANY({1})
               AND NOT is_hidden
               AND start_date <= {3}::date
               AND end_date >= {2}::date
@@ -59,9 +59,16 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             _contextFactory, authority, System.Data.IsolationLevel.RepeatableRead, exclusiveCustomerLock: false, workspaceTimeouts: true, cancellationToken);
         var context = scope.Context;
 
-        if (plan.FinancialAccountId is Guid accountId)
+        if (plan.FinancialAccountIds.Length > 0)
         {
-            await TransactionReadQueries.RequireOwnedAsync(context, customerId, "financial_accounts", accountId, cancellationToken);
+            Guid[] accountIds = plan.FinancialAccountIds.Distinct().ToArray();
+            int owned = await context.FinancialAccounts.CountAsync(
+                account => account.CustomerId == customerId && accountIds.Contains(account.Id),
+                cancellationToken);
+            if (owned != accountIds.Length)
+            {
+                throw new TransactionStoreException(TransactionErrorCodes.NotFound);
+            }
         }
         if (plan.CategoryId is Guid categoryId)
         {
@@ -72,7 +79,8 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             await TransactionReadQueries.RequireOwnedAsync(context, customerId, "merchant_tags", tagId, cancellationToken);
         }
 
-        FinancialAccount? account = plan.FinancialAccountId is Guid accountFilter
+        Guid? focusAccountId = SingleAccountId(plan);
+        FinancialAccount? account = focusAccountId is Guid accountFilter
             ? await context.FinancialAccounts.AsNoTracking().SingleAsync(item => item.CustomerId == customerId && item.Id == accountFilter, cancellationToken)
             : null;
         Category? focusCategory = plan.CategoryId is Guid categoryFilter
@@ -163,6 +171,8 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
                 null,
                 null,
                 setup,
+                null,
+                null,
                 _policyLabels);
         }
 
@@ -176,7 +186,8 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
         TransactionFilter allKindsVisible = FilterFor(period, plan, TransactionVisibility.Visible, null, null);
         TransactionFilter allKindsHidden = FilterFor(period, plan, TransactionVisibility.Hidden, null, null);
 
-        long visibleAllKinds = await TransactionQuery.Apply(context, customerId, allKindsVisible, includeVisibility: true).LongCountAsync(cancellationToken);
+        TransactionHealthResponse transactionHealth = await TransactionQuery.HealthAsync(context, customerId, allKindsVisible, cancellationToken);
+        long visibleAllKinds = transactionHealth.Total;
         long hiddenCount = await TransactionQuery.Apply(context, customerId, allKindsHidden, includeVisibility: true).LongCountAsync(cancellationToken);
 
         TotalsBundle current = await LoadTotalsAsync(context, customerId, period, plan, systemCategory?.Id, cancellationToken);
@@ -220,6 +231,22 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             ? BuildCategoryBreakdown(current, currentCategories, priorCategories, period, comparisonResolution.Period, plan, systemCategory)
             : null;
 
+        ReportExpenseGroupBreakdownResponse? expenseGroupBreakdown = null;
+        if (includeBreakdowns && plan.View == "overview")
+        {
+            List<GroupMembershipRow> memberships = await LoadExpenseGroupMembershipsAsync(
+                context,
+                customerId,
+                cancellationToken);
+            expenseGroupBreakdown = BuildExpenseGroupBreakdown(
+                currentCategories,
+                priorCategories,
+                comparisonResolution.Period is not null && prior is not null && prior.Core.Count > 0,
+                period,
+                plan,
+                memberships);
+        }
+
         List<TagAmount> currentTags = includeBreakdowns
             ? await LoadTagAmountsAsync(context, customerId, includedFilter, cancellationToken)
             : [];
@@ -230,12 +257,12 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             ? BuildTagBreakdown(current, currentTags, priorTags, period, comparisonResolution.Period, plan)
             : null;
 
-        List<CoverageRange> currentCoverage = await LoadCoverageAsync(context, customerId, period, plan.FinancialAccountId, cancellationToken);
+        List<CoverageRange> currentCoverage = await LoadCoverageAsync(context, customerId, period, plan.FinancialAccountIds, cancellationToken);
         ReportCoverageResponse currentCoverageResponse = BuildCoverage(period, currentCoverage, plan.CoveragePage);
         ReportCoverageResponse? priorCoverageResponse = null;
         if (comparisonResolution.Period is not null)
         {
-            List<CoverageRange> priorCoverage = await LoadCoverageAsync(context, customerId, comparisonResolution.Period, plan.FinancialAccountId, cancellationToken);
+            List<CoverageRange> priorCoverage = await LoadCoverageAsync(context, customerId, comparisonResolution.Period, plan.FinancialAccountIds, cancellationToken);
             priorCoverageResponse = BuildCoverage(comparisonResolution.Period, priorCoverage, plan.ComparisonCoveragePage);
         }
 
@@ -267,7 +294,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
                 context,
                 customerId,
                 cycleWindow,
-                plan.FinancialAccountId,
+                plan.FinancialAccountIds,
                 cancellationToken);
             salaryCycleTrend = await BuildTrendAsync(
                 context,
@@ -392,6 +419,8 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             transactions,
             categoryChanges,
             setupResponse,
+            expenseGroupBreakdown,
+            transactionHealth,
             _policyLabels);
     }
 
@@ -419,6 +448,8 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
                                          decimal MoneyOut,
                                          long CountIn,
                                          long CountOut);
+
+    private sealed record GroupMembershipRow(Guid CategoryId, Guid GroupId, string GroupName);
 
     private sealed record TagAmount(Guid Id,
                                     string DisplayName,
@@ -629,6 +660,124 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
         return new ReportCategoryBreakdownResponse(
             BuildCategoryDirection(current, currentCategories, priorById, period, priorPeriod, plan, systemCategory, "in"),
             BuildCategoryDirection(current, currentCategories, priorById, period, priorPeriod, plan, systemCategory, "out"));
+    }
+
+    private static async Task<List<GroupMembershipRow>> LoadExpenseGroupMembershipsAsync(ArgusDbContext context,
+                                                                                        Guid customerId,
+                                                                                        CancellationToken cancellationToken) =>
+        await (
+            from membership in context.CategoryGroupMemberships.AsNoTracking()
+            join categoryGroup in context.CategoryGroups.AsNoTracking()
+                on new { membership.CustomerId, Id = membership.GroupId } equals new { categoryGroup.CustomerId, Id = categoryGroup.Id }
+            where membership.CustomerId == customerId
+            select new GroupMembershipRow(membership.CategoryId, categoryGroup.Id, categoryGroup.DisplayName))
+            .ToListAsync(cancellationToken);
+
+    /// <summary>
+    /// Builds the alternate Overview Money out projection from the same complete
+    /// category amounts already selected for the current and comparison periods.
+    /// One membership read supplies current membership for both periods; no
+    /// transaction, headline or budget pipeline is joined or re-aggregated.
+    /// </summary>
+    private ReportExpenseGroupBreakdownResponse? BuildExpenseGroupBreakdown(List<CategoryAmount> currentCategories,
+                                                                            List<CategoryAmount> priorCategories,
+                                                                            bool priorAvailable,
+                                                                            ResolvedPeriod period,
+                                                                            ReportQueryPlan plan,
+                                                                            List<GroupMembershipRow> memberships)
+    {
+        Dictionary<Guid, CategoryAmount> currentById = currentCategories.ToDictionary(item => item.Id);
+        Dictionary<Guid, CategoryAmount> priorById = priorCategories.ToDictionary(item => item.Id);
+        Dictionary<Guid, GroupMembershipRow> membershipByCategory = memberships.ToDictionary(item => item.CategoryId);
+        var interested = new HashSet<Guid>();
+        foreach (CategoryAmount item in currentCategories.Where(item => item.MoneyOut > 0m))
+        {
+            interested.Add(item.Id);
+        }
+        if (priorAvailable)
+        {
+            foreach (CategoryAmount item in priorCategories.Where(item => item.MoneyOut > 0m))
+            {
+                interested.Add(item.Id);
+            }
+        }
+
+        var groups = new Dictionary<Guid, GroupBuilder>();
+        var ungrouped = new List<GroupedCategoryRow>();
+        foreach (Guid id in interested)
+        {
+            CategoryAmount? currentItem = currentById.GetValueOrDefault(id);
+            CategoryAmount? priorItem = priorById.GetValueOrDefault(id);
+            CategoryAmount display = currentItem ?? priorItem!;
+            decimal currentAmount = currentItem?.MoneyOut ?? 0m;
+            decimal priorAmount = priorAvailable ? priorItem?.MoneyOut ?? 0m : 0m;
+            ReportExpenseGroupCategoryResponse row = new(
+                display.Id,
+                display.DisplayName,
+                display.IsArchived,
+                TransactionRequestParser.FormatAmount(currentAmount),
+                currentItem?.CountOut ?? 0,
+                priorAvailable ? TransactionRequestParser.FormatAmount(priorAmount) : null,
+                priorAvailable ? priorItem?.CountOut ?? 0 : null,
+                currentItem is not null && currentItem.MoneyOut > 0m
+                    ? Descriptor(period, plan, display.Id, "out", "visible", "included", [])
+                    : null);
+
+            if (string.Equals(display.Kind, "Expense", StringComparison.Ordinal) &&
+                membershipByCategory.TryGetValue(id, out GroupMembershipRow? membership))
+            {
+                if (!groups.TryGetValue(membership.GroupId, out GroupBuilder? builder))
+                {
+                    builder = new GroupBuilder(membership.GroupId, membership.GroupName);
+                    groups.Add(membership.GroupId, builder);
+                }
+                builder.Members.Add(new GroupedCategoryRow(row, currentAmount));
+                builder.Amount += currentAmount;
+                builder.PriorAmount += priorAmount;
+            }
+            else
+            {
+                ungrouped.Add(new GroupedCategoryRow(row, currentAmount));
+            }
+        }
+
+        if (groups.Count == 0)
+        {
+            return null;
+        }
+
+        ReportExpenseGroupResponse[] groupResponses = groups.Values
+            .OrderByDescending(builder => builder.Amount)
+            .ThenBy(builder => builder.Name, StringComparer.Ordinal)
+            .ThenBy(builder => builder.Id)
+            .Select(builder => new ReportExpenseGroupResponse(
+                builder.Id,
+                builder.Name,
+                TransactionRequestParser.FormatAmount(builder.Amount),
+                priorAvailable ? TransactionRequestParser.FormatAmount(builder.PriorAmount) : null,
+                OrderGroupedRows(builder.Members)))
+            .ToArray();
+
+        return new ReportExpenseGroupBreakdownResponse(groupResponses, OrderGroupedRows(ungrouped));
+    }
+
+    private static ReportExpenseGroupCategoryResponse[] OrderGroupedRows(IEnumerable<GroupedCategoryRow> rows) =>
+        rows
+            .OrderByDescending(row => row.CurrentAmount)
+            .ThenBy(row => row.Row.DisplayName, StringComparer.Ordinal)
+            .ThenBy(row => row.Row.Id)
+            .Select(row => row.Row)
+            .ToArray();
+
+    private sealed record GroupedCategoryRow(ReportExpenseGroupCategoryResponse Row, decimal CurrentAmount);
+
+    private sealed class GroupBuilder(Guid id, string name)
+    {
+        public Guid Id { get; } = id;
+        public string Name { get; } = name;
+        public List<GroupedCategoryRow> Members { get; } = [];
+        public decimal Amount { get; set; }
+        public decimal PriorAmount { get; set; }
     }
 
     private ReportCategoryDirectionResponse BuildCategoryDirection(TotalsBundle current,
@@ -960,7 +1109,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             null,
             windowStart,
             windowEnd,
-            plan.FinancialAccountId,
+            SingleAccountId(plan),
             null,
             null,
             null,
@@ -970,7 +1119,8 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             null,
             TransactionVisibility.Visible,
             "included",
-            []);
+            [],
+            MultipleAccountIds(plan));
         List<CategoryTrendDaily> daily = await (
             from transaction in TransactionQuery.Apply(context, customerId, filter, includeVisibility: true)
             join category in context.Categories
@@ -1041,7 +1191,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             context,
             customerId,
             coveragePeriod,
-            plan.FinancialAccountId,
+            plan.FinancialAccountIds,
             cancellationToken);
 
         ReportCategoryTrendMonthResponse[] monthResponses = months
@@ -1129,10 +1279,10 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
     private async Task<List<CoverageRange>> LoadCoverageAsync(ArgusDbContext context,
                                                               Guid customerId,
                                                               ResolvedPeriod period,
-                                                              Guid? accountId,
+                                                              Guid[] accountIds,
                                                               CancellationToken cancellationToken)
     {
-        List<CoverageRangeRow> rows = accountId is null
+        List<CoverageRangeRow> rows = accountIds.Length == 0
             ? await context.Database.SqlQueryRaw<CoverageRangeRow>(
                 CoverageSql,
                 customerId,
@@ -1141,7 +1291,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             : await context.Database.SqlQueryRaw<CoverageRangeRow>(
                 AccountCoverageSql,
                 customerId,
-                accountId.Value,
+                accountIds.Distinct().Order().ToArray(),
                 period.Start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 period.End.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).ToListAsync(cancellationToken);
 
@@ -1351,6 +1501,12 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
         return total;
     }
 
+    private static Guid? SingleAccountId(ReportQueryPlan plan) =>
+        plan.FinancialAccountIds.Length == 1 ? plan.FinancialAccountIds[0] : null;
+
+    private static Guid[]? MultipleAccountIds(ReportQueryPlan plan) =>
+        plan.FinancialAccountIds.Length > 1 ? plan.FinancialAccountIds : null;
+
     private TransactionFilter FilterFor(ResolvedPeriod period,
                                         ReportQueryPlan plan,
                                         TransactionVisibility visibility,
@@ -1361,7 +1517,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             null,
             period.Start,
             period.End,
-            plan.FinancialAccountId,
+            SingleAccountId(plan),
             null,
             plan.CategoryId,
             plan.MerchantTagId,
@@ -1371,7 +1527,8 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             plan.Direction,
             visibility,
             calculationScope,
-            []);
+            [],
+            MultipleAccountIds(plan));
     }
 
     private ReportFilterDescriptor Descriptor(ResolvedPeriod period,
@@ -1389,7 +1546,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
         return new ReportFilterDescriptor(
             FormatDate(period.Start),
             FormatDate(period.End),
-            plan.FinancialAccountId,
+            SingleAccountId(plan),
             categoryId ?? plan.CategoryId,
             untagged ? "untagged" : merchantTagId is null ? (plan.Untagged ? "untagged" : plan.MerchantTagId?.ToString("D")) : merchantTagId.Value.ToString("D"),
             categoryKind,
@@ -1397,7 +1554,8 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             visibility,
             calculationScope,
             excludedCategoryIds.Length == 0 ? null : excludedCategoryIds,
-            categoryConfirmed);
+            categoryConfirmed,
+            MultipleAccountIds(plan));
     }
 
     public async Task<BudgetReportResponse> BudgetQueryAsync(FinanceAuthority authority,
@@ -1557,7 +1715,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             .Apply(context, customerId, includedFilter, includeVisibility: true)
             .LongCountAsync(cancellationToken);
 
-        List<CoverageRange> coverage = await LoadCoverageAsync(context, customerId, period, null, cancellationToken);
+        List<CoverageRange> coverage = await LoadCoverageAsync(context, customerId, period, [], cancellationToken);
         ReportCoverageResponse coverageResponse = BuildCoverage(period, coverage, request.CoveragePage);
 
         Dictionary<Guid, List<BudgetCategoryAggregate>> byCategory = aggregates
@@ -1813,14 +1971,16 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
         new(
             FormatDate(start),
             FormatDate(end),
-            plan.FinancialAccountId,
+            SingleAccountId(plan),
             categoryId ?? plan.CategoryId,
             plan.Untagged ? "untagged" : plan.MerchantTagId?.ToString("D"),
             null,
             plan.Direction ?? direction,
             visibility,
             calculationScope,
-            excludedCategoryIds.Length == 0 ? null : excludedCategoryIds);
+            excludedCategoryIds.Length == 0 ? null : excludedCategoryIds,
+            null,
+            MultipleAccountIds(plan));
 
     private static ReportPeriodResponse ToPeriodResponse(ResolvedPeriod period) =>
         new(

@@ -235,7 +235,7 @@ public sealed class FinanceContractTests(KitFactory factory) : ApiTestBase(facto
         var (session, _) = await NewCustomerAsync();
 
         var categories = await ListCategoriesAsync(session);
-        Assert.Equal(20, categories.GetArrayLength());
+        Assert.Equal(38, categories.GetArrayLength());
 
         var system = FindByName(categories, "Uncategorised");
         Assert.NotNull(system);
@@ -246,24 +246,42 @@ public sealed class FinanceContractTests(KitFactory factory) : ApiTestBase(facto
 
         Dictionary<string, string> expected = new Dictionary<string, string>
         {
-            ["Groceries"] = "Expense",
-            ["Dining and takeaways"] = "Expense",
-            ["Transport"] = "Expense",
-            ["Housing and rent"] = "Expense",
-            ["Home loan"] = "Expense",
+            ["Rent / bond repayment"] = "Expense",
+            ["Rates and taxes"] = "Expense",
             ["Levies"] = "Expense",
             ["Utilities"] = "Expense",
-            ["Health"] = "Expense",
-            ["Education and school fees"] = "Expense",
-            ["Shopping"] = "Expense",
+            ["Home maintenance"] = "Expense",
+            ["Internet"] = "Expense",
+            ["Phone / mobile"] = "Expense",
+            ["Home security"] = "Expense",
+            ["Fuel"] = "Expense",
+            ["Public transport and rides"] = "Expense",
+            ["Vehicle maintenance"] = "Expense",
+            ["Parking and tolls"] = "Expense",
+            ["Medical aid"] = "Expense",
+            ["Medical insurance"] = "Expense",
+            ["Medical expenses"] = "Expense",
+            ["Short-term insurance"] = "Expense",
+            ["Life and funeral cover"] = "Expense",
+            ["Groceries"] = "Expense",
+            ["Dining out"] = "Expense",
+            ["Clothing"] = "Expense",
+            ["Personal care"] = "Expense",
+            ["Household goods"] = "Expense",
+            ["Childcare"] = "Expense",
+            ["Pets"] = "Expense",
+            ["Education"] = "Expense",
             ["Entertainment"] = "Expense",
             ["Subscriptions"] = "Expense",
-            ["Fees and charges"] = "Expense",
             ["Travel"] = "Expense",
+            ["Gifts and donations"] = "Expense",
+            ["Debt repayments"] = "Expense",
+            ["Bank fees and charges"] = "Expense",
             ["Other expenses"] = "Expense",
             ["Salary"] = "Income",
             ["Other income"] = "Income",
             ["Transfers"] = "Transfer",
+            ["Savings and investments"] = "Transfer",
             ["Excluded"] = "Excluded",
         };
 
@@ -277,7 +295,7 @@ public sealed class FinanceContractTests(KitFactory factory) : ApiTestBase(facto
         }
 
         // Repeated reads do not seed a second time.
-        Assert.Equal(20, (await ListCategoriesAsync(session)).GetArrayLength());
+        Assert.Equal(38, (await ListCategoriesAsync(session)).GetArrayLength());
     }
 
     [Fact]
@@ -303,7 +321,7 @@ public sealed class FinanceContractTests(KitFactory factory) : ApiTestBase(facto
         Assert.NotNull(FindByName(categories, "Supermarket"));
         Assert.Null(FindByName(categories, "Groceries"));
         Assert.Null(FindByName(categories, "Travel"));
-        Assert.Equal(19, categories.GetArrayLength());
+        Assert.Equal(37, categories.GetArrayLength());
     }
 
     [Fact]
@@ -1184,7 +1202,7 @@ public sealed class FinanceContractTests(KitFactory factory) : ApiTestBase(facto
     // --- Concurrency -------------------------------------------------------
 
     [Fact]
-    public async Task ConcurrentFirstUseSeeding_ProducesExactlyTwentyCategories()
+    public async Task ConcurrentFirstUseSeeding_ProducesExactlyThirtyEightCategories()
     {
         var (session, customerId) = await NewCustomerAsync();
 
@@ -1193,7 +1211,7 @@ public sealed class FinanceContractTests(KitFactory factory) : ApiTestBase(facto
         foreach (var response in responses)
         {
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            Assert.Equal(20, (await BodyAsync(response)).GetProperty("categories").GetArrayLength());
+            Assert.Equal(38, (await BodyAsync(response)).GetProperty("categories").GetArrayLength());
         }
 
         var db = Factory.CreateDb();
@@ -1203,8 +1221,8 @@ public sealed class FinanceContractTests(KitFactory factory) : ApiTestBase(facto
         command.Parameters.AddWithValue("customer_id", customerId);
         await using var reader = await command.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync());
-        Assert.Equal(20L, reader.GetInt64(0));
-        Assert.Equal(20L, reader.GetInt64(1));
+        Assert.Equal(38L, reader.GetInt64(0));
+        Assert.Equal(38L, reader.GetInt64(1));
     }
 
     // --- Log privacy -------------------------------------------------------
@@ -1348,4 +1366,5 @@ public sealed class FinanceContractTests(KitFactory factory) : ApiTestBase(facto
         Assert.False(Factory.LogCapture.Contains(canary), string.Join("\n", Factory.LogCapture.Snapshot()));
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(Get(AccountsPath, session: session))).StatusCode);
     }
+
 }

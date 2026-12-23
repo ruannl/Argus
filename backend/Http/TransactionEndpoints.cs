@@ -1,4 +1,5 @@
 using argus.Server.Data;
+using argus.Server.OperationalHealth;
 using argus.Server.Security;
 using argus.Server.Transactions;
 using Npgsql;
@@ -18,19 +19,20 @@ public sealed class TransactionApi(FinanceGuard guard,
 
     public void Map(WebApplication app)
     {
-        app.MapPost("/v1/finance/transactions/query", QueryAsync);
-        app.MapPatch("/v1/finance/transactions/{id:guid}", PatchAsync);
-        app.MapGet("/v1/finance/transactions/{id:guid}", GetAsync);
+        app.MapGet("/v1/finance/transactions/health", HealthAsync).Observe("transactions.health");
+        app.MapPost("/v1/finance/transactions/query", QueryAsync).Observe("transactions.query");
+        app.MapPatch("/v1/finance/transactions/{id:guid}", PatchAsync).Observe("transactions.update");
+        app.MapGet("/v1/finance/transactions/{id:guid}", GetAsync).Observe("transactions.current");
 
-        app.MapPost("/v1/finance/transactions/operations/prepare", PrepareAsync);
-        app.MapGet("/v1/finance/transactions/operations/{id:guid}", StatusAsync);
-        app.MapPost("/v1/finance/transactions/operations/{id:guid}/apply", ApplyAsync);
-        app.MapPost("/v1/finance/transactions/operations/{id:guid}/abandon", AbandonAsync);
+        app.MapPost("/v1/finance/transactions/operations/prepare", PrepareAsync).Observe("transactions.prepare_operation");
+        app.MapGet("/v1/finance/transactions/operations/{id:guid}", StatusAsync).Observe("transactions.operation_status");
+        app.MapPost("/v1/finance/transactions/operations/{id:guid}/apply", ApplyAsync).Observe("transactions.apply_operation");
+        app.MapPost("/v1/finance/transactions/operations/{id:guid}/abandon", AbandonAsync).Observe("transactions.abandon_operation");
     }
 
     private Task<(FinanceAuthority? Authority, IResult? Failure)> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken) => guard.AuthenticateAsync(context, cancellationToken);
 
-    private async Task<IResult> GuardedAsync(Func<Task<IResult>> action, string operation)
+    private async Task<IResult> GuardedAsync(HttpContext context, Func<Task<IResult>> action, string operation)
     {
         try
         {
@@ -56,11 +58,13 @@ public sealed class TransactionApi(FinanceGuard guard,
         }
         catch (Exception exception) when (PersistenceErrors.FindPostgresException(exception) is { } postgres)
         {
+            BackendObservation.MarkRequestCancellation(context, exception);
             _logger.LogError("finance_operation_failed operation={Operation} error_class={ErrorClass} sql_state={SqlState}", operation, "postgres", postgres.SqlState);
             return Errors.Internal();
         }
         catch (Exception exception)
         {
+            BackendObservation.MarkRequestCancellation(context, exception);
             _logger.LogError(exception, "finance_operation_failed operation={Operation} error_class={ErrorClass}", operation, exception.GetType().Name);
             return Errors.Internal();
         }
@@ -75,8 +79,21 @@ public sealed class TransactionApi(FinanceGuard guard,
 
     // --- Reads -------------------------------------------------------------
 
+    private Task<IResult> HealthAsync(HttpContext context, CancellationToken cancellationToken) =>
+        GuardedAsync(context, async () =>
+        {
+            (FinanceAuthority? authority, IResult? failure) = await AuthenticateAsync(context, cancellationToken);
+            if (failure is not null)
+            {
+                return failure;
+            }
+
+            TransactionHealthResponse health = await store.HealthAsync(authority!, cancellationToken);
+            return Results.Json(health);
+        }, "transactions_health");
+
     private Task<IResult> QueryAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -100,7 +117,7 @@ public sealed class TransactionApi(FinanceGuard guard,
         }, "transactions_query");
 
     private Task<IResult> GetAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -121,7 +138,7 @@ public sealed class TransactionApi(FinanceGuard guard,
     // --- Mutations and operations ------------------------------------------
 
     private Task<IResult> PatchAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             (FinanceAuthority? authority, IResult? failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -156,7 +173,7 @@ public sealed class TransactionApi(FinanceGuard guard,
         }, "transactions_patch");
 
     private Task<IResult> PrepareAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -185,7 +202,7 @@ public sealed class TransactionApi(FinanceGuard guard,
         }, "transactions_prepare");
 
     private Task<IResult> StatusAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -204,7 +221,7 @@ public sealed class TransactionApi(FinanceGuard guard,
         }, "transactions_operation_status");
 
     private Task<IResult> ApplyAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)
@@ -234,7 +251,7 @@ public sealed class TransactionApi(FinanceGuard guard,
         }, "transactions_operation_apply");
 
     private Task<IResult> AbandonAsync(HttpContext context, CancellationToken cancellationToken) =>
-        GuardedAsync(async () =>
+        GuardedAsync(context, async () =>
         {
             var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
             if (failure is not null)

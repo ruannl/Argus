@@ -23,6 +23,7 @@ import type {
   ReportResponse,
   SalaryCycleBoundary,
 } from "@/lib/server/backend-client";
+import { canonicalAccountIds } from "@/lib/reporting-state";
 import type { ReportingState } from "@/lib/reporting-state";
 
 export type ReportView = "overview" | "category" | "merchant_tag" | "comparison";
@@ -74,7 +75,9 @@ export function reportQueryForState(
   const untagged = focus.untagged ?? false;
 
   const filters: import("@/lib/server/backend-client").ReportFilters = {};
-  if (state.account) filters.financial_account_id = state.account;
+  const accounts = canonicalAccountIds(state.accounts);
+  if (accounts.length === 1) filters.financial_account_id = accounts[0];
+  else if (accounts.length > 1) filters.financial_account_ids = accounts;
   if (categoryId) filters.category_id = categoryId;
   if (untagged) filters.merchant_tag = "untagged";
   else if (merchantTag) filters.merchant_tag = merchantTag;

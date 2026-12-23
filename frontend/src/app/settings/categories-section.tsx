@@ -23,19 +23,24 @@ import type { FinanceActionResult } from "@/lib/server/finance-actions";
 import { publishCategoryMutationNotice } from "./category-mutation-notice";
 import {
   BUTTON_CLASS,
+  COMPACT_BUTTON_CLASS,
+  COMPACT_ROW_CLASS,
+  COMPACT_TABLE_CLASS,
+  COMPACT_TD_CLASS,
+  COMPACT_TH_CLASS,
   EDITOR_ROW_CLASS,
   EMPTY_STATE_CLASS,
   FIELD_CLASS,
+  FILTER_LABEL_CLASS,
   LABEL_CLASS,
   PRIMARY_BUTTON_CLASS,
   STATUS_PILL_CLASS,
-  TABLE_CLASS,
-  TABLE_HEAD_CLASS,
-  TABLE_ROW_CLASS,
+  STATUS_TD_CLASS,
+  STATUS_TH_CLASS,
   TABLE_WRAPPER_CLASS,
-  TD_CLASS,
-  TH_CLASS,
 } from "./settings-ui";
+import { SettingsTablePager, useTablePage } from "./settings-table";
+import StatusIcon from "./status-icon";
 
 const USER_KINDS: UserCategoryKind[] = ["Expense", "Income", "Transfer", "Excluded"];
 
@@ -51,10 +56,12 @@ type ImpactState = "idle" | "loading" | "loaded" | "error";
 
 function CategoryRow({
   category,
+  locked,
   onResult,
 }: {
   category: Category;
-  onResult: (result: FinanceActionResult, categoryName: string) => void;
+  locked: boolean;
+  onResult: (result: FinanceActionResult, categoryId: string, categoryName: string) => void;
 }) {
   const initialKind: UserCategoryKind =
     category.kind === "Uncategorised" ? "Expense" : category.kind;
@@ -64,7 +71,6 @@ function CategoryRow({
   const [impact, setImpact] = useState<CategoryBudgetImpact | null>(null);
   const [impactState, setImpactState] = useState<ImpactState>("idle");
   const [impactError, setImpactError] = useState<string | null>(null);
-  const [writeLocked, setWriteLocked] = useState(false);
   const kindChanged = selectedKind !== category.kind;
   const leavingExpense = category.kind === "Expense" && selectedKind !== "Expense";
   const nameId = `category-name-${category.id}`;
@@ -128,10 +134,7 @@ function CategoryRow({
   }
 
   function reportResult(result: FinanceActionResult) {
-    if (!result.ok && result.errorKind === "unknown_outcome") {
-      setWriteLocked(true);
-    }
-    onResult(result, category.display_name);
+    onResult(result, category.id, category.display_name);
   }
 
   async function submitCategory(formData: FormData) {
@@ -206,7 +209,7 @@ function CategoryRow({
     );
   }
 
-  const lockedNotice = writeLocked ? (
+  const lockedNotice = locked ? (
     <div
       className="mt-3 rounded-2xl border border-warning-line bg-warning-soft px-4 py-3 text-sm leading-6 text-warning-ink"
       role="alert"
@@ -223,37 +226,32 @@ function CategoryRow({
 
   return (
     <Fragment>
-      <tr className={TABLE_ROW_CLASS}>
-        <td data-label="Category" className={TD_CLASS}>
-          <p className="font-semibold text-ink">{category.display_name}</p>
+      <tr className={COMPACT_ROW_CLASS}>
+        <td data-label="Status" className={STATUS_TD_CLASS}>
+          <StatusIcon active={!category.is_archived} />
         </td>
-        <td data-label="Kind" className={TD_CLASS}>
+        <td data-label="Category" className={COMPACT_TD_CLASS}>
+          <p className="text-xs font-semibold text-ink">{category.display_name}</p>
+        </td>
+        <td data-label="Kind" className={COMPACT_TD_CLASS}>
           <span className={`${STATUS_PILL_CLASS} ${KIND_CLASS[category.kind]}`}>
             {category.kind}
           </span>
         </td>
-        <td data-label="Status" className={TD_CLASS}>
-          <span
-            className={`${STATUS_PILL_CLASS} ${
-              category.is_archived
-                ? "bg-warning-soft text-warning-text"
-                : "bg-success-soft text-success-ink"
-            }`}
-          >
-            {category.is_archived ? "Archived" : "Active"}
-          </span>
-        </td>
-        <td data-label="Transactions" className={`${TD_CLASS} text-muted tabular-nums`}>
+        <td
+          data-label="Transactions"
+          className={`${COMPACT_TD_CLASS} text-xs text-muted tabular-nums`}
+        >
           {category.transaction_count}{" "}
           {category.transaction_count === 1 ? "transaction" : "transactions"}
         </td>
-        <td data-label="Actions" className={TD_CLASS}>
-          <div className="flex flex-wrap justify-end gap-2">
+        <td data-label="Actions" className={COMPACT_TD_CLASS}>
+          <div className="flex flex-wrap justify-end gap-1.5">
             <button
               aria-controls={editorId}
               aria-expanded={editing}
               aria-label={`${editing ? "Close" : "Edit"} ${category.display_name}`}
-              className={BUTTON_CLASS}
+              className={COMPACT_BUTTON_CLASS}
               onClick={() => setEditing((current) => !current)}
               type="button"
             >
@@ -272,15 +270,15 @@ function CategoryRow({
               <input name="id" type="hidden" value={category.id} />
               <button
                 aria-label={`${category.is_archived ? "Restore" : "Archive"} ${category.display_name}`}
-                className={BUTTON_CLASS}
-                disabled={writeLocked}
+                className={COMPACT_BUTTON_CLASS}
+                disabled={locked}
                 type="submit"
               >
                 {category.is_archived ? "Restore" : "Archive"}
               </button>
             </form>
           </div>
-          {writeLocked ? (
+          {locked ? (
             <p className="mt-2 text-xs leading-5 text-warning-ink" role="alert">
               The last change is unconfirmed. Reload settings before any retry.
             </p>
@@ -355,7 +353,7 @@ function CategoryRow({
             />
             <button
               className={`${BUTTON_CLASS} mt-4`}
-              disabled={writeLocked || (leavingExpense && impactState !== "loaded")}
+              disabled={locked || (leavingExpense && impactState !== "loaded")}
               type="submit"
             >
               Save category
@@ -388,7 +386,7 @@ function CategoryRow({
               <input name="budget_impact" type="hidden" value={impact ? impact.confirmation : ""} />
               <button
                 className={BUTTON_CLASS}
-                disabled={writeLocked || impactState !== "loaded"}
+                disabled={locked || impactState !== "loaded"}
                 type="submit"
               >
                 Confirm delete category
@@ -410,8 +408,44 @@ export default function CategoriesSection({
 }) {
   const system = categories.find((category) => category.is_system);
   const editable = sortByDisplayName(categories.filter((category) => !category.is_system));
+  // The unconfirmed-write lock lives here, keyed by category ID, so filtering
+  // or paging a row out never discards it. It is cleared only by a fresh
+  // Settings read (a reload), which replaces this component's state.
+  const [lockedCategoryIds, setLockedCategoryIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
+  const [query, setQuery] = useState("");
+  const [kindFilter, setKindFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const filtered = editable.filter((category) => {
+    const search = query.trim().toLowerCase();
+    if (search && !category.display_name.toLowerCase().includes(search)) {
+      return false;
+    }
+    if (kindFilter !== "all" && category.kind !== kindFilter) {
+      return false;
+    }
+    if (statusFilter === "active" && category.is_archived) {
+      return false;
+    }
+    if (statusFilter === "archived" && !category.is_archived) {
+      return false;
+    }
+    return true;
+  });
+  const table = useTablePage(filtered);
 
-  function handleResult(result: FinanceActionResult, categoryName: string) {
+  function handleResult(result: FinanceActionResult, categoryId: string, categoryName: string) {
+    if (!result.ok && result.errorKind === "unknown_outcome") {
+      setLockedCategoryIds((current) => {
+        if (current.has(categoryId)) {
+          return current;
+        }
+        const next = new Set(current);
+        next.add(categoryId);
+        return next;
+      });
+    }
     publishCategoryMutationNotice(customerId, {
       ...result,
       message: `${categoryName}: ${result.message}`,
@@ -448,7 +482,7 @@ export default function CategoriesSection({
 
       <form
         action={async (formData) => {
-          handleResult(await createCategoryAction(formData), "New category");
+          handleResult(await createCategoryAction(formData), "", "New category");
         }}
         className="finance-unboxed mt-5 flex flex-wrap items-end gap-3"
       >
@@ -484,34 +518,116 @@ export default function CategoriesSection({
       {editable.length === 0 ? (
         <p className={EMPTY_STATE_CLASS}>No categories yet.</p>
       ) : (
-        <div className={TABLE_WRAPPER_CLASS}>
-          <table role="table" aria-label="Categories" className={`${TABLE_CLASS} min-w-[44rem]`}>
-            <thead className={TABLE_HEAD_CLASS}>
-              <tr>
-                <th className={TH_CLASS} scope="col">
-                  Category
-                </th>
-                <th className={TH_CLASS} scope="col">
-                  Kind
-                </th>
-                <th className={TH_CLASS} scope="col">
-                  Status
-                </th>
-                <th className={TH_CLASS} scope="col">
-                  Transactions
-                </th>
-                <th className={`${TH_CLASS} text-right`} scope="col">
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {editable.map((category) => (
-                <CategoryRow category={category} key={category.id} onResult={handleResult} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="mt-3 flex flex-wrap items-end gap-2 rounded-xl border border-line bg-surface p-2">
+            <div className="min-w-[12rem] flex-1">
+              <label className={FILTER_LABEL_CLASS} htmlFor="categories-search">
+                Search categories
+              </label>
+              <input
+                className="mt-1 w-full rounded-lg border border-line bg-page px-2 py-1 text-sm text-ink outline-none focus:border-accent-text focus-visible:ring-2 focus-visible:ring-accent-ring"
+                id="categories-search"
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  table.resetPage();
+                }}
+                placeholder="Filter by category name"
+                type="search"
+                value={query}
+              />
+            </div>
+            <div>
+              <label className={FILTER_LABEL_CLASS} htmlFor="categories-kind-filter">
+                Filter by kind
+              </label>
+              <select
+                className="mt-1 block rounded-lg border border-line bg-page px-2 py-1 text-sm text-ink outline-none focus:border-accent-text focus-visible:ring-2 focus-visible:ring-accent-ring"
+                id="categories-kind-filter"
+                onChange={(event) => {
+                  setKindFilter(event.target.value);
+                  table.resetPage();
+                }}
+                value={kindFilter}
+              >
+                <option value="all">All kinds</option>
+                {USER_KINDS.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {kind}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={FILTER_LABEL_CLASS} htmlFor="categories-status-filter">
+                Filter by status
+              </label>
+              <select
+                className="mt-1 block rounded-lg border border-line bg-page px-2 py-1 text-sm text-ink outline-none focus:border-accent-text focus-visible:ring-2 focus-visible:ring-accent-ring"
+                id="categories-status-filter"
+                onChange={(event) => {
+                  setStatusFilter(event.target.value);
+                  table.resetPage();
+                }}
+                value={statusFilter}
+              >
+                <option value="all">All statuses</option>
+                <option value="active">Active</option>
+                <option value="archived">Archived</option>
+              </select>
+            </div>
+          </div>
+          <div className={TABLE_WRAPPER_CLASS}>
+            <table
+              role="table"
+              aria-label="Categories"
+              className={`${COMPACT_TABLE_CLASS} min-w-[44rem]`}
+            >
+              <thead>
+                <tr className="border-b border-line bg-elevated">
+                  <th className={STATUS_TH_CLASS} scope="col">
+                    <span className="sr-only">Status</span>
+                  </th>
+                  <th className={COMPACT_TH_CLASS} scope="col">
+                    Category
+                  </th>
+                  <th className={COMPACT_TH_CLASS} scope="col">
+                    Kind
+                  </th>
+                  <th className={COMPACT_TH_CLASS} scope="col">
+                    Transactions
+                  </th>
+                  <th className={`${COMPACT_TH_CLASS} text-right`} scope="col">
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {table.visible.map((category) => (
+                  <CategoryRow
+                    category={category}
+                    key={category.id}
+                    locked={lockedCategoryIds.has(category.id)}
+                    onResult={handleResult}
+                  />
+                ))}
+              </tbody>
+            </table>
+            {table.visible.length === 0 ? (
+              <p className="px-2 py-3 text-sm text-muted">No categories match these filters.</p>
+            ) : null}
+          </div>
+          <SettingsTablePager
+            end={table.end}
+            label="categories"
+            onPage={table.setPage}
+            onPageSize={table.setPageSize}
+            page={table.page}
+            pageCount={table.pageCount}
+            pageSize={table.pageSize}
+            start={table.start}
+            total={filtered.length}
+          />
+        </>
       )}
     </section>
   );

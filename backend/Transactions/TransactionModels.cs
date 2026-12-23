@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using argus.Server.Finance;
 
 namespace argus.Server.Transactions;
 
@@ -48,13 +49,17 @@ public sealed record TransactionFilter(string? Search,
                                        string? Direction,
                                        TransactionVisibility Visibility,
                                        string? CalculationScope = null,
-                                       Guid[]? ExcludedCategoryIds = null)
+                                       Guid[]? ExcludedCategoryIds = null,
+                                       Guid[]? FinancialAccountIds = null)
 {
     public static TransactionFilter Default { get; } = new(
         null, null, null, null, null, null, null, false, null, null, null, TransactionVisibility.Visible);
 
     public Guid[] NormalizedExcludedCategoryIds =>
         ExcludedCategoryIds is null ? [] : ExcludedCategoryIds.Order().ToArray();
+
+    public Guid[] NormalizedFinancialAccountIds =>
+        FinancialAccountIds is null ? [] : FinancialAccountIds.Order().ToArray();
 
     public string Canonical()
     {
@@ -88,6 +93,10 @@ public sealed record TransactionFilter(string? Search,
         if (NormalizedExcludedCategoryIds.Length > 0)
         {
             parts.Add($"excluded_categories={string.Join(',', NormalizedExcludedCategoryIds.Select(id => id.ToString("N")))}");
+        }
+        if (NormalizedFinancialAccountIds.Length > 0)
+        {
+            parts.Add($"accounts={string.Join(',', NormalizedFinancialAccountIds.Select(id => id.ToString("N")))}");
         }
 
         return string.Join('|', parts);
@@ -147,6 +156,11 @@ public sealed record TransactionResponse(Guid Id,
                                          bool EffectiveHidden,
                                          string HiddenReason);
 
+public sealed record TransactionHealthResponse(long Total,
+                                               long Attention,
+                                               long Unconfirmed,
+                                               long Uncategorised);
+
 public sealed record TransactionPageResult(TransactionResponse[] Transactions,
                                            long InventoryCount,
                                            long MatchingVisibleCount,
@@ -158,7 +172,8 @@ public sealed record TransactionPageResult(TransactionResponse[] Transactions,
                                            string SortBy,
                                            string SortDirection,
                                            TransactionMoneyTotals MoneyTotals,
-                                           TransactionSuggestionResponse[] Suggestions);
+                                           TransactionSuggestionResponse[] Suggestions,
+                                           TransactionHealthResponse TransactionHealth);
 
 /// <summary>
 /// Row-level suggestion summary for the transactions list. Unassigned tag
@@ -169,7 +184,9 @@ public sealed record TransactionPageResult(TransactionResponse[] Transactions,
 public sealed record TransactionSuggestionResponse(Guid TransactionId,
                                                    TransactionTagRef[] SuggestedTags,
                                                    TransactionCategoryRef? SuggestedCategory,
-                                                   bool HasMoreSuggestions);
+                                                   bool HasMoreSuggestions,
+                                                   IReadOnlyDictionary<Guid, SuggestionEvidence> SuggestedTagEvidence,
+                                                   SuggestionEvidence? SuggestedCategoryEvidence);
 
 public sealed record TransactionMoneyDiagnostic(long Count,
                                                 string MoneyIn,
@@ -188,7 +205,9 @@ public sealed record TransactionDetailResult(TransactionResponse Transaction,
                                              TransactionCategoryRef? SuggestedCategory,
                                              bool HasMoreSuggestions,
                                              int? SourcePage,
-                                             int SourceRowNumber);
+                                             int SourceRowNumber,
+                                             IReadOnlyDictionary<Guid, SuggestionEvidence> SuggestedTagEvidence,
+                                             SuggestionEvidence? SuggestedCategoryEvidence);
 
 public sealed record TransactionMutationResult(TransactionResponse Transaction,
                                                int SelectedCount,
@@ -370,7 +389,34 @@ public static class TransactionRequestParser
             return false;
         }
 
-        filter = new TransactionFilter(search, startDate, endDate, request.FinancialAccountId, request.StatementImportId, request.CategoryId, merchantTagId, untagged, request.CategoryConfirmed, request.CategoryKind, request.Direction, visibility.Value, request.CalculationScope, excludedCategoryIds);
+        if (request.FinancialAccountId is not null && request.FinancialAccountIds is not null)
+        {
+            return false;
+        }
+
+        Guid? financialAccountId = request.FinancialAccountId;
+        Guid[] financialAccountIds = [];
+        if (request.FinancialAccountIds is not null)
+        {
+            if (request.FinancialAccountIds.Length is 0 or > TransactionLimits.MaxFinancialAccountIds ||
+                request.FinancialAccountIds.Any(id => id == Guid.Empty) ||
+                request.FinancialAccountIds.Distinct().Count() != request.FinancialAccountIds.Length)
+            {
+                return false;
+            }
+
+            Guid[] ordered = request.FinancialAccountIds.Order().ToArray();
+            if (ordered.Length == 1)
+            {
+                financialAccountId = ordered[0];
+            }
+            else
+            {
+                financialAccountIds = ordered;
+            }
+        }
+
+        filter = new TransactionFilter(search, startDate, endDate, financialAccountId, request.StatementImportId, request.CategoryId, merchantTagId, untagged, request.CategoryConfirmed, request.CategoryKind, request.Direction, visibility.Value, request.CalculationScope, excludedCategoryIds, financialAccountIds.Length > 0 ? financialAccountIds : null);
 
         return true;
     }
@@ -515,7 +561,8 @@ public sealed record TransactionFiltersRequest(string? Search,
                                                string? Direction,
                                                string? Visibility,
                                                string? CalculationScope = null,
-                                               Guid[]? ExcludedCategoryIds = null);
+                                               Guid[]? ExcludedCategoryIds = null,
+                                               Guid[]? FinancialAccountIds = null);
 
 public sealed record TransactionQueryRequest(TransactionFiltersRequest? Filters,
                                              int? Page,

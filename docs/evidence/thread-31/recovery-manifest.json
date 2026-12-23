@@ -1,0 +1,32 @@
+{
+  "run_id": "30ec7151-035c-42b0-85ad-d15f881b0da6",
+  "lost_reply": {
+    "review_id": "8c410775-649a-43da-a1f7-569955d11e0f",
+    "statement_id": "96bf7bef-3e28-4f8d-a72e-d0d90d2a3a32",
+    "statement_total_rows_before_delete": 8,
+    "statement_imported_count_before_delete": 8,
+    "recovered_after_reload": true,
+    "real_sign_in_after_access_lapse": true,
+    "sign_in_return_to": "/imports/review/8c410775-649a-43da-a1f7-569955d11e0f",
+    "opaque_tuple_present_while_reply_held": true,
+    "tuple_observation_note": "Captured after route.fetch() returned while the reply was held. The application saves the tuple before the request; the original capture label was opaque_tuple_present_before_request and was corrected on 2026-12-10 for provenance."
+  },
+  "deleted_receipt": {
+    "review_id": "8c410775-649a-43da-a1f7-569955d11e0f",
+    "deleted_statement_id": "96bf7bef-3e28-4f8d-a72e-d0d90d2a3a32",
+    "same_attempt_browser": "import_deleted",
+    "different_tuple_status": 410,
+    "different_tuple_error": "import_deleted"
+  },
+  "rollback": {
+    "review_id": "e87fe5aa-1956-4485-936a-e77ea3b67bde",
+    "target_category": "T31 ROLLBACK 30EC7151",
+    "screen": "category_unavailable",
+    "routed_to_statement": false
+  },
+  "limits": [
+    "The browser fault is a held server-action response after the real backend commit; the reload aborts that held response.",
+    "The rollback case is a real archived-category refusal, not the test-only precommit fault injector.",
+    "No production process, normal development stack or development database was used."
+  ]
+}

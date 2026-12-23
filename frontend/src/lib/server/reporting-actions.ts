@@ -1,6 +1,7 @@
 "use server";
 
 import "server-only";
+import { markOperationFailure, observeOperation } from "./operational-health/observations";
 
 import { revalidatePath } from "next/cache";
 
@@ -50,6 +51,7 @@ async function token(): Promise<string | null> {
   try {
     return (await auth())?.user?.backendToken ?? null;
   } catch {
+    markOperationFailure();
     return null;
   }
 }
@@ -62,7 +64,7 @@ const STATE_KEYS = new Set([
   "start",
   "end",
   "cycleStartId",
-  "account",
+  "accounts",
   "category",
   "merchantTag",
   "direction",
@@ -86,7 +88,14 @@ function normalizeState(input: ReportingState): ReportingState | null {
   if (input.start) params.start_date = input.start;
   if (input.end) params.end_date = input.end;
   if (input.cycleStartId) params.cycle_start_id = input.cycleStartId;
-  if (input.account) params.account = input.account;
+  if (input.accounts !== undefined) {
+    if (!Array.isArray(input.accounts) || input.accounts.some((item) => typeof item !== "string")) {
+      return null;
+    }
+    if (input.accounts.length > 0) {
+      params.account = input.accounts.join(",");
+    }
+  }
   if (input.category) params.category = input.category;
   if (input.merchantTag) params.merchant_tag = input.merchantTag;
   if (input.direction) params.direction = input.direction;
@@ -109,38 +118,42 @@ export async function loadReportAction(
   overrides: Partial<ReportingState> = {},
   options: ReportQueryOptions = {},
 ): Promise<ReportActionResult<ReportResponse>> {
-  const merged = normalizeState({ ...state, ...overrides });
-  if (!merged) {
-    return failure("invalid_request");
-  }
-  const sessionToken = await token();
-  if (!sessionToken) {
-    return failure("unauthorized");
-  }
-  try {
-    const result = await loadReportForState(sessionToken, merged, options);
-    return result.ok ? result : failure(result.kind);
-  } catch {
-    return failure("unavailable");
-  }
+  return observeOperation("action.reports.load", async () => {
+    const merged = normalizeState({ ...state, ...overrides });
+    if (!merged) {
+      return failure("invalid_request");
+    }
+    const sessionToken = await token();
+    if (!sessionToken) {
+      return failure("unauthorized");
+    }
+    try {
+      const result = await loadReportForState(sessionToken, merged, options);
+      return result.ok ? result : failure(result.kind);
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function loadSalaryCyclesAction(
   beforeDate: string | null = null,
 ): Promise<ReportActionResult<SalaryCycleList>> {
-  if (beforeDate !== null && !/^\d{4}-\d{2}-\d{2}$/.test(beforeDate)) {
-    return failure("invalid_request");
-  }
-  const sessionToken = await token();
-  if (!sessionToken) {
-    return failure("unauthorized");
-  }
-  try {
-    const result = await listSalaryCycles(sessionToken, beforeDate);
-    return result.ok ? result : failure(result.kind);
-  } catch {
-    return failure("unavailable");
-  }
+  return observeOperation("action.salary_cycles.load", async () => {
+    if (beforeDate !== null && !/^\d{4}-\d{2}-\d{2}$/.test(beforeDate)) {
+      return failure("invalid_request");
+    }
+    const sessionToken = await token();
+    if (!sessionToken) {
+      return failure("unauthorized");
+    }
+    try {
+      const result = await listSalaryCycles(sessionToken, beforeDate);
+      return result.ok ? result : failure(result.kind);
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function previewSalaryCycleAction(input: {
@@ -149,26 +162,28 @@ export async function previewSalaryCycleAction(input: {
   expected_transaction_version?: number;
   start_id?: string;
 }): Promise<ReportActionResult<SalaryCyclePreview>> {
-  if (
-    (input.action === "confirm" &&
-      (!input.transaction_id ||
-        !input.expected_transaction_version ||
-        input.expected_transaction_version < 1 ||
-        input.start_id !== undefined)) ||
-    (input.action === "remove" && (!input.start_id || input.transaction_id !== undefined))
-  ) {
-    return failure("invalid_request");
-  }
-  const sessionToken = await token();
-  if (!sessionToken) {
-    return failure("unauthorized");
-  }
-  try {
-    const result = await previewSalaryCycle(sessionToken, input);
-    return result.ok ? result : failure(result.kind);
-  } catch {
-    return failure("unavailable");
-  }
+  return observeOperation("action.salary_cycles.preview", async () => {
+    if (
+      (input.action === "confirm" &&
+        (!input.transaction_id ||
+          !input.expected_transaction_version ||
+          input.expected_transaction_version < 1 ||
+          input.start_id !== undefined)) ||
+      (input.action === "remove" && (!input.start_id || input.transaction_id !== undefined))
+    ) {
+      return failure("invalid_request");
+    }
+    const sessionToken = await token();
+    if (!sessionToken) {
+      return failure("unauthorized");
+    }
+    try {
+      const result = await previewSalaryCycle(sessionToken, input);
+      return result.ok ? result : failure(result.kind);
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function confirmSalaryCycleAction(input: {
@@ -177,56 +192,60 @@ export async function confirmSalaryCycleAction(input: {
   expected_revision: string;
   confirm: true;
 }): Promise<ReportActionResult<SalaryCycleConfirm>> {
-  if (
-    !input.transaction_id ||
-    !Number.isInteger(input.expected_transaction_version) ||
-    input.expected_transaction_version < 1 ||
-    !/^\d+$/.test(input.expected_revision) ||
-    input.expected_revision.length > 19 ||
-    input.confirm !== true
-  ) {
-    return failure("invalid_request");
-  }
-  const sessionToken = await token();
-  if (!sessionToken) {
-    return failure("unauthorized");
-  }
-  try {
-    const result = await confirmSalaryCycle(sessionToken, input);
-    if (result.ok) {
-      revalidatePath("/home", "layout");
+  return observeOperation("action.salary_cycles.confirm", async () => {
+    if (
+      !input.transaction_id ||
+      !Number.isInteger(input.expected_transaction_version) ||
+      input.expected_transaction_version < 1 ||
+      !/^\d+$/.test(input.expected_revision) ||
+      input.expected_revision.length > 19 ||
+      input.confirm !== true
+    ) {
+      return failure("invalid_request");
     }
-    return result.ok ? result : failure(result.kind);
-  } catch {
-    return failure("unavailable");
-  }
+    const sessionToken = await token();
+    if (!sessionToken) {
+      return failure("unauthorized");
+    }
+    try {
+      const result = await confirmSalaryCycle(sessionToken, input);
+      if (result.ok) {
+        revalidatePath("/home", "layout");
+      }
+      return result.ok ? result : failure(result.kind);
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function removeSalaryCycleAction(input: {
   start_id: string;
   expected_revision: string;
 }): Promise<ReportActionResult<SalaryCycleRemove>> {
-  if (
-    !input.start_id ||
-    !/^\d+$/.test(input.expected_revision) ||
-    input.expected_revision.length > 19
-  ) {
-    return failure("invalid_request");
-  }
-  const sessionToken = await token();
-  if (!sessionToken) {
-    return failure("unauthorized");
-  }
-  try {
-    const result = await removeSalaryCycle(sessionToken, input.start_id, {
-      expected_revision: input.expected_revision,
-      confirm: true,
-    });
-    if (result.ok) {
-      revalidatePath("/home", "layout");
+  return observeOperation("action.salary_cycles.remove", async () => {
+    if (
+      !input.start_id ||
+      !/^\d+$/.test(input.expected_revision) ||
+      input.expected_revision.length > 19
+    ) {
+      return failure("invalid_request");
     }
-    return result.ok ? result : failure(result.kind);
-  } catch {
-    return failure("unavailable");
-  }
+    const sessionToken = await token();
+    if (!sessionToken) {
+      return failure("unauthorized");
+    }
+    try {
+      const result = await removeSalaryCycle(sessionToken, input.start_id, {
+        expected_revision: input.expected_revision,
+        confirm: true,
+      });
+      if (result.ok) {
+        revalidatePath("/home", "layout");
+      }
+      return result.ok ? result : failure(result.kind);
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }

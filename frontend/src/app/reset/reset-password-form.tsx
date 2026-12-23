@@ -4,6 +4,7 @@ import Link from "next/link";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { resetPasswordAction } from "@/lib/server/account-actions";
+import { announceSessionChange, SESSION_CHANGE_SIGNAL } from "@/lib/session-change-signal";
 
 const POLICY_MESSAGE = "That password could not be accepted.";
 const RATE_LIMITED_MESSAGE = "Please try again later.";
@@ -94,6 +95,8 @@ export default function ResetPasswordForm({ deliveryId, hasValidToken }: ResetPa
         if (settled.current) {
           return;
         }
+
+        if (result.ok) announceSessionChange(SESSION_CHANGE_SIGNAL.invalidated);
 
         inFlight.current = false;
         setPending(false);

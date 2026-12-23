@@ -65,11 +65,18 @@ public sealed class PdfParserRunner : IDisposable
         }
 
         using var process = new Process { StartInfo = _startInfoFactory() };
+        // The child never needs application, telemetry or database settings,
+        // including when a test supplies a different executable.
+        foreach (string name in process.StartInfo.Environment.Keys.Where(name => name.StartsWith(Brand.EnvPrefix, StringComparison.OrdinalIgnoreCase)).ToArray())
+        {
+            process.StartInfo.Environment.Remove(name);
+        }
+
         try
         {
             if (!process.Start())
             {
-                throw new StatementRejectedException(ParserReasons.UnsupportedLayout);
+                throw InternalFailure();
             }
         }
         catch (StatementRejectedException)
@@ -78,7 +85,7 @@ public sealed class PdfParserRunner : IDisposable
         }
         catch (Exception)
         {
-            throw new StatementRejectedException(ParserReasons.UnsupportedLayout);
+            throw InternalFailure();
         }
 
         using var killSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -113,7 +120,7 @@ public sealed class PdfParserRunner : IDisposable
                 killedForBound = true;
                 terminateDescendants = true;
                 Kill(process, leaderPid);
-                throw new StatementRejectedException(ParserReasons.ProcessingLimit);
+                throw ProcessingLimit(cancellationToken);
             }
             await exitTask;
             deadlineSource.Cancel();
@@ -137,16 +144,16 @@ public sealed class PdfParserRunner : IDisposable
 
             if (killedForBound)
             {
-                throw new StatementRejectedException(ParserReasons.ProcessingLimit);
+                throw ProcessingLimit(cancellationToken);
             }
             if (process.ExitCode != 0)
             {
-                throw new StatementRejectedException(ParserReasons.UnsupportedLayout);
+                throw InternalFailure();
             }
 
             if (output.Length == 0)
             {
-                throw new StatementRejectedException(ParserReasons.UnsupportedLayout);
+                throw InternalFailure();
             }
 
             PdfChildResponse? response;
@@ -156,22 +163,32 @@ public sealed class PdfParserRunner : IDisposable
             }
             catch (JsonException)
             {
-                throw new StatementRejectedException(ParserReasons.UnsupportedLayout);
+                throw InternalFailure();
             }
 
             if (response is null)
             {
-                throw new StatementRejectedException(ParserReasons.UnsupportedLayout);
+                throw InternalFailure();
             }
             if (!response.Ok)
             {
-                throw new StatementRejectedException(response.Reason ?? ParserReasons.UnsupportedLayout);
+                throw new StatementRejectedException(response.Reason ?? ParserReasons.UnsupportedLayout)
+                {
+                    Provenance = response.InternalFailure ? ParserRejection.Internal : ParserRejection.Input,
+                };
             }
             if (response.Statement is null)
             {
-                throw new StatementRejectedException(ParserReasons.UnsupportedLayout);
+                throw InternalFailure();
             }
-            return PdfChildProtocol.FromChild(response.Statement);
+            try
+            {
+                return PdfChildProtocol.FromChild(response.Statement);
+            }
+            catch (StatementRejectedException exception)
+            {
+                throw new StatementRejectedException(exception.Reason) { Provenance = ParserRejection.Internal };
+            }
         }
         finally
         {
@@ -187,6 +204,12 @@ public sealed class PdfParserRunner : IDisposable
             await AwaitQuietly(memoryTask, TimeSpan.FromSeconds(1));
         }
     }
+
+    private static StatementRejectedException InternalFailure() =>
+        new(ParserReasons.UnsupportedLayout) { Provenance = ParserRejection.Internal };
+
+    private static StatementRejectedException ProcessingLimit(CancellationToken cancellationToken) =>
+        new(ParserReasons.ProcessingLimit) { Provenance = cancellationToken.IsCancellationRequested ? ParserRejection.Cancelled : ParserRejection.Input };
 
     private static async Task<T> AwaitBounded<T>(Task<T> task, TimeSpan timeout)
     {

@@ -6,10 +6,18 @@ import { revalidatePath } from "next/cache";
 
 import { auth } from "@/auth";
 import {
+  markOperation,
+  markOperationFailure,
+  observeOperation,
+} from "./operational-health/observations";
+import { IMPORT_REVIEW_DESCRIPTION_FILTER_MAX_SCALARS } from "@/lib/import-review-view";
+import {
   abandonImportReview,
   commitImportReview,
   deleteImportStatement,
+  getImportReviewOwnership,
   patchImportReview,
+  queryImportReview,
   refreshImportReview,
   setImportVisibility,
 } from "@/lib/server/backend-client";
@@ -17,9 +25,20 @@ import type {
   ImportErrorKind,
   ImportRequestResult,
   ImportReviewDecision,
+  ImportReviewDetail,
+  ImportReviewQuery,
   ImportReviewSummary,
   ImportStatementSummary,
 } from "@/lib/server/backend-client";
+
+export type ImportReviewQueryResult =
+  | { ok: true; review: ImportReviewDetail }
+  | {
+      ok: false;
+      message: string;
+      errorKind?: ImportErrorKind;
+      authRequired?: boolean;
+    };
 
 export type ImportActionResult = {
   ok: boolean;
@@ -31,6 +50,19 @@ export type ImportActionResult = {
   statementId?: string;
   replayed?: boolean;
   deletedTransactionCount?: number;
+  /**
+   * The action could not run because the backend session was missing. This is
+   * not a result from the import itself, so callers must not read it as a
+   * failed or committed import.
+   */
+  authRequired?: boolean;
+  /**
+   * A commit check returned the ordinary not-found response, but the current
+   * sign-in cannot read the review either. The response therefore cannot
+   * prove that this attempt did not create an import, and the exact recovery
+   * record must be kept.
+   */
+  ownershipUnverified?: boolean;
 };
 
 const SESSION_EXPIRED_MESSAGE = "Your session has expired. Please sign in again.";
@@ -82,8 +114,18 @@ function failure(kind: ImportErrorKind, existingImportIds?: string[]): ImportAct
   };
 }
 
+function sessionExpired(): ImportActionResult {
+  return {
+    ...failure("unavailable"),
+    message: SESSION_EXPIRED_MESSAGE,
+    authRequired: true,
+  };
+}
+
 function failureFrom(result: ImportRequestResult<unknown>): ImportActionResult {
-  return result.ok ? failure("unavailable") : failure(result.kind, result.existingImportIds);
+  if (result.ok) return failure("unavailable");
+  if (result.authRequired) return sessionExpired();
+  return failure(result.kind, result.existingImportIds);
 }
 
 function revalidateWorkspace() {
@@ -97,8 +139,87 @@ async function sessionToken(): Promise<string | null> {
   try {
     return (await auth())?.user?.backendToken ?? null;
   } catch {
+    markOperationFailure();
     return null;
   }
+}
+
+function validReviewQuery(query: ImportReviewQuery): boolean {
+  if (query.page !== undefined && (!Number.isSafeInteger(query.page) || query.page < 1)) {
+    return false;
+  }
+  if (
+    query.page_size !== undefined &&
+    (!Number.isSafeInteger(query.page_size) || query.page_size < 1 || query.page_size > 200)
+  ) {
+    return false;
+  }
+  if (
+    query.sort_direction !== undefined &&
+    query.sort_direction !== "asc" &&
+    query.sort_direction !== "desc"
+  ) {
+    return false;
+  }
+  if (
+    query.duplicates !== undefined &&
+    query.duplicates !== "possible" &&
+    query.duplicates !== "exclude"
+  ) {
+    return false;
+  }
+  if (query.repeats !== undefined && query.repeats !== "file") {
+    return false;
+  }
+  if (query.untagged !== undefined && typeof query.untagged !== "boolean") {
+    return false;
+  }
+  if (
+    query.description !== undefined &&
+    (typeof query.description !== "string" ||
+      query.description.includes("\0") ||
+      Array.from(query.description).length > IMPORT_REVIEW_DESCRIPTION_FILTER_MAX_SCALARS)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export async function queryImportReviewAction(
+  reviewId: string,
+  query: ImportReviewQuery,
+): Promise<ImportReviewQueryResult> {
+  return observeOperation("action.imports.query_review", async () => {
+    if (!validReviewQuery(query)) {
+      return { ok: false, message: ERROR_MESSAGES.invalid_request, errorKind: "invalid_request" };
+    }
+    const token = await sessionToken();
+    if (!token) {
+      return {
+        ok: false,
+        message: SESSION_EXPIRED_MESSAGE,
+        errorKind: "unavailable",
+        authRequired: true,
+      };
+    }
+    try {
+      const result = await queryImportReview(token, reviewId, query);
+      if (!result.ok) {
+        if (result.authRequired) {
+          return {
+            ok: false,
+            message: SESSION_EXPIRED_MESSAGE,
+            errorKind: "unavailable",
+            authRequired: true,
+          };
+        }
+        return { ok: false, message: ERROR_MESSAGES[result.kind], errorKind: result.kind };
+      }
+      return { ok: true, review: result.value };
+    } catch {
+      return { ok: false, message: ERROR_MESSAGES.unavailable, errorKind: "unavailable" };
+    }
+  });
 }
 
 export async function patchImportReviewAction(
@@ -107,46 +228,50 @@ export async function patchImportReviewAction(
   decisions: ImportReviewDecision[],
   statementOverride?: boolean,
 ): Promise<ImportActionResult> {
-  const token = await sessionToken();
-  if (!token) {
-    return { ...failure("unavailable"), message: SESSION_EXPIRED_MESSAGE };
-  }
-  try {
-    const result = await patchImportReview(
-      token,
-      reviewId,
-      expectedReviewVersion,
-      decisions,
-      statementOverride,
-    );
-    if (!result.ok) return failureFrom(result);
-    revalidateWorkspace();
-    return { ok: true, message: "Review updated.", review: result.value };
-  } catch {
-    return failure("unavailable");
-  }
+  return observeOperation("action.imports.update_review", async () => {
+    const token = await sessionToken();
+    if (!token) {
+      return sessionExpired();
+    }
+    try {
+      const result = await patchImportReview(
+        token,
+        reviewId,
+        expectedReviewVersion,
+        decisions,
+        statementOverride,
+      );
+      if (!result.ok) return failureFrom(result);
+      revalidateWorkspace();
+      return { ok: true, message: "Review updated.", review: result.value };
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function refreshImportReviewAction(
   reviewId: string,
   expectedReviewVersion: number,
 ): Promise<ImportActionResult> {
-  const token = await sessionToken();
-  if (!token) {
-    return { ...failure("unavailable"), message: SESSION_EXPIRED_MESSAGE };
-  }
-  try {
-    const result = await refreshImportReview(token, reviewId, expectedReviewVersion);
-    if (!result.ok) return failureFrom(result);
-    revalidateWorkspace();
-    return {
-      ok: true,
-      message: "Duplicates refreshed. Confirm the updated review before committing.",
-      review: result.value,
-    };
-  } catch {
-    return failure("unavailable");
-  }
+  return observeOperation("action.imports.refresh_review", async () => {
+    const token = await sessionToken();
+    if (!token) {
+      return sessionExpired();
+    }
+    try {
+      const result = await refreshImportReview(token, reviewId, expectedReviewVersion);
+      if (!result.ok) return failureFrom(result);
+      revalidateWorkspace();
+      return {
+        ok: true,
+        message: "Duplicates refreshed. Confirm the updated review before committing.",
+        review: result.value,
+      };
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function commitImportReviewAction(
@@ -154,56 +279,69 @@ export async function commitImportReviewAction(
   expectedReviewVersion: number,
   confirmedSummaryHash: string,
 ): Promise<ImportActionResult> {
-  const token = await sessionToken();
-  if (!token) {
-    return { ...failure("unavailable"), message: SESSION_EXPIRED_MESSAGE };
-  }
-  try {
-    const result = await commitImportReview(
-      token,
-      reviewId,
-      expectedReviewVersion,
-      confirmedSummaryHash,
-    );
-    if (!result.ok) return failureFrom(result);
-    revalidateWorkspace();
-    return {
-      ok: true,
-      message: result.value.replayed
-        ? "This import was already committed. Showing the existing statement."
-        : "Statement imported.",
-      statementId: result.value.statement.id,
-      statement: result.value.statement,
-      replayed: result.value.replayed,
-    };
-  } catch {
-    return failure("unavailable");
-  }
+  return observeOperation("action.imports.commit", async () => {
+    const token = await sessionToken();
+    if (!token) {
+      return sessionExpired();
+    }
+    try {
+      const result = await commitImportReview(
+        token,
+        reviewId,
+        expectedReviewVersion,
+        confirmedSummaryHash,
+      );
+      if (!result.ok) {
+        if (result.kind === "not_found") {
+          const ownership = await getImportReviewOwnership(token, reviewId);
+          if (ownership === "ambiguous") {
+            markOperation({ outcome: "unknown_completion" });
+            return { ...failure("not_found"), ownershipUnverified: true };
+          }
+        }
+        return failureFrom(result);
+      }
+      revalidateWorkspace();
+      return {
+        ok: true,
+        message: result.value.replayed
+          ? "This import was already committed. Showing the existing statement."
+          : "Statement imported.",
+        statementId: result.value.statement.id,
+        statement: result.value.statement,
+        replayed: result.value.replayed,
+      };
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function abandonImportReviewAction(
   reviewId: string,
   expectedReviewVersion: number,
 ): Promise<ImportActionResult> {
-  const token = await sessionToken();
-  if (!token) {
-    return { ...failure("unavailable"), message: SESSION_EXPIRED_MESSAGE };
-  }
-  try {
-    const result = await abandonImportReview(token, reviewId, expectedReviewVersion);
-    if (!result.ok) return failureFrom(result);
-    revalidateWorkspace();
-    return {
-      ok: true,
-      message: result.value.committed
-        ? "This review was already committed. Showing the existing statement."
-        : "Review abandoned. No import was created.",
-      statementId: result.value.statement?.id,
-      statement: result.value.statement ?? undefined,
-    };
-  } catch {
-    return failure("unavailable");
-  }
+  return observeOperation("action.imports.abandon", async () => {
+    const token = await sessionToken();
+    if (!token) {
+      return sessionExpired();
+    }
+    try {
+      const result = await abandonImportReview(token, reviewId, expectedReviewVersion);
+      if (!result.ok) return failureFrom(result);
+      revalidateWorkspace();
+      return {
+        ok: true,
+        message: result.value.committed
+          ? "This review was already committed. Showing the existing statement."
+          : "Review abandoned. No import was created.",
+        statementId: result.value.statement?.id,
+        statement: result.value.statement ?? undefined,
+      };
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function setImportVisibilityAction(
@@ -212,28 +350,30 @@ export async function setImportVisibilityAction(
   expectedVersion: number,
   expectedTransactionCount: number,
 ): Promise<ImportActionResult> {
-  const token = await sessionToken();
-  if (!token) {
-    return { ...failure("unavailable"), message: SESSION_EXPIRED_MESSAGE };
-  }
-  try {
-    const result = await setImportVisibility(
-      token,
-      statementId,
-      hidden,
-      expectedVersion,
-      expectedTransactionCount,
-    );
-    if (!result.ok) return failureFrom(result);
-    revalidateWorkspace();
-    return {
-      ok: true,
-      message: hidden ? "Statement hidden." : "Statement restored.",
-      statement: result.value,
-    };
-  } catch {
-    return failure("unavailable");
-  }
+  return observeOperation("action.imports.set_visibility", async () => {
+    const token = await sessionToken();
+    if (!token) {
+      return sessionExpired();
+    }
+    try {
+      const result = await setImportVisibility(
+        token,
+        statementId,
+        hidden,
+        expectedVersion,
+        expectedTransactionCount,
+      );
+      if (!result.ok) return failureFrom(result);
+      revalidateWorkspace();
+      return {
+        ok: true,
+        message: hidden ? "Statement hidden." : "Statement restored.",
+        statement: result.value,
+      };
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function deleteImportStatementAction(
@@ -241,28 +381,30 @@ export async function deleteImportStatementAction(
   expectedVersion: number,
   expectedTransactionCount: number,
 ): Promise<ImportActionResult> {
-  const token = await sessionToken();
-  if (!token) {
-    return { ...failure("unavailable"), message: SESSION_EXPIRED_MESSAGE };
-  }
-  try {
-    const result = await deleteImportStatement(
-      token,
-      statementId,
-      expectedVersion,
-      expectedTransactionCount,
-    );
-    if (!result.ok) return failureFrom(result);
-    revalidateWorkspace();
-    return {
-      ok: true,
-      message: `Statement deleted with ${result.value.deleted_transaction_count} transaction${
-        result.value.deleted_transaction_count === 1 ? "" : "s"
-      }.`,
-      statementId,
-      deletedTransactionCount: result.value.deleted_transaction_count,
-    };
-  } catch {
-    return failure("unavailable");
-  }
+  return observeOperation("action.imports.delete", async () => {
+    const token = await sessionToken();
+    if (!token) {
+      return sessionExpired();
+    }
+    try {
+      const result = await deleteImportStatement(
+        token,
+        statementId,
+        expectedVersion,
+        expectedTransactionCount,
+      );
+      if (!result.ok) return failureFrom(result);
+      revalidateWorkspace();
+      return {
+        ok: true,
+        message: `Statement deleted with ${result.value.deleted_transaction_count} transaction${
+          result.value.deleted_transaction_count === 1 ? "" : "s"
+        }.`,
+        statementId,
+        deletedTransactionCount: result.value.deleted_transaction_count,
+      };
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }

@@ -354,6 +354,54 @@ public sealed class AccountContractTests(KitFactory factory) : ApiTestBase(facto
     }
 
     [Fact]
+    public async Task RevocationWinningAgainstADueSessionTouchDoesNotReturnAccountData()
+    {
+        string email = UniqueEmail();
+        string session = await RegisterVerifyLoginAsync(email);
+        string tokenHash = Tokens.HashToken(session);
+
+        var db = Factory.CreateDb();
+        await using NpgsqlConnection blocker = await db.OpenAsync();
+        await using NpgsqlTransaction revocation = await blocker.BeginTransactionAsync();
+        await using (NpgsqlCommand revoke = blocker.CreateCommand())
+        {
+            revoke.Transaction = revocation;
+            revoke.CommandText = "UPDATE sessions SET revoked_at = clock_timestamp() WHERE token_hash = @hash";
+            revoke.Parameters.AddWithValue("hash", tokenHash);
+            Assert.Equal(1, await revoke.ExecuteNonQueryAsync());
+        }
+
+        Task<HttpResponseMessage> pending = SendAsync(Get("/v1/me", session: session));
+        Stopwatch wait = Stopwatch.StartNew();
+        long blocked = 0;
+        while (wait.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            blocked = await ScalarAsync($"""
+                SELECT COUNT(*) FROM pg_stat_activity a
+                WHERE a.wait_event_type = 'Lock'
+                  AND EXISTS (
+                      SELECT 1 FROM pg_stat_activity b
+                      WHERE b.pid = {blocker.ProcessID} AND b.pid = ANY(pg_blocking_pids(a.pid))
+                  )
+                """);
+            if (blocked > 0)
+            {
+                break;
+            }
+
+            await Task.Delay(25);
+        }
+
+        Assert.True(blocked > 0, "the account request did not block on the revocation row lock");
+        await revocation.CommitAsync();
+        HttpResponseMessage response = await pending;
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.DoesNotContain(email, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(1L, await ScalarAsync($"SELECT COUNT(*) FROM sessions WHERE token_hash = '{tokenHash}' AND revoked_at IS NOT NULL"));
+    }
+
+    [Fact]
     public async Task PasswordReset_Request_UsesTheSameResponseFloorForKnownAndUnknownEmails()
     {
         var email = UniqueEmail();

@@ -68,6 +68,9 @@ public static class SchemaValidator
         ["savings_goal_entries"] = 14,
         ["budget_plan_state"] = 15,
         ["category_budget_plans"] = 15,
+        ["category_groups"] = 16,
+        ["category_group_memberships"] = 16,
+        ["category_group_state"] = 16,
     };
 
     private static readonly Dictionary<string, int> _columnPrefixes = new(StringComparer.Ordinal)
@@ -92,6 +95,8 @@ public static class SchemaValidator
         ["import_review_rows.suggested_category_id"] = 9,
         ["import_review_rows.selected_category_id"] = 9,
         ["import_review_rows.category_decided"] = 9,
+        ["import_review_rows.suggested_tag_evidence"] = 19,
+        ["import_review_rows.suggested_category_evidence"] = 19,
     };
 
     private static readonly Dictionary<string, int> _indexPrefixes = new(StringComparer.Ordinal)

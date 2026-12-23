@@ -29,6 +29,7 @@ import {
 import type {
   MerchantTag,
   TransactionDetail,
+  TransactionFilters,
   TransactionOperation,
   TransactionPage,
 } from "@/lib/server/backend-client";
@@ -124,6 +125,7 @@ const pageData: TransactionPage = {
     excluded: { count: 0, money_in: "0.00", money_out: "0.00", absolute: "0.00" },
   },
   suggestions: [],
+  transaction_health: { total: 1, attention: 0, unconfirmed: 0, uncategorised: 0 },
 };
 
 const prepared: TransactionOperation = {
@@ -201,6 +203,13 @@ type WorkspaceOverrides = {
   initialOperationId?: string | null;
   initialPage?: TransactionPage | null;
   initialError?: string | null;
+  initialQuery?: {
+    filters: TransactionFilters;
+    page: number;
+    pageSize: number;
+    sortBy: "date" | "amount" | "description";
+    sortDirection: "asc" | "desc";
+  };
   inventoryFailed?: boolean;
   tags?: MerchantTag[];
 };
@@ -225,7 +234,7 @@ function workspaceElement(overrides: WorkspaceOverrides = {}) {
       initialError={overrides.initialError ?? null}
       initialOperationId={overrides.initialOperationId ?? null}
       initialPage={overrides.initialPage ?? pageData}
-      initialQuery={initialQuery}
+      initialQuery={overrides.initialQuery ?? initialQuery}
       inventoryFailed={overrides.inventoryFailed ?? false}
       tags={overrides.tags ?? []}
     />
@@ -239,6 +248,14 @@ function renderWorkspace(overrides: WorkspaceOverrides = {}) {
     act(() => expand.click());
   }
   return view;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
 }
 
 describe("transactions workspace", () => {
@@ -295,6 +312,36 @@ describe("transactions workspace", () => {
     expect(screen.queryByText("No transactions yet")).not.toBeInTheDocument();
   });
 
+  it("shows scoped transaction health and refreshes it with the list query", async () => {
+    const user = userEvent.setup();
+    renderWorkspace({
+      initialPage: {
+        ...pageData,
+        transaction_health: { total: 4, attention: 1, unconfirmed: 1, uncategorised: 0 },
+      },
+    });
+    expect(
+      screen.getByRole("img", {
+        name: /75% complete\. 1 of 4 visible transactions need attention/,
+      }),
+    ).toHaveTextContent("75%");
+
+    vi.mocked(queryTransactionsAction).mockResolvedValue({
+      ok: true,
+      value: {
+        ...pageData,
+        transaction_health: { total: 4, attention: 0, unconfirmed: 0, uncategorised: 0 },
+      },
+    });
+    await user.click(screen.getByRole("button", { name: "Hidden" }));
+
+    expect(
+      await screen.findByRole("img", {
+        name: /100% complete\. All 4 visible transactions have a confirmed, categorised assignment/,
+      }),
+    ).toHaveTextContent("100%");
+  });
+
   it("shows a dedicated Tags column with assigned and archived tags", () => {
     const tagged = {
       ...row,
@@ -333,7 +380,14 @@ describe("transactions workspace", () => {
       initialPage: {
         ...pageData,
         suggestions: [
-          { transaction_id: "txn-1", suggested_tags: suggested, has_more_suggestions: true },
+          {
+            transaction_id: "txn-1",
+            suggested_tags: suggested,
+            has_more_suggestions: true,
+            suggested_tag_evidence: {
+              "tag-3": { kind: "tag_name", used_count: null, total_count: null },
+            },
+          },
         ],
       },
     });
@@ -341,6 +395,7 @@ describe("transactions workspace", () => {
     expect(
       screen.getByRole("button", { name: /Add suggested tag Suggested one/ }),
     ).toBeInTheDocument();
+    expect(screen.getByText("Matched tag name in description")).toBeInTheDocument();
     expect(screen.getByText("Suggested: Suggested two")).toBeInTheDocument();
     expect(screen.getByText("Suggested: Suggested three")).toBeInTheDocument();
     expect(screen.queryByText("Suggested: Hidden fourth")).not.toBeInTheDocument();
@@ -362,7 +417,10 @@ describe("transactions workspace", () => {
       "data-label",
       "Amount",
     );
-    expect(within(table).getByText("Confirmed")).toBeInTheDocument();
+    expect(within(table).getByText("Confirmed")).toHaveClass("sr-only");
+    const confirmedCategory = within(table).getByText("Groceries (Expense)");
+    expect(confirmedCategory).toHaveAttribute("data-confirmed", "true");
+    expect(confirmedCategory).toHaveClass("border-success-line", "bg-page", "text-ink");
     expect(within(table).getByText("Groceries (Expense)").closest("td")).toHaveAttribute(
       "data-label",
       "Classification",
@@ -402,6 +460,32 @@ describe("transactions workspace", () => {
       const call = vi.mocked(queryTransactionsAction).mock.calls.at(-1)?.[0];
       expect(call?.filters?.search).toBeUndefined();
     });
+  });
+
+  it("shows a multiple-account selection and clears it when choosing one account", async () => {
+    const user = userEvent.setup();
+    const accountA = "11111111-1111-4111-8111-111111111111";
+    const accountB = "22222222-2222-4222-8222-222222222222";
+    renderWorkspace({
+      initialQuery: {
+        ...initialQuery,
+        filters: { visibility: "visible", financial_account_ids: [accountA, accountB] },
+      },
+    });
+
+    const select = screen.getByLabelText("Account");
+    expect(select).toHaveValue("__multiple_accounts__");
+    expect(within(select).getByRole("option", { name: "2 accounts selected" })).toBeDisabled();
+    await user.selectOptions(select, "acc-1");
+    await waitFor(() => {
+      const call = vi.mocked(queryTransactionsAction).mock.calls.at(-1)?.[0];
+      expect(call?.filters?.financial_account_id).toBe("acc-1");
+      expect(call?.filters?.financial_account_ids).toBeUndefined();
+    });
+
+    const url = new URL(window.location.href);
+    expect(url.searchParams.has("financial_account_ids")).toBe(false);
+    expect(url.searchParams.get("financial_account_id")).toBe("acc-1");
   });
 
   it("resets search and filters with the reset button", async () => {
@@ -503,6 +587,9 @@ describe("transactions workspace", () => {
           { id: "tag-suggested", display_name: "Suggested Cafe", is_archived: false },
           { id: "tag-coffee", display_name: "Already assigned", is_archived: false },
         ],
+        suggested_tag_evidence: {
+          "tag-suggested": { kind: "history", used_count: 2, total_count: 5 },
+        },
         has_more_suggestions: false,
         source_page: null,
         source_row_number: 1,
@@ -542,6 +629,7 @@ describe("transactions workspace", () => {
     const suggestion = await screen.findByRole("button", {
       name: "Add suggested tag Suggested Cafe",
     });
+    expect(screen.getByText("Used for 2 of 5 similar transactions")).toBeInTheDocument();
     expect(saveTransactionAction).not.toHaveBeenCalled();
     expect(
       screen.queryByRole("button", { name: "Add suggested tag Already assigned" }),
@@ -572,7 +660,11 @@ describe("transactions workspace", () => {
     };
     vi.mocked(loadTransactionAction).mockResolvedValue({
       ok: true,
-      value: { ...detailFor(unconfirmed), suggested_category: suggestedTravel },
+      value: {
+        ...detailFor(unconfirmed),
+        suggested_category: suggestedTravel,
+        suggested_category_evidence: { kind: "alias", used_count: null, total_count: null },
+      },
     });
     vi.mocked(saveTransactionAction).mockResolvedValue({
       ok: true,
@@ -591,11 +683,19 @@ describe("transactions workspace", () => {
 
     await user.click(screen.getByRole("button", { name: "Edit inline" }));
 
+    // The editor follows the table column order: tags before classification.
+    const tagsField = screen.getByLabelText("Add tags inline for Row one");
+    const categoryField = screen.getByLabelText("Inline category for Row one");
+    expect(
+      tagsField.compareDocumentPosition(categoryField) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
     const suggestion = await screen.findByRole("button", {
       name: "Use suggested category Travel",
     });
     expect(saveTransactionAction).not.toHaveBeenCalled();
-    expect(screen.getByText(/comes from your aliases or history/)).toBeInTheDocument();
+    expect(screen.getByText(/is suggested \(Alias match\)/)).toBeInTheDocument();
+    expect(screen.getByText("Alias match")).toBeInTheDocument();
 
     await user.click(suggestion);
 
@@ -695,12 +795,31 @@ describe("transactions workspace", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows the advisory category in the row and opens the inline editor from it", async () => {
+  it("accepts the advisory category from the row without opening the inline editor", async () => {
     const user = userEvent.setup();
     const unconfirmed = { ...row, category_confirmed: false };
-    vi.mocked(loadTransactionAction).mockResolvedValue({
+    const saved = {
+      ...unconfirmed,
+      version: 2,
+      category: {
+        ...row.category,
+        id: suggestedTravel.id,
+        display_name: suggestedTravel.display_name,
+      },
+      category_confirmed: true,
+    };
+    vi.mocked(saveTransactionAction).mockResolvedValue({
       ok: true,
-      value: detailFor(unconfirmed),
+      value: {
+        transaction: saved,
+        selected_count: 1,
+        changed_count: 1,
+        unchanged_count: 0,
+      },
+    });
+    vi.mocked(queryTransactionsAction).mockResolvedValue({
+      ok: true,
+      value: { ...pageData, transactions: [saved] },
     });
     renderWorkspace({
       initialPage: {
@@ -718,14 +837,132 @@ describe("transactions workspace", () => {
     });
 
     const suggestion = screen.getByRole("button", {
-      name: "Review suggested category Travel for Row one",
+      name: "Accept suggested category Travel for Row one",
     });
     expect(suggestion).toHaveTextContent("Suggested: Travel");
     expect(suggestion.closest("td")).toHaveAttribute("data-label", "Classification");
+    expect(screen.queryByLabelText("Inline category for Row one")).not.toBeInTheDocument();
 
     await user.click(suggestion);
 
-    expect(screen.getByLabelText("Inline category for Row one")).toBeInTheDocument();
+    expect(saveTransactionAction).toHaveBeenCalledWith({
+      id: "txn-1",
+      expected_version: 1,
+      changes: { category_id: "cat-2" },
+    });
+    expect(screen.queryByLabelText("Inline category for Row one")).not.toBeInTheDocument();
+    expect(await screen.findByText(/Suggested category “Travel” accepted\./)).toBeInTheDocument();
+
+    vi.mocked(loadTransactionAction).mockResolvedValue({
+      ok: true,
+      value: detailFor(saved),
+    });
+    await user.click(screen.getByRole("button", { name: "Edit inline" }));
+    expect(await screen.findByLabelText("Inline category for Row one")).toBeInTheDocument();
+  });
+
+  it("blocks the row category chip while an inline save is in flight", async () => {
+    const user = userEvent.setup();
+    const unconfirmed = { ...row, category_confirmed: false };
+    const pending = deferred<Awaited<ReturnType<typeof saveTransactionAction>>>();
+    const saved = {
+      ...unconfirmed,
+      version: 2,
+      category: {
+        ...row.category,
+        id: suggestedTravel.id,
+        display_name: suggestedTravel.display_name,
+      },
+      category_confirmed: true,
+    };
+    vi.mocked(loadTransactionAction).mockResolvedValue({
+      ok: true,
+      value: { ...detailFor(unconfirmed), suggested_category: suggestedTravel },
+    });
+    vi.mocked(saveTransactionAction).mockReturnValueOnce(pending.promise);
+    renderWorkspace({
+      initialPage: {
+        ...pageData,
+        transactions: [unconfirmed],
+        suggestions: [
+          {
+            transaction_id: unconfirmed.id,
+            suggested_tags: [],
+            suggested_category: suggestedTravel,
+            has_more_suggestions: false,
+          },
+        ],
+      },
+    });
+
+    const chip = screen.getByRole("button", {
+      name: "Accept suggested category Travel for Row one",
+    });
+    expect(chip).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: "Edit inline" }));
+    await user.click(await screen.findByRole("button", { name: "Use suggested category Travel" }));
+    await user.click(screen.getByRole("button", { name: "Save inline changes" }));
+
+    expect(saveTransactionAction).toHaveBeenCalledTimes(1);
+    expect(chip).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save inline changes" })).toBeDisabled();
+
+    await act(async () => {
+      pending.resolve({
+        ok: true,
+        value: {
+          transaction: saved,
+          selected_count: 1,
+          changed_count: 1,
+          unchanged_count: 0,
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Save inline changes" })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("blocks an inline save while the row category chip is in flight", async () => {
+    const user = userEvent.setup();
+    const unconfirmed = { ...row, category_confirmed: false };
+    const pending = deferred<Awaited<ReturnType<typeof saveTransactionAction>>>();
+    vi.mocked(loadTransactionAction).mockResolvedValue({
+      ok: true,
+      value: { ...detailFor(unconfirmed), suggested_category: suggestedTravel },
+    });
+    vi.mocked(saveTransactionAction).mockReturnValueOnce(pending.promise);
+    renderWorkspace({
+      initialPage: {
+        ...pageData,
+        transactions: [unconfirmed],
+        suggestions: [
+          {
+            transaction_id: unconfirmed.id,
+            suggested_tags: [],
+            suggested_category: suggestedTravel,
+            has_more_suggestions: false,
+          },
+        ],
+      },
+    });
+
+    await user.click(screen.getByRole("button", { name: "Edit inline" }));
+    await user.click(
+      screen.getByRole("button", { name: "Accept suggested category Travel for Row one" }),
+    );
+
+    expect(saveTransactionAction).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Save inline changes" })).toBeDisabled();
+
+    await act(async () => {
+      pending.resolve({
+        ok: false,
+        kind: "unavailable",
+        message: "The suggested-category save outcome is uncertain.",
+      });
+    });
   });
 
   it("does not show a row category suggestion for a confirmed classification", () => {
@@ -744,7 +981,7 @@ describe("transactions workspace", () => {
     });
 
     expect(
-      screen.queryByRole("button", { name: "Review suggested category Travel for Row one" }),
+      screen.queryByRole("button", { name: "Accept suggested category Travel for Row one" }),
     ).not.toBeInTheDocument();
   });
 
@@ -1283,6 +1520,43 @@ describe("transactions workspace", () => {
     expect(screen.getByRole("button", { name: "Edit inline" })).toBeInTheDocument();
     expect(queryTransactionsAction).toHaveBeenCalled();
     expect(await screen.findByText(/0 transactions selected\./)).toBeInTheDocument();
+  });
+
+  it("clears inline draft selections without saving or closing the editor", async () => {
+    const user = userEvent.setup();
+    const tagged = {
+      ...row,
+      merchant_tags: [
+        { id: merchantTag.id, display_name: merchantTag.display_name, is_archived: false },
+      ],
+    };
+    vi.mocked(loadTransactionAction).mockResolvedValue({
+      ok: true,
+      value: detailFor(tagged),
+    });
+    renderWorkspace({
+      initialPage: { ...pageData, transactions: [tagged] },
+      tags: [merchantTag, secondTag],
+    });
+
+    await user.click(screen.getByRole("button", { name: "Edit inline" }));
+    const clear = screen.getByRole("button", { name: "Clear inline changes" });
+    expect(clear).toBeDisabled();
+
+    await user.selectOptions(screen.getByLabelText("Inline category for Row one"), "cat-2");
+    await user.selectOptions(screen.getByLabelText("Add tags inline for Row one"), secondTag.id);
+    await user.click(screen.getByRole("checkbox", { name: merchantTag.display_name }));
+    expect(clear).toBeEnabled();
+
+    await user.click(clear);
+
+    expect(screen.getByLabelText("Inline category for Row one")).toHaveValue("cat-1");
+    expect(screen.getByLabelText("Add tags inline for Row one")).toHaveValue([]);
+    expect(screen.getByRole("checkbox", { name: merchantTag.display_name })).not.toBeChecked();
+    expect(screen.getByText("Inline changes cleared.")).toBeInTheDocument();
+    expect(saveTransactionAction).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Save inline changes" })).toBeEnabled();
+    expect(clear).toBeDisabled();
   });
 
   it("binds an inline draft to its opening version and keeps chosen options visible", async () => {

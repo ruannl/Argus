@@ -19,6 +19,9 @@ const DB_URL_DEFAULT = "postgres://postgres@127.0.0.1:5432/argus";
 const FRONTEND_URL_DEFAULT = "http://127.0.0.1:3000";
 const BACKEND_URL_DEFAULT = "http://127.0.0.1:3001";
 const DOCKER_CONTAINER_DEFAULT = "postgres_db";
+// Mirrors AppSettings.DevelopmentResendApiKey in backend/Configuration/AppSettings.cs.
+const DEV_RESEND_API_KEY = "dev-placeholder-key-not-for-production";
+const DEV_MAIL_OUTBOX_PATH = ".dev-mail/outbox.jsonl";
 
 export function dbNameOf(url) {
   const withoutQuery = url.split("?")[0];
@@ -313,16 +316,20 @@ export function runBootstrap(options = {}) {
 
   log("==> [4/6] Environment files");
   const apiSecret = existingRuntime.ARGUS_API_SECRET ?? opensslHex(spawn);
+  const resendApiKey = existingRuntime.ARGUS_RESEND_API_KEY ?? DEV_RESEND_API_KEY;
   const backendKeys = [
     ["ARGUS_DATABASE_URL", runtimeUrl],
     ["ARGUS_HOST", "127.0.0.1"],
     ["ARGUS_PORT", "3001"],
     ["ARGUS_API_SECRET", apiSecret],
     ["ARGUS_FRONTEND_URL", frontendUrl],
-    ["ARGUS_RESEND_API_KEY", "dev-placeholder-key-not-for-production"],
+    ["ARGUS_RESEND_API_KEY", DEV_RESEND_API_KEY],
     ["ARGUS_RESEND_FROM", "local@example.com"],
     ["ARGUS_BILLING_WEBHOOK_SECRET", existingRuntime.ARGUS_BILLING_WEBHOOK_SECRET ?? opensslHex(spawn)],
   ];
+  if (resendApiKey === DEV_RESEND_API_KEY) {
+    backendKeys.push(["ARGUS_DEV_MAIL_OUTBOX", DEV_MAIL_OUTBOX_PATH]);
+  }
   const frontendKeys = [
     ["ARGUS_BACKEND_URL", backendUrl],
     ["ARGUS_API_SECRET", apiSecret],
@@ -371,6 +378,9 @@ export function runBootstrap(options = {}) {
   log("  Backend tests:  node scripts/run-backend-tests.mjs");
   log("  Seed logins are printed above; passwords change each run unless pinned");
   log("  via ARGUS_SEED_DEV_PASSWORD / ARGUS_SEED_USER_PASSWORD.");
+  if (resendApiKey === DEV_RESEND_API_KEY) {
+    log("  Local signup and reset link: backend/.dev-mail/latest-link.txt (git-ignored)");
+  }
   return { ok: true };
 }
 

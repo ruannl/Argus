@@ -54,7 +54,7 @@ const plan: BudgetSnapshot = {
     },
     {
       category_id: dining,
-      display_name: "Dining and takeaways",
+      display_name: "Dining out",
       is_archived: false,
       planned_amount: null,
       suggested_amount: null,
@@ -179,7 +179,7 @@ function budgetReport(overrides: Partial<BudgetReportResponse> = {}): BudgetRepo
 }
 
 const state = {
-  view: "summary" as const,
+  view: "overview" as const,
   mode: "calendar" as const,
   preset: "month_to_date" as const,
 };
@@ -611,11 +611,11 @@ describe("Overview Budgets section", () => {
         starts={[]}
         startsError={null}
         state={{
-          view: "charts",
+          view: "categories",
           mode: "custom",
           start: "2026-11-01",
           end: "2026-11-10",
-          account,
+          accounts: [account],
           category,
           merchantTag: "untagged",
           direction: "out",
@@ -628,7 +628,7 @@ describe("Overview Budgets section", () => {
     expect(within(form).getByDisplayValue(category)).toHaveAttribute("name", "category");
     expect(within(form).getByDisplayValue("untagged")).toHaveAttribute("name", "merchant_tag");
     expect(within(form).getByDisplayValue("out")).toHaveAttribute("name", "direction");
-    expect(within(form).getByDisplayValue("charts")).toHaveAttribute("name", "view");
+    expect(within(form).getByDisplayValue("categories")).toHaveAttribute("name", "view");
     expect(within(form).queryByDisplayValue("2026-11-01")).not.toBeInTheDocument();
   });
 
@@ -736,7 +736,7 @@ describe("Overview Budgets section", () => {
     };
     renderSection(report);
 
-    const input = screen.getByLabelText("New planned amount for Dining and takeaways");
+    const input = screen.getByLabelText("New planned amount for Dining out");
     expect(input).toHaveValue("900.00");
     expect(screen.getByText("3-month average R 900.00")).toBeInTheDocument();
 
@@ -751,18 +751,14 @@ describe("Overview Budgets section", () => {
         ),
       },
     });
-    await user.click(
-      screen.getByRole("button", { name: "Add Dining and takeaways to the standing plan" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Add Dining out to the standing plan" }));
 
     const data = actions.save.mock.calls[0][0] as FormData;
     expect(data.get("expected_revision")).toBe("4");
     expect(JSON.parse(String(data.get("changes")))).toEqual([
       { category_id: dining, planned_amount: "900.00" },
     ]);
-    expect(
-      await screen.findByText("Dining and takeaways added to the standing plan."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Dining out added to the standing plan.")).toBeInTheDocument();
     expect(screen.getByText(/the current plan differs from this comparison/i)).toBeInTheDocument();
   });
 
@@ -770,17 +766,13 @@ describe("Overview Budgets section", () => {
     const user = userEvent.setup();
     renderSection(budgetReport());
 
-    const input = screen.getByLabelText("New planned amount for Dining and takeaways");
+    const input = screen.getByLabelText("New planned amount for Dining out");
     await user.clear(input);
     await user.type(input, "0");
-    await user.click(
-      screen.getByRole("button", { name: "Add Dining and takeaways to the standing plan" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Add Dining out to the standing plan" }));
 
     expect(actions.save).not.toHaveBeenCalled();
-    expect(
-      screen.getByText(/Enter a positive amount for Dining and takeaways/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Enter a positive amount for Dining out/)).toBeInTheDocument();
   });
 
   it("locks row adds after a stale save until the current plan is reloaded", async () => {
@@ -791,15 +783,13 @@ describe("Overview Budgets section", () => {
       message: "This plan changed in another tab. Reload the current amounts before trying again.",
       errorKind: "budget_version_conflict",
     });
-    await user.type(screen.getByLabelText("New planned amount for Dining and takeaways"), "700");
+    await user.type(screen.getByLabelText("New planned amount for Dining out"), "700");
 
-    await user.click(
-      screen.getByRole("button", { name: "Add Dining and takeaways to the standing plan" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Add Dining out to the standing plan" }));
 
     expect(screen.getByText(/changed in another tab/)).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Add Dining and takeaways to the standing plan" }),
+      screen.getByRole("button", { name: "Add Dining out to the standing plan" }),
     ).toBeDisabled();
 
     actions.read.mockResolvedValue({ ok: true, message: "Current plan loaded.", value: plan });
@@ -807,7 +797,7 @@ describe("Overview Budgets section", () => {
 
     expect(await screen.findByText("Current plan reloaded.")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Add Dining and takeaways to the standing plan" }),
+      screen.getByRole("button", { name: "Add Dining out to the standing plan" }),
     ).toBeEnabled();
   });
 
@@ -815,21 +805,19 @@ describe("Overview Budgets section", () => {
     const user = userEvent.setup();
     renderSection(budgetReport());
     actions.save.mockRejectedValue(new Error("network down"));
-    await user.type(screen.getByLabelText("New planned amount for Dining and takeaways"), "700");
+    await user.type(screen.getByLabelText("New planned amount for Dining out"), "700");
 
-    await user.click(
-      screen.getByRole("button", { name: "Add Dining and takeaways to the standing plan" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Add Dining out to the standing plan" }));
 
     expect(screen.getByText(/could not confirm whether the plan was saved/)).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Add Dining and takeaways to the standing plan" }),
+      screen.getByRole("button", { name: "Add Dining out to the standing plan" }),
     ).toBeDisabled();
 
     actions.read.mockResolvedValue({ ok: true, message: "Current plan loaded.", value: plan });
     await user.click(screen.getByRole("button", { name: "Reload current plan" }));
     expect(
-      screen.getByRole("button", { name: "Add Dining and takeaways to the standing plan" }),
+      screen.getByRole("button", { name: "Add Dining out to the standing plan" }),
     ).toBeEnabled();
   });
 
@@ -922,7 +910,7 @@ describe("Overview Budgets section", () => {
     await user.click(screen.getByRole("button", { name: "Save changed amounts" }));
 
     const addButton = screen.getByRole("button", {
-      name: "Add Dining and takeaways to the standing plan",
+      name: "Add Dining out to the standing plan",
     });
     expect(addButton).toBeDisabled();
     expect(actions.save).toHaveBeenCalledTimes(1);
@@ -946,10 +934,8 @@ describe("Overview Budgets section", () => {
           resolveAdd = resolve;
         }) as never,
     );
-    await user.type(screen.getByLabelText("New planned amount for Dining and takeaways"), "700");
-    await user.click(
-      screen.getByRole("button", { name: "Add Dining and takeaways to the standing plan" }),
-    );
+    await user.type(screen.getByLabelText("New planned amount for Dining out"), "700");
+    await user.click(screen.getByRole("button", { name: "Add Dining out to the standing plan" }));
 
     const saveButton = screen.getByRole("button", { name: "Save changed amounts" });
     expect(saveButton).toBeDisabled();
@@ -966,13 +952,11 @@ describe("Overview Budgets section", () => {
     renderSection(budgetReport());
     await user.click(screen.getByRole("button", { name: "Edit plan" }));
     actions.save.mockRejectedValue(new Error("network down"));
-    await user.type(screen.getByLabelText("New planned amount for Dining and takeaways"), "700");
-    await user.click(
-      screen.getByRole("button", { name: "Add Dining and takeaways to the standing plan" }),
-    );
+    await user.type(screen.getByLabelText("New planned amount for Dining out"), "700");
+    await user.click(screen.getByRole("button", { name: "Add Dining out to the standing plan" }));
 
     const addButton = screen.getByRole("button", {
-      name: "Add Dining and takeaways to the standing plan",
+      name: "Add Dining out to the standing plan",
     });
     expect(screen.getByText(/could not confirm whether the plan was saved/)).toBeInTheDocument();
     expect(addButton).toBeDisabled();
@@ -982,7 +966,7 @@ describe("Overview Budgets section", () => {
     await user.click(screen.getByRole("button", { name: "Reload current plan" }));
     expect(await screen.findByText("Current plan reloaded.")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Add Dining and takeaways to the standing plan" }),
+      screen.getByRole("button", { name: "Add Dining out to the standing plan" }),
     ).toBeEnabled();
     expect(screen.getByRole("button", { name: "Save changed amounts" })).toBeEnabled();
   });

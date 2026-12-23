@@ -304,6 +304,24 @@ describe("finance server actions", () => {
     expect(createCategory).not.toHaveBeenCalled();
   });
 
+  it("creates a category and returns the created value", async () => {
+    signedIn();
+    vi.mocked(createCategory).mockResolvedValue({ ok: true, value: category });
+
+    const result = await createCategoryAction(form({ display_name: "Pet care", kind: "Expense" }));
+
+    expect(createCategory).toHaveBeenCalledWith("backend-token", {
+      display_name: "Pet care",
+      kind: "Expense",
+    });
+    expect(result).toEqual({
+      ok: true,
+      message: "Category created.",
+      value: category,
+    });
+    expect(revalidatePath).toHaveBeenCalledWith("/settings");
+  });
+
   it("loads the category plan impact without revalidating", async () => {
     signedIn();
     const categoryId = "11111111-1111-4111-8111-111111111111";

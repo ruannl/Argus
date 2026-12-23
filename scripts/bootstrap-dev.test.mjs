@@ -87,6 +87,8 @@ test("bootstrap writes runtime-only backend/.env and delivers secrets per child"
   const backendEnv = fs.readFileSync(path.join(root, "backend", ".env"), "utf8");
   const maintenanceEnv = fs.readFileSync(path.join(root, "backend", ".env.maintenance"), "utf8");
   assert.match(backendEnv, /ARGUS_DATABASE_URL=postgres:\/\/argus_runtime:/);
+  assert.match(backendEnv, /ARGUS_RESEND_API_KEY=dev-placeholder-key-not-for-production/);
+  assert.match(backendEnv, /ARGUS_DEV_MAIL_OUTBOX=\.dev-mail\/outbox\.jsonl/);
   assert.doesNotMatch(backendEnv, /ARGUS_TEST_DATABASE_URL|ARGUS_MAINTENANCE_DATABASE_URL/);
   assert.equal(fs.existsSync(path.join(root, "backend", ".env.test")), false);
   assert.equal(calls.some((call) => call.options.input?.includes("argus_test")), false);
@@ -138,6 +140,37 @@ test("bootstrap preserves existing runtime and maintenance values on a re-run", 
     fs.readFileSync(path.join(root, "backend", ".env.maintenance"), "utf8"),
     /ARGUS_DATABASE_URL=postgres:\/\/argus_migrator:existing@/,
   );
+});
+
+test("bootstrap leaves the local outbox off when a real Resend key is already configured", () => {
+  const root = makeRoot();
+  fs.writeFileSync(
+    path.join(root, "backend", ".env"),
+    "ARGUS_DATABASE_URL=postgres://argus_runtime:existing@127.0.0.1:55432/argus_bootstrap_t10?search_path=public\n" +
+      "ARGUS_RESEND_API_KEY=re_real_key_1234567890\n",
+  );
+  fs.writeFileSync(
+    path.join(root, "backend", ".env.maintenance"),
+    "ARGUS_DATABASE_URL=postgres://argus_migrator:existing@127.0.0.1:55432/argus_bootstrap_t10?search_path=public\n",
+  );
+  const { spawn } = makeSpawn({ roleExists: true });
+  const result = runBootstrap({
+    spawnSync: spawn,
+    root,
+    env: {
+      ARGUS_DATABASE_URL: ADMIN_URL,
+      ARGUS_TEST_DATABASE_URL: TEST_URL,
+      ARGUS_DOCKER_CONTAINER: "argus_pg16_t10",
+    },
+    log: () => {},
+    output: () => {},
+    error: () => {},
+  });
+
+  assert.equal(result.ok, true);
+  const backendEnv = fs.readFileSync(path.join(root, "backend", ".env"), "utf8");
+  assert.match(backendEnv, /ARGUS_RESEND_API_KEY=re_real_key_1234567890/);
+  assert.doesNotMatch(backendEnv, /ARGUS_DEV_MAIL_OUTBOX=/);
 });
 
 test("bootstrap blocks a legacy runtime .env that still carries the test URL", () => {

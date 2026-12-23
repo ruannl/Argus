@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { goalDetailHref, goalHref, goalLoginPath, parseGoalReturnPath } from "@/lib/goal-return";
+import {
+  goalDetailHref,
+  goalHref,
+  goalLoginPath,
+  loginPath,
+  parseGoalReturnPath,
+  parseReturnPath,
+  parseReviewReturnPath,
+} from "@/lib/goal-return";
 
 const recover = "11111111-1111-4111-8111-111111111111";
 const goalId = "22222222-2222-4222-8222-222222222222";
@@ -102,5 +110,56 @@ describe("goal return links", () => {
     );
     expect(goalLoginPath("/transactions", "?page=2")).toBe("/login");
     expect(goalLoginPath("/goals", "?name=private")).toBe("/login");
+  });
+});
+
+const reviewId = "55555555-5555-4555-8555-555555555555";
+
+describe("import review return links", () => {
+  it("keeps a same-origin review link and canonicalizes its view options", () => {
+    expect(parseReviewReturnPath(`/imports/review/${reviewId}`)).toBe(
+      `/imports/review/${reviewId}`,
+    );
+    expect(
+      parseReviewReturnPath(
+        `/imports/review/${reviewId.toUpperCase()}?untagged=true&repeats=file&duplicates=possible&sort_direction=desc&page_size=100&page=2`,
+      ),
+    ).toBe(
+      `/imports/review/${reviewId}?page=2&page_size=100&sort_direction=desc&duplicates=possible&repeats=file&untagged=true`,
+    );
+    expect(loginPath(`/imports/review/${reviewId}`, "?page=2&page_size=50")).toBe(
+      `/login?returnTo=${encodeURIComponent(`/imports/review/${reviewId}?page=2&page_size=50`)}`,
+    );
+    expect(loginPath("/goals", "")).toBe("/login?returnTo=%2Fgoals");
+    expect(loginPath("/imports", "")).toBe("/login");
+    expect(parseReturnPath("/goals")).toBe("/goals");
+    expect(parseReturnPath(`/imports/review/${reviewId}`)).toBe(`/imports/review/${reviewId}`);
+  });
+
+  it("rejects external, repeated, malformed and private review links", () => {
+    for (const value of [
+      null,
+      undefined,
+      "",
+      `https://evil.test/imports/review/${reviewId}`,
+      `//evil.test/imports/review/${reviewId}`,
+      `/imports/review/not-a-uuid`,
+      `/imports/review/${reviewId}/extra`,
+      `/imports/review/${reviewId}?page=0`,
+      `/imports/review/${reviewId}?page=01`,
+      `/imports/review/${reviewId}?page=${"1".repeat(8)}`,
+      `/imports/review/${reviewId}?page=1&page=2`,
+      `/imports/review/${reviewId}?page_size=1000`,
+      `/imports/review/${reviewId}?sort_direction=sideways`,
+      `/imports/review/${reviewId}?duplicates=all`,
+      `/imports/review/${reviewId}?repeats=true`,
+      `/imports/review/${reviewId}?untagged=false`,
+      `/imports/review/${reviewId}?name=private`,
+      `/imports/review/${reviewId}#fragment`,
+      `/imports/review/${reviewId}?page=1@evil.test`,
+      `/imports/review/${reviewId}\\..\\admin`,
+    ]) {
+      expect(parseReviewReturnPath(value)).toBeNull();
+    }
   });
 });

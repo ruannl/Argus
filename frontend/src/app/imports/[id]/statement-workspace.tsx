@@ -197,7 +197,8 @@ export default function StatementWorkspace({ detail }: StatementWorkspaceProps) 
           </p>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-warning-ink">
             Confirmed salary-cycle dates are independent reporting metadata and remain after source
-            deletion. Manage those dates separately in Overview → Salary cycles.
+            deletion. Manage those dates separately from the Manage salary cycles link in the
+            Overview period controls.
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <button
@@ -255,6 +256,7 @@ export default function StatementWorkspace({ detail }: StatementWorkspaceProps) 
                   <Link
                     className="mt-1 inline-block text-xs font-semibold text-ink underline underline-offset-4"
                     href={`/transactions/${row.id}`}
+                    prefetch={false}
                   >
                     Open transaction detail
                   </Link>

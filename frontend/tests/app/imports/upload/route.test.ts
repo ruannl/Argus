@@ -12,6 +12,7 @@ vi.mock("@/lib/server/backend-client", () => ({
 import { POST } from "@/app/imports/upload/route";
 import { auth } from "@/auth";
 import { inspectImportFile, prepareImportReview } from "@/lib/server/backend-client";
+import { observationSink } from "../../../lib/server/operational-health/test-sink";
 
 const origin = "http://frontend.test";
 const accountId = "00000000-0000-0000-0000-000000000001";
@@ -94,6 +95,30 @@ describe("import upload route", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it("does not turn a successful first leg or a busy upload into a commit observation", async () => {
+    const sink = observationSink();
+    try {
+      vi.mocked(inspectImportFile)
+        .mockResolvedValueOnce({ ok: true, value: inspectResult() })
+        .mockResolvedValueOnce({ ok: false, kind: "rate_limited" });
+      const options = { financial_account_id: accountId, source_kind: "fnb" };
+      expect((await POST(uploadRequest(options))).status).toBe(200);
+      expect((await POST(uploadRequest(options))).status).toBe(429);
+      expect(sink.events).toMatchObject([
+        { operation: "route.imports.upload", outcome: "success", status: 200 },
+        {
+          operation: "route.imports.upload",
+          outcome: "expected_refusal",
+          status: 429,
+          failure_category: "rate_limit",
+        },
+      ]);
+      expect(JSON.stringify(sink.events)).not.toContain(accountId);
+    } finally {
+      sink.restore();
+    }
   });
 
   it("rejects a missing or foreign origin before reading auth", async () => {

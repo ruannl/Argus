@@ -1,6 +1,9 @@
 "use server";
 
 import "server-only";
+import { markOperationFailure, observeOperation } from "./operational-health/observations";
+
+import { MAX_ACCOUNT_FILTERS } from "@/lib/reporting-state";
 
 import { revalidatePath } from "next/cache";
 
@@ -97,6 +100,7 @@ function validFilters(value: unknown): value is TransactionFilters {
     "start_date",
     "end_date",
     "financial_account_id",
+    "financial_account_ids",
     "statement_import_id",
     "category_id",
     "merchant_tag",
@@ -134,6 +138,25 @@ function validFilters(value: unknown): value is TransactionFilters {
   }
   for (const key of ["financial_account_id", "statement_import_id", "category_id"]) {
     if (filters[key] !== undefined && !isUuid(filters[key])) {
+      return false;
+    }
+  }
+  if (filters.financial_account_id !== undefined && filters.financial_account_ids !== undefined) {
+    return false;
+  }
+  if (filters.financial_account_ids !== undefined) {
+    const accountIds = filters.financial_account_ids;
+    if (
+      !Array.isArray(accountIds) ||
+      accountIds.length === 0 ||
+      accountIds.length > MAX_ACCOUNT_FILTERS
+    ) {
+      return false;
+    }
+    if (
+      accountIds.some((id) => !isUuid(id)) ||
+      new Set(accountIds.map((id) => id.toLowerCase())).size !== accountIds.length
+    ) {
       return false;
     }
   }
@@ -183,12 +206,17 @@ function validFilters(value: unknown): value is TransactionFilters {
 }
 
 function normalizedFilters(filters: TransactionFilters): TransactionFilters {
-  if (!filters.excluded_category_ids?.length) {
+  if (!filters.excluded_category_ids?.length && !filters.financial_account_ids?.length) {
     return filters;
   }
   return {
     ...filters,
-    excluded_category_ids: [...filters.excluded_category_ids].sort(),
+    ...(filters.excluded_category_ids?.length
+      ? { excluded_category_ids: [...filters.excluded_category_ids].sort() }
+      : {}),
+    ...(filters.financial_account_ids?.length
+      ? { financial_account_ids: [...filters.financial_account_ids].sort() }
+      : {}),
   };
 }
 
@@ -295,6 +323,7 @@ async function sessionToken(): Promise<string | null> {
   try {
     return (await auth())?.user?.backendToken ?? null;
   } catch {
+    markOperationFailure();
     return null;
   }
 }
@@ -316,59 +345,65 @@ function revalidateWorkspace(transactionId?: string) {
 export async function queryTransactionsAction(
   query: TransactionQuery,
 ): Promise<TransactionActionResult<TransactionPage>> {
-  if (!validQuery(query)) {
-    return failure("invalid_request");
-  }
-  const token = await sessionToken();
-  if (!token) {
-    return failure("unauthorized");
-  }
-  try {
-    const normalizedQuery: TransactionQuery = {
-      ...query,
-      ...(query.filters ? { filters: normalizedFilters(query.filters) } : {}),
-    };
-    const result = await queryTransactions(token, normalizedQuery);
-    return result.ok ? result : fromFailure(result);
-  } catch {
-    return failure("unavailable");
-  }
+  return observeOperation("action.transactions.query", async () => {
+    if (!validQuery(query)) {
+      return failure("invalid_request");
+    }
+    const token = await sessionToken();
+    if (!token) {
+      return failure("unauthorized");
+    }
+    try {
+      const normalizedQuery: TransactionQuery = {
+        ...query,
+        ...(query.filters ? { filters: normalizedFilters(query.filters) } : {}),
+      };
+      const result = await queryTransactions(token, normalizedQuery);
+      return result.ok ? result : fromFailure(result);
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function loadTransactionAction(
   id: string,
 ): Promise<TransactionActionResult<TransactionDetail>> {
-  if (!isUuid(id)) {
-    return failure("not_found");
-  }
-  const token = await sessionToken();
-  if (!token) {
-    return failure("unauthorized");
-  }
-  try {
-    const result = await getTransaction(token, id);
-    return result.ok ? result : fromFailure(result);
-  } catch {
-    return failure("unavailable");
-  }
+  return observeOperation("action.transactions.load", async () => {
+    if (!isUuid(id)) {
+      return failure("not_found");
+    }
+    const token = await sessionToken();
+    if (!token) {
+      return failure("unauthorized");
+    }
+    try {
+      const result = await getTransaction(token, id);
+      return result.ok ? result : fromFailure(result);
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function loadOperationAction(
   operationId: string,
 ): Promise<TransactionActionResult<TransactionOperation>> {
-  if (!isUuid(operationId)) {
-    return failure("invalid_request");
-  }
-  const token = await sessionToken();
-  if (!token) {
-    return failure("unauthorized");
-  }
-  try {
-    const result = await getTransactionOperation(token, operationId);
-    return result.ok ? result : fromFailure(result);
-  } catch {
-    return failure("unavailable");
-  }
+  return observeOperation("action.transactions.load_operation", async () => {
+    if (!isUuid(operationId)) {
+      return failure("invalid_request");
+    }
+    const token = await sessionToken();
+    if (!token) {
+      return failure("unauthorized");
+    }
+    try {
+      const result = await getTransactionOperation(token, operationId);
+      return result.ok ? result : fromFailure(result);
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 // --- Writes ----------------------------------------------------------------
@@ -379,96 +414,100 @@ export async function saveTransactionAction(input: {
   changes: TransactionChanges;
   confirm?: boolean;
 }): Promise<TransactionActionResult<TransactionMutationResult>> {
-  if (
-    typeof input !== "object" ||
-    input === null ||
-    !isUuid(input.id) ||
-    !Number.isInteger(input.expected_version) ||
-    input.expected_version < 1 ||
-    !validChanges(input.changes) ||
-    (input.changes.is_hidden_by_user !== undefined && input.confirm !== true)
-  ) {
-    return failure("invalid_request");
-  }
-  const token = await sessionToken();
-  if (!token) {
-    return failure("unauthorized");
-  }
-  try {
-    const result = await patchTransaction(token, input.id, {
-      expected_version: input.expected_version,
-      changes: input.changes,
-      confirm: input.confirm,
-    });
-    if (!result.ok) {
-      return fromFailure(result);
+  return observeOperation("action.transactions.save", async () => {
+    if (
+      typeof input !== "object" ||
+      input === null ||
+      !isUuid(input.id) ||
+      !Number.isInteger(input.expected_version) ||
+      input.expected_version < 1 ||
+      !validChanges(input.changes) ||
+      (input.changes.is_hidden_by_user !== undefined && input.confirm !== true)
+    ) {
+      return failure("invalid_request");
     }
-    revalidateWorkspace(input.id);
-    return result;
-  } catch {
-    return failure("unavailable");
-  }
+    const token = await sessionToken();
+    if (!token) {
+      return failure("unauthorized");
+    }
+    try {
+      const result = await patchTransaction(token, input.id, {
+        expected_version: input.expected_version,
+        changes: input.changes,
+        confirm: input.confirm,
+      });
+      if (!result.ok) {
+        return fromFailure(result);
+      }
+      revalidateWorkspace(input.id);
+      return result;
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function prepareTransactionsAction(
   input: TransactionPrepareInput,
 ): Promise<TransactionActionResult<TransactionPrepareResult>> {
-  if (
-    typeof input !== "object" ||
-    input === null ||
-    !isUuid(input.operation_id) ||
-    !validChanges(input.changes) ||
-    typeof input.selection !== "object" ||
-    input.selection === null
-  ) {
-    return failure("invalid_request");
-  }
-
-  const selection = input.selection;
-  if (selection.mode === "explicit") {
+  return observeOperation("action.transactions.prepare", async () => {
     if (
-      !Array.isArray(selection.transactions) ||
-      selection.transactions.length === 0 ||
-      selection.transactions.length > 1000 ||
-      selection.transactions.some(
-        (member) =>
-          !isUuid(member.id) ||
-          !Number.isInteger(member.expected_version) ||
-          member.expected_version < 1,
-      ) ||
-      new Set(selection.transactions.map((member) => member.id)).size !==
-        selection.transactions.length
+      typeof input !== "object" ||
+      input === null ||
+      !isUuid(input.operation_id) ||
+      !validChanges(input.changes) ||
+      typeof input.selection !== "object" ||
+      input.selection === null
     ) {
       return failure("invalid_request");
     }
-  } else if (selection.mode === "all_matching") {
-    if (!validFilters(selection.filters)) {
+
+    const selection = input.selection;
+    if (selection.mode === "explicit") {
+      if (
+        !Array.isArray(selection.transactions) ||
+        selection.transactions.length === 0 ||
+        selection.transactions.length > 1000 ||
+        selection.transactions.some(
+          (member) =>
+            !isUuid(member.id) ||
+            !Number.isInteger(member.expected_version) ||
+            member.expected_version < 1,
+        ) ||
+        new Set(selection.transactions.map((member) => member.id)).size !==
+          selection.transactions.length
+      ) {
+        return failure("invalid_request");
+      }
+    } else if (selection.mode === "all_matching") {
+      if (!validFilters(selection.filters)) {
+        return failure("invalid_request");
+      }
+    } else {
       return failure("invalid_request");
     }
-  } else {
-    return failure("invalid_request");
-  }
 
-  const token = await sessionToken();
-  if (!token) {
-    return failure("unauthorized");
-  }
-  try {
-    const normalizedInput: TransactionPrepareInput =
-      input.selection.mode === "all_matching"
-        ? {
-            ...input,
-            selection: {
-              mode: "all_matching",
-              filters: normalizedFilters(input.selection.filters),
-            },
-          }
-        : input;
-    const result = await prepareTransactionOperation(token, normalizedInput);
-    return result.ok ? result : fromFailure(result);
-  } catch {
-    return failure("unavailable");
-  }
+    const token = await sessionToken();
+    if (!token) {
+      return failure("unauthorized");
+    }
+    try {
+      const normalizedInput: TransactionPrepareInput =
+        input.selection.mode === "all_matching"
+          ? {
+              ...input,
+              selection: {
+                mode: "all_matching",
+                filters: normalizedFilters(input.selection.filters),
+              },
+            }
+          : input;
+      const result = await prepareTransactionOperation(token, normalizedInput);
+      return result.ok ? result : fromFailure(result);
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function applyOperationAction(
@@ -476,53 +515,57 @@ export async function applyOperationAction(
   confirmationHash: string,
   expectedSelectedCount: number,
 ): Promise<TransactionActionResult<TransactionApplyResult>> {
-  if (
-    !isUuid(operationId) ||
-    typeof confirmationHash !== "string" ||
-    confirmationHash.length === 0 ||
-    confirmationHash.length > 256 ||
-    !Number.isInteger(expectedSelectedCount) ||
-    expectedSelectedCount < 1
-  ) {
-    return failure("invalid_request");
-  }
-  const token = await sessionToken();
-  if (!token) {
-    return failure("unauthorized");
-  }
-  try {
-    const result = await applyTransactionOperation(
-      token,
-      operationId,
-      confirmationHash,
-      expectedSelectedCount,
-    );
-    if (!result.ok) {
-      return fromFailure(result);
+  return observeOperation("action.transactions.apply", async () => {
+    if (
+      !isUuid(operationId) ||
+      typeof confirmationHash !== "string" ||
+      confirmationHash.length === 0 ||
+      confirmationHash.length > 256 ||
+      !Number.isInteger(expectedSelectedCount) ||
+      expectedSelectedCount < 1
+    ) {
+      return failure("invalid_request");
     }
-    revalidateWorkspace();
-    return result;
-  } catch {
-    return failure("unavailable");
-  }
+    const token = await sessionToken();
+    if (!token) {
+      return failure("unauthorized");
+    }
+    try {
+      const result = await applyTransactionOperation(
+        token,
+        operationId,
+        confirmationHash,
+        expectedSelectedCount,
+      );
+      if (!result.ok) {
+        return fromFailure(result);
+      }
+      revalidateWorkspace();
+      return result;
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function abandonOperationAction(
   operationId: string,
 ): Promise<TransactionActionResult<TransactionApplyResult>> {
-  if (!isUuid(operationId)) {
-    return failure("invalid_request");
-  }
-  const token = await sessionToken();
-  if (!token) {
-    return failure("unauthorized");
-  }
-  try {
-    const result = await abandonTransactionOperation(token, operationId);
-    return result.ok ? result : fromFailure(result);
-  } catch {
-    return failure("unavailable");
-  }
+  return observeOperation("action.transactions.abandon", async () => {
+    if (!isUuid(operationId)) {
+      return failure("invalid_request");
+    }
+    const token = await sessionToken();
+    if (!token) {
+      return failure("unauthorized");
+    }
+    try {
+      const result = await abandonTransactionOperation(token, operationId);
+      return result.ok ? result : fromFailure(result);
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 // Exported for the workspace's typed helpers.

@@ -71,7 +71,7 @@ const detail = {
     },
   ],
   page: 1,
-  page_size: 50,
+  page_size: 200,
   expected_transaction_count: 2,
 };
 
@@ -106,6 +106,7 @@ describe("statement detail page", () => {
     expect(screen.getByText("Woolworths")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Hide statement" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Delete statement…" })).toBeInTheDocument();
+    expect(getImportStatement).toHaveBeenCalledWith("backend-token", "statement-id", 1, 200);
 
     const nav = screen.getByRole("navigation", { name: "Workspace" });
     expect(within(nav).getByRole("link", { name: "Imports" })).toHaveAttribute(

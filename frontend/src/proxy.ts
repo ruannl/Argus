@@ -11,7 +11,7 @@ import {
   takeDeliveredToken,
 } from "@/lib/account-token";
 import { deliveryIdForToken } from "@/lib/account-token-delivery";
-import { goalLoginPath } from "@/lib/goal-return";
+import { loginPath } from "@/lib/goal-return";
 
 export default auth((request) => {
   // Verification and reset links arrive once, in the query string. Move the
@@ -47,7 +47,7 @@ export default auth((request) => {
 
   if (!request.auth?.user) {
     return NextResponse.redirect(
-      new URL(goalLoginPath(request.nextUrl.pathname, request.nextUrl.search), request.url),
+      new URL(loginPath(request.nextUrl.pathname, request.nextUrl.search), request.url),
     );
   }
 

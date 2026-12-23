@@ -417,3 +417,28 @@ describe("category trend period comparison", () => {
     expect(screen.getByText("vs 1–15 Feb 2024", { exact: true })).toBeVisible();
   });
 });
+
+describe("category trend amount axis", () => {
+  it("labels the zero-based amount axis and draws three dashed gridlines", () => {
+    mount(comparisonFixture());
+
+    const labels = Array.from(document.querySelectorAll(".chart-axis-label")).map(
+      (node) => node.textContent,
+    );
+    expect(labels).toEqual(["R 1 000.00", "R 500.00", "R 0.00"]);
+    expect(document.querySelectorAll(".chart-axis-line")).toHaveLength(3);
+  });
+
+  it("formats the midpoint from exact cents without Number rounding", () => {
+    const trend = comparisonFixture();
+    trend.categories[0].months[3].amount = "100.01";
+    trend.categories[0].months[4].amount = "0.00";
+    trend.categories[0].months[5].amount = "0.00";
+    mount(trend);
+
+    const labels = Array.from(document.querySelectorAll(".chart-axis-label")).map(
+      (node) => node.textContent,
+    );
+    expect(labels).toEqual(["R 100.01", "R 50.01", "R 0.00"]);
+  });
+});

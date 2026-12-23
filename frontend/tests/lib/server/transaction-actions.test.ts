@@ -69,6 +69,7 @@ const page = {
     excluded: { count: 0, money_in: "0.00", money_out: "0.00", absolute: "0.00" },
   },
   suggestions: [],
+  transaction_health: { total: 0, attention: 0, unconfirmed: 0, uncategorised: 0 },
 };
 
 const operationId = "11111111-1111-1111-1111-111111111111";

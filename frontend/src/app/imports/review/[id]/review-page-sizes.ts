@@ -1,4 +1,5 @@
-/** Row counts offered by the import review table. */
-export const REVIEW_PAGE_SIZES = [25, 50, 100, 150, 200] as const;
-
-export const DEFAULT_REVIEW_PAGE_SIZE = 50;
+/** Re-exports the shared review page sizes for the import review route. */
+export {
+  DEFAULT_IMPORT_REVIEW_PAGE_SIZE as DEFAULT_REVIEW_PAGE_SIZE,
+  IMPORT_REVIEW_PAGE_SIZES as REVIEW_PAGE_SIZES,
+} from "@/lib/import-review-view";

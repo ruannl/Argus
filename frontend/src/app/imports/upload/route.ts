@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { inspectImportFile, prepareImportReview } from "@/lib/server/backend-client";
 import type { ImportParseOptions } from "@/lib/server/backend-client";
+import { markOperation, observeOperation } from "@/lib/server/operational-health/observations";
 
 export const runtime = "nodejs";
 
@@ -190,6 +191,10 @@ function parseMultipart(
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
+  return observeOperation("route.imports.upload", () => upload(request));
+}
+
+async function upload(request: Request): Promise<NextResponse> {
   const expectedOrigin = process.env.ARGUS_FRONTEND_URL;
   const origin = request.headers.get("origin");
   if (!expectedOrigin || origin !== expectedOrigin) {
@@ -240,6 +245,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       : await prepareImportReview(token, bytes, options, "statement.bin", request.signal);
 
   if (!result.ok) {
+    if (request.signal.aborted) markOperation({ outcome: "cancelled" });
     return response(
       {
         error: result.kind,

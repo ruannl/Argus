@@ -165,6 +165,137 @@
 > replaces the words "on the Overview" in the planning-surface amendment above;
 > the plan's behaviour, its comparison rules and every exclusion there remain in
 > force.
+>
+> **Default-category amendment (2026-12-20, operator-directed; superseded by the 2026-12-22 revision amendment below):** New
+> workspaces seed a standardized set of 18 default categories plus the system
+> `Uncategorised` bucket: Expense `Groceries`, `Dining out`, `Transport`,
+> `Housing`, `Utilities`, `Health`, `Insurance`, `Education`, `Shopping`,
+> `Entertainment`, `Subscriptions`, `Travel`, `Fees and charges`, and
+> `Other expenses`; Income `Salary` and `Other income`; Transfer `Transfers`;
+> Excluded `Excluded`. This replaces the earlier overlapping housing categories
+> (`Housing and rent`, `Home loan`, `Levies`) with `Housing`, renames
+> `Dining and takeaways` to `Dining out` and `Education and school fees` to
+> `Education`, and adds `Insurance`. Existing seeded workspaces are upgraded
+> once by the default-category backfill migration: untouched defaults are
+> renamed or merged as above (`Housing and rent`, `Home loan` and `Levies`
+> become `Housing`, carrying transactions, merchant aliases, pending review
+> selections, planned amounts and group memberships), untouched defaults take
+> the new order, and `Insurance` is added. Categories the customer renamed,
+> changed kind, archived or deleted are left alone, and a rename or merge is
+> skipped when its target name is already taken. The authenticated Overview
+> also shows a getting-started checklist until the workspace has an active
+> account and imported transactions, with links to add an account, import a
+> statement, and review categories and tags.
+>
+> **Default-category revision and suggested-groups amendment (2026-12-22,
+> operator-directed):** New workspaces seed 30 default categories plus the
+> system `Uncategorised` bucket: Expense `Rent / bond repayment`,
+> `Rates and taxes`, `Levies`, `Utilities`, `Home maintenance`, `Fuel`,
+> `Public transport and rides`, `Vehicle maintenance`, `Parking and tolls`,
+> `Medical aid`, `Medical insurance`, `Medical expenses`,
+> `Short-term insurance`, `Life and funeral cover`, `Groceries`,
+> `Dining out`, `Clothing`, `Personal care`, `Household goods`, `Education`,
+> `Entertainment`, `Subscriptions`, `Travel`, `Gifts and donations`,
+> `Bank fees and charges`, and `Other expenses`; Income `Salary` and
+> `Other income`; Transfer `Transfers`; Excluded `Excluded`. New workspaces
+> also seed the worked-example expense group `Housing` containing
+> `Rent / bond repayment`, `Rates and taxes`, `Levies`, `Utilities`, and
+> `Home maintenance`. Settings offers opt-in suggested expense groups
+> `Transport`, `Health`, `Insurance`, `Everyday`, and `Admin` covering the
+> remaining Expense defaults, each with its own Add action. Adding a suggested
+> group creates that group atomically and assigns only active default Expense
+> categories with matching names that are not already in a group; existing
+> groups and customized, archived, grouped, or renamed categories are left
+> alone. The default-category
+> revision migration updates existing seeded workspaces: untouched defaults
+> with a direct replacement are renamed in place (preserving ids and
+> references), missing new defaults are added when their name is free,
+> untouched obsolete defaults are archived in place (preserving references),
+> and `Housing` is seeded only where no group with that name already exists.
+> Categories the customer renamed, changed kind, or archived are left alone,
+> and a rename is skipped when its target name is already taken.
+>
+> **Default-category additions amendment (2026-12-22, operator-requested
+> additions):** The default-category revision above is extended with seven
+> categories: Expense `Internet`, `Phone / mobile`, `Home security`,
+> `Childcare`, `Pets`, and `Debt repayments`, and Transfer
+> `Savings and investments`, making 37 default categories plus the system
+> `Uncategorised` bucket. The seeded `Housing` worked-example group and its
+> members are unchanged. Settings suggested expense groups are `Transport`,
+> `Health`, `Insurance`, `Connectivity`, `Everyday`, and `Admin`;
+> `Connectivity` contains `Internet` and `Phone / mobile`, `Everyday` also
+> contains `Childcare`, `Pets`, and `Home security`, and `Admin` also contains
+> `Debt repayments`. `Savings and investments` is a Transfer category and is
+> not part of an expense group. Migration `0020_default_category_additions`
+> adds missing new defaults to existing seeded workspaces when the name is
+> free, updates the display order of untouched active defaults, and leaves
+> renamed, kind-changed, archived, custom, or already-grouped categories,
+> existing groups, and their memberships unchanged.
+>
+> **Suggested retailer-tag amendment (2026-12-22, operator-directed):** The
+> Settings Tags tab offers an opt-in Suggested tags section listing Checkers,
+> Shoprite, Pick n Pay, Woolworths, Spar, Boxer, Clicks, Dis-Chem, Takealot,
+> and Makro. Each suggested tag has its own Add action using ordinary tag
+> creation; existing tag names are skipped, no tags are seeded automatically,
+> and added tags remain editable, archivable and deletable like any other
+> tag.
+>
+> **Suggestion-evidence amendment (2026-12-22, operator-directed):** Suggested
+> tags and suggested categories show their supporting evidence instead of a
+> numeric accuracy percentage: alias match, prior history with the matching
+> count out of similar transactions, an exact tag-name match in the
+> description, or a partial tag-name match in the description. Prepared import
+> reviews store the evidence with their suggestions so later alias or history
+> changes do not rewrite an already-prepared review; refresh recalculates it.
+> Evidence is advisory and never applies a suggestion automatically.
+>
+> **Import-review description-filter amendment (2026-12-22,
+> operator-directed):** The import review can narrow rows to those whose
+> description contains a case-insensitive literal substring, so the customer
+> can find similar entries and classify them together. The filter text is
+> private financial source text: it never enters URLs, logs, browser storage
+> or telemetry, travels only in a bounded POST request body, and is discarded
+> when the page reloads. Filtering is read-only and changes no decision,
+> validation, duplicate, count or commit semantics.
+>
+> **Review category-creation and merchant-family suggestion amendment
+> (2026-12-22, operator-directed):** The import review Category column can
+> create a new active category (name and kind) and assign it to that row
+> immediately, alongside the existing tag creation form; the created category
+> is an ordinary category editable in Settings. Category suggestions still use
+> explicit aliases and the customer's confirmed category history, with the
+> exact merchant key first. When the exact key has no category, the customer's
+> confirmed categories for a similar merchant family (the same significant
+> leading merchant token, or a compound brand suffix such as Spar/SuperSpar,
+> excluding generic banking words) can supply an advisory history suggestion
+> with its matching counts. The most frequent category wins with deterministic
+> ties. Suggestions are never applied automatically, unconfirmed categories
+> never feed history, and there is no cross-customer learning or global
+> merchant dictionary.
+>
+> **Import-review classification layout amendment (2026-12-22,
+> operator-directed):** The import review removes the standalone Quick
+> category panel, its row-selection column and the row-level quick chooser.
+> The table keeps compact summaries in the Tags and Category columns, while
+> the full tag suggestions, category selection, Clear/Restore controls and
+> inline tag/category creation live in an expanded Classify panel for each
+> row. When no tag or category is selected and a suggestion applies, the
+> summary replaces the None or Uncategorised placeholder with a direct Use
+> action; Classify remains available on every row. Suggestions remain advisory
+> and row-scoped; there is no bulk category assignment in import review.
+>
+> **Same-review category suggestion amendment (2026-12-22,
+> operator-directed):** While an import review is open, an explicit category
+> saved on one categorisable row may be offered as a temporary advisory
+> suggestion for another untouched row in the same review that matches the
+> same merchant family (exact merchant key, leading token, or compound suffix
+> such as Spar/SuperSpar). It is shown separately from confirmed-history
+> suggestions, is never preselected or applied automatically, and requires an
+> explicit Use action. Untouched defaults, cleared, skipped, invalid and
+> archived choices do not feed it, conflicting choices produce no suggestion,
+> and the hint is not durable history until the import is committed. Explicit
+> review choices still commit as confirmed categories and feed later
+> suggestions.
 
 ## 1. Executive summary
 
@@ -631,7 +762,7 @@ On small screens, the same four destinations must remain reachable. Tables shoul
 
 ### 6.5 Categories, merchant tags, and categorisation
 
-- **CAT-1:** Argus seeds a default category set on first use and provides a system Uncategorised bucket. The set includes Groceries, Dining and takeaways, Transport, Housing and rent, Home loan, Levies, Utilities, Health, Education and school fees, Shopping, Entertainment, Subscriptions, Fees and charges, Travel, Other expenses, Salary, Other income, Transfers, and Excluded. Default categories can be renamed or archived; Uncategorised is a system concept and cannot be deleted.
+- **CAT-1:** Argus seeds a default category set on first use and provides a system Uncategorised bucket. Under the 2026-12-22 default-category revision and additions amendments, the set is Rent / bond repayment, Rates and taxes, Levies, Utilities, Home maintenance, Internet, Phone / mobile, Home security, Fuel, Public transport and rides, Vehicle maintenance, Parking and tolls, Medical aid, Medical insurance, Medical expenses, Short-term insurance, Life and funeral cover, Groceries, Dining out, Clothing, Personal care, Household goods, Childcare, Pets, Education, Entertainment, Subscriptions, Travel, Gifts and donations, Debt repayments, Bank fees and charges, Other expenses, Salary, Other income, Transfers, Savings and investments, and Excluded. New workspaces seed `Housing` as the worked-example expense group containing Rent / bond repayment, Rates and taxes, Levies, Utilities, and Home maintenance, and Settings offers opt-in suggested groups Transport, Health, Insurance, Connectivity, Everyday, and Admin that each add one group and assign only matching active default Expense categories not already grouped while leaving existing groups and customized categories alone. The default-category revision and addition migrations apply the renames, missing additions, obsolete-default archiving, revised ordering and Housing example to existing seeded workspaces while leaving renamed, kind-changed, archived or customized categories alone and skipping a rename or addition whose target name is already taken. Default categories can be renamed or archived; Uncategorised is a system concept and cannot be deleted.
 - **CAT-2:** A user can create, rename, archive, and restore categories. Deleting a category is not the same as archiving it: deletion requires confirmation and moves its transactions to Uncategorised.
 - **CAT-3:** Every category has a visible kind: Income, Expense, Transfer, or Excluded. The kind determines whether the category participates in the overview and how it is grouped. Changing a kind changes reported totals and requires a warning.
 - **CAT-4:** Archived categories remain visible on historical transactions but cannot be chosen for new assignments.
@@ -700,7 +831,7 @@ Category and merchant tag are independent dimensions. A category describes the p
 - **SET-2:** The user can manage categories and merchant tags, including defaults, custom entries, kinds, and archived state.
 - **SET-3:** The profile/settings area preserves the existing account details: email, verification status, subscription status, lifetime status, admin link where applicable, theme, and logout.
 - **SET-4:** Individual transactions are never deleted; they are hidden and restored. Committed statement imports can be hidden, restored, or permanently deleted from Imports (removing that statement, its transactions, and its duplicate-protection identity records). There is no whole-customer account-deletion or data-export action in the MVP; account deletion and data export are future. The workspace remains ZAR.
-- **SET-5:** The admin surface does not expose any user's financial data in the MVP. It may continue to show account state only.
+- **SET-5:** Admin shows the current account and links to a separately authorised, read-only operational health view (Thread #22, `argus/threads/22/requirement.md`, version 1). Neither view exposes any user's financial data.
 - **SET-6:** The product states whether the original uploaded ZIP/CSV/PDF is retained. The MVP behaviour is to discard the raw file after a successful import or an abandoned review and keep the parsed transactions and statement metadata. Separately confirmed salary-cycle dates are small customer reporting metadata retained after source hiding/deletion under Section 7.3; this does not retain the raw file or a deleted transaction payload.
 - **SET-7:** The MVP does not add a pricing page, checkout, or plan management. The existing verified-subscriber gate remains the access model unless a separate product decision changes it.
 
@@ -720,8 +851,8 @@ Category and merchant tag are independent dimensions. A category describes the p
 - **SEC-1:** Every finance read and write is scoped to the authenticated customer. A foreign statement, transaction, category, or financial-account identifier must not reveal existence or content.
 - **SEC-2:** Finance calls use the existing trusted frontend boundary and session authority. The browser must not receive the backend origin or application secret, and the frontend must not access the database directly.
 - **SEC-3:** Uploads are validated for type, size, and content before parsing. Archive uploads reject multiple files, nested archives, encrypted archives, path traversal, and oversized decompression. PDF uploads reject password protection and image-only files in the MVP; no external OCR service is used. Parsed content is never executed. Malformed files produce a safe error, not an internal trace.
-- **SEC-4:** Financial descriptions, amounts, statement contents, user-defined category and merchant-tag names, the FNB preamble's name/account number, Standard Bank PDF account metadata, and raw ZIP/CSV/PDF filenames do not appear in application logs, audit events, or third-party analytics. Operational events may record counts, status, and non-sensitive identifiers.
-- **SEC-5:** The admin surface does not expose financial data. Any future support-access feature requires an explicit, audited product decision.
+- **SEC-4:** Financial descriptions, amounts, statement contents, user-defined category and merchant-tag names, the FNB preamble's name/account number, Standard Bank PDF account metadata, and raw ZIP/CSV/PDF filenames do not appear in application logs, audit events, operational telemetry, or third-party analytics. Telemetry also excludes emails, financial identifiers, request contents, query values, credentials, tokens and free-text errors. A system-failure diagnostic may carry the acting customer's opaque identifier for support correlation; aggregate operation metrics never carry it. Diagnostics are otherwise limited to time, service, opaque instance reference, fixed operation and boundary, outcome/status, duration, safe category and non-secret correlation reference.
+- **SEC-5:** The admin surface does not expose financial data. Each operational health read requires the trusted application boundary, a live session and current backend administrator permission. This grants no customer or financial support access and does not change SEC-1–SEC-3 or SEC-6–SEC-8. Any future support-access feature requires an explicit, audited product decision.
 - **SEC-6:** Hiding a statement hides its transactions, and restoring it restores any transactions not hidden individually before the statement was hidden; totals recalculate. Deleting a committed statement removes all associated transactions and duplicate-protection identity records with no orphans. A separately confirmed salary-cycle date remains reporting metadata under Section 7.3, not an orphan transaction, retained transaction payload or duplicate-protection record. Routine transaction management never deletes an individual transaction.
 - **SEC-7:** Import retries are idempotent. A network failure after a successful commit must not create a second copy on retry.
 - **SEC-8:** Import and expensive read endpoints are rate-limited or otherwise bounded so a single session cannot exhaust the service.
@@ -1075,7 +1206,7 @@ These are product-coherence corrections, not finance features:
 
 - **AC-SEC-1:** Given user A's authenticated session, when user A requests user B's financial account, statement, transaction, or category by identifier, then the response does not reveal whether the record exists and no data is returned.
 - **AC-SEC-2:** Given no valid session, when a finance screen or finance data request is made, then the user is sent to sign in and the backend rejects the request as unauthorised.
-- **AC-SEC-3:** Given an admin session, when the admin surface is opened, then it shows account state only and no financial data.
+- **AC-SEC-3:** Given an admin session, opening Admin shows the current account and a link to separately authorised, privacy-safe operational health. Neither view shows financial data. A missing, expired or revoked session, a non-admin account or unverifiable authority discloses no telemetry, even on a direct read or refresh.
 - **AC-SEC-4:** Given a successful or failed import, when logs and audit events are inspected, then they do not contain transaction descriptions, amounts, or file contents.
 - **AC-DEL-1:** Given a statement hide, when it completes, then that statement's transactions are hidden and no transaction is deleted; restoring the statement restores its transactions except those hidden individually before the statement was hidden. Given a committed statement delete, when confirmed, then exactly that statement, its transactions, and its duplicate-protection identity records are removed. A previously confirmed salary-cycle date survives separately under Section 7.3 without retaining the deleted source payload.
 - **AC-DEL-2:** Given the MVP, then individual transactions cannot be deleted (hide and restore only), and there is no whole-customer account-deletion or data-export action; whole-account deletion and data export are future.

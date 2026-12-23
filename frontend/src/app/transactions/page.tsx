@@ -1,6 +1,11 @@
 import { redirect } from "next/navigation";
+import {
+  markAccountReadFailure,
+  markOperationFailure,
+  observeOperation,
+} from "@/lib/server/operational-health/observations";
 
-import { decodeOverviewContext, reportingHref } from "@/lib/reporting-state";
+import { decodeOverviewContext, parseAccountIdList, reportingHref } from "@/lib/reporting-state";
 
 import { auth } from "@/auth";
 import WorkspaceExpired from "@/components/workspace-expired";
@@ -34,6 +39,7 @@ const ALLOWED_PARAMS = new Set([
   "start_date",
   "end_date",
   "financial_account_id",
+  "financial_account_ids",
   "statement_import_id",
   "category_id",
   "merchant_tag",
@@ -108,7 +114,7 @@ function parseState(params: SearchParams): ParsedState {
     }
   }
 
-  if (params.excluded_category_ids === "") {
+  if (params.excluded_category_ids === "" || params.financial_account_ids === "") {
     return invalid();
   }
 
@@ -142,6 +148,22 @@ function parseState(params: SearchParams): ParsedState {
         return invalid();
       }
       filters[key] = item;
+    }
+  }
+
+  const financialAccountIds = value("financial_account_ids");
+  if (financialAccountIds !== undefined) {
+    if (filters.financial_account_id !== undefined) {
+      return invalid();
+    }
+    const accountIds = parseAccountIdList(financialAccountIds);
+    if (!accountIds) {
+      return invalid();
+    }
+    if (accountIds.length === 1) {
+      filters.financial_account_id = accountIds[0];
+    } else {
+      filters.financial_account_ids = accountIds;
     }
   }
 
@@ -284,99 +306,111 @@ export default async function TransactionsPage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
-  const backendToken = (await auth())?.user?.backendToken;
-  if (!backendToken) {
-    redirect("/login");
-  }
-
-  let account: CurrentAccount | null = null;
-  try {
-    account = await getCurrentAccount(backendToken);
-  } catch (error) {
-    if (error instanceof AccountReadError && error.kind === "unauthorized") {
-      return <WorkspaceExpired />;
+  return observeOperation("page.transactions.data", async () => {
+    const backendToken = (await auth())?.user?.backendToken;
+    if (!backendToken) {
+      markOperationFailure("unauthorized");
+      redirect("/login");
     }
-    return (
-      <AccountReadUnavailable
-        kind={
-          error instanceof AccountReadError && error.kind === "rate_limited"
-            ? "rate_limited"
-            : "unavailable"
-        }
-        view="list"
-      />
-    );
-  }
-  if (!account) {
-    return <AccountReadUnavailable kind="unavailable" view="list" />;
-  }
 
-  const parsed = parseState(await searchParams);
-
-  let accounts: FinancialAccount[] = [];
-  let categories: Category[] = [];
-  let tags: MerchantTag[] = [];
-  let inventoryFailed = false;
-  try {
-    const [accountsResult, categoriesResult, tagsResult] = await Promise.all([
-      listFinancialAccounts(backendToken),
-      listCategories(backendToken),
-      listMerchantTags(backendToken),
-    ]);
-    if (accountsResult.ok) {
-      accounts = accountsResult.value.accounts;
-    } else {
-      inventoryFailed = true;
-    }
-    if (categoriesResult.ok) {
-      categories = categoriesResult.value.categories;
-    } else {
-      inventoryFailed = true;
-    }
-    if (tagsResult.ok) {
-      tags = tagsResult.value.merchant_tags;
-    } else {
-      inventoryFailed = true;
-    }
-  } catch {
-    inventoryFailed = true;
-  }
-
-  let initialPage: TransactionPage | null = null;
-  let initialError = parsed.error;
-  if (!parsed.error) {
+    let account: CurrentAccount | null = null;
     try {
-      const result = await queryTransactions(backendToken, {
-        filters: parsed.query.filters,
-        page: parsed.query.page,
-        page_size: parsed.query.pageSize,
-        sort_by: parsed.query.sortBy,
-        sort_direction: parsed.query.sortDirection,
-      });
-      if (result.ok) {
-        initialPage = result.value;
+      account = await getCurrentAccount(backendToken);
+    } catch (error) {
+      markAccountReadFailure(error);
+      if (error instanceof AccountReadError && error.kind === "unauthorized") {
+        return <WorkspaceExpired />;
+      }
+      return (
+        <AccountReadUnavailable
+          kind={
+            error instanceof AccountReadError && error.kind === "rate_limited"
+              ? "rate_limited"
+              : "unavailable"
+          }
+          view="list"
+        />
+      );
+    }
+    if (!account) {
+      return <AccountReadUnavailable kind="unavailable" view="list" />;
+    }
+
+    const parsed = parseState(await searchParams);
+
+    let accounts: FinancialAccount[] = [];
+    let categories: Category[] = [];
+    let tags: MerchantTag[] = [];
+    let inventoryFailed = false;
+    try {
+      const [accountsResult, categoriesResult, tagsResult] = await Promise.all([
+        listFinancialAccounts(backendToken),
+        listCategories(backendToken),
+        listMerchantTags(backendToken),
+      ]);
+      for (const result of [accountsResult, categoriesResult, tagsResult]) {
+        if (!result.ok) markOperationFailure(result.kind);
+      }
+      if (accountsResult.ok) {
+        accounts = accountsResult.value.accounts;
       } else {
-        initialError = queryErrorMessage(result.kind);
+        inventoryFailed = true;
+      }
+      if (categoriesResult.ok) {
+        categories = categoriesResult.value.categories;
+      } else {
+        inventoryFailed = true;
+      }
+      if (tagsResult.ok) {
+        tags = tagsResult.value.merchant_tags;
+      } else {
+        inventoryFailed = true;
       }
     } catch {
-      initialError = "Transactions could not be loaded. Retry the view.";
+      markOperationFailure();
+      inventoryFailed = true;
     }
-  }
 
-  return (
-    <TransactionsWorkspace
-      account={account}
-      accounts={accounts}
-      categories={categories}
-      initialError={initialError}
-      initialOperationId={parsed.operationId}
-      initialPage={initialPage}
-      initialQuery={parsed.query}
-      inventoryFailed={inventoryFailed}
-      overviewContext={parsed.overviewContext}
-      overviewHref={parsed.overviewHref}
-      overviewLabel={parsed.overviewLabel}
-      tags={tags}
-    />
-  );
+    let initialPage: TransactionPage | null = null;
+    let initialError = parsed.error;
+    if (!parsed.error) {
+      try {
+        const result = await queryTransactions(backendToken, {
+          filters: parsed.query.filters,
+          page: parsed.query.page,
+          page_size: parsed.query.pageSize,
+          sort_by: parsed.query.sortBy,
+          sort_direction: parsed.query.sortDirection,
+        });
+        if (result.ok) {
+          initialPage = result.value;
+        } else {
+          markOperationFailure(result.kind);
+          initialError = queryErrorMessage(result.kind);
+        }
+      } catch {
+        markOperationFailure();
+        initialError = "Transactions could not be loaded. Retry the view.";
+      }
+    } else {
+      markOperationFailure("invalid_request");
+    }
+
+    return (
+      <TransactionsWorkspace
+        account={account}
+        accounts={accounts}
+        categories={categories}
+        initialError={initialError}
+        initialOperationId={parsed.operationId}
+        initialPage={initialPage}
+        initialQuery={parsed.query}
+        inventoryFailed={inventoryFailed}
+        overviewContext={parsed.overviewContext}
+        overviewHref={parsed.overviewHref}
+        overviewLabel={parsed.overviewLabel}
+        tags={tags}
+      />
+    );
+  });
 }

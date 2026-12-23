@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { observationSink } from "./operational-health/test-sink";
 
 vi.mock("@/auth", () => ({
   auth: vi.fn(),
@@ -12,7 +13,9 @@ vi.mock("@/lib/server/backend-client", () => ({
   abandonImportReview: vi.fn(),
   commitImportReview: vi.fn(),
   deleteImportStatement: vi.fn(),
+  getImportReviewOwnership: vi.fn(),
   patchImportReview: vi.fn(),
+  queryImportReview: vi.fn(),
   refreshImportReview: vi.fn(),
   setImportVisibility: vi.fn(),
 }));
@@ -23,7 +26,9 @@ import {
   abandonImportReview,
   commitImportReview,
   deleteImportStatement,
+  getImportReviewOwnership,
   patchImportReview,
+  queryImportReview,
   refreshImportReview,
   setImportVisibility,
 } from "@/lib/server/backend-client";
@@ -32,6 +37,7 @@ import {
   commitImportReviewAction,
   deleteImportStatementAction,
   patchImportReviewAction,
+  queryImportReviewAction,
   refreshImportReviewAction,
   setImportVisibilityAction,
 } from "@/lib/server/import-actions";
@@ -85,8 +91,10 @@ describe("import server actions", () => {
     vi.mocked(auth).mockReset();
     vi.mocked(revalidatePath).mockReset();
     vi.mocked(patchImportReview).mockReset();
+    vi.mocked(queryImportReview).mockReset();
     vi.mocked(refreshImportReview).mockReset();
     vi.mocked(commitImportReview).mockReset();
+    vi.mocked(getImportReviewOwnership).mockReset();
     vi.mocked(abandonImportReview).mockReset();
     vi.mocked(setImportVisibility).mockReset();
     vi.mocked(deleteImportStatement).mockReset();
@@ -95,6 +103,37 @@ describe("import server actions", () => {
       authenticated: true,
       user: { backendToken: "backend-token" },
     } as never);
+  });
+
+  it("queries a review page with private description filter text", async () => {
+    const sink = observationSink();
+    const detail = { summary, page: { rows: [], total: 0, page: 1, page_size: 50 } };
+    try {
+      vi.mocked(queryImportReview).mockResolvedValue({ ok: true, value: detail });
+      const query = {
+        page: 1,
+        page_size: 50,
+        sort_direction: "asc" as const,
+        description: "PrivateSpar_7731",
+      };
+
+      await expect(queryImportReviewAction("review-id", query)).resolves.toEqual({
+        ok: true,
+        review: detail,
+      });
+      expect(queryImportReview).toHaveBeenCalledWith("backend-token", "review-id", query);
+      expect(revalidatePath).not.toHaveBeenCalled();
+      expect(JSON.stringify(sink.events)).not.toContain("PrivateSpar_7731");
+    } finally {
+      sink.restore();
+    }
+  });
+
+  it("rejects an overlong description filter before calling the backend", async () => {
+    const result = await queryImportReviewAction("review-id", { description: "a".repeat(201) });
+
+    expect(result).toMatchObject({ ok: false, errorKind: "invalid_request" });
+    expect(queryImportReview).not.toHaveBeenCalled();
   });
 
   it("patches a review and revalidates the workspace", async () => {
@@ -107,6 +146,25 @@ describe("import server actions", () => {
     expect(patchImportReview).toHaveBeenCalledWith("backend-token", "review-id", 1, [], true);
     expect(revalidatePath).toHaveBeenCalledWith("/imports");
     expect(revalidatePath).toHaveBeenCalledWith("/budgets");
+  });
+
+  it("records a handled local failure without fabricating an import commit", async () => {
+    const sink = observationSink();
+    try {
+      vi.mocked(commitImportReview).mockRejectedValueOnce(new Error("private-commit-error"));
+      const result = await commitImportReviewAction("private-review", 2, "private-digest");
+      expect(result).toMatchObject({ ok: false, errorKind: "unavailable" });
+      expect(sink.events).toMatchObject([
+        {
+          boundary: "frontend_operation",
+          operation: "action.imports.commit",
+          outcome: "system_failure",
+        },
+      ]);
+      expect(JSON.stringify(sink.events)).not.toContain("private");
+    } finally {
+      sink.restore();
+    }
   });
 
   it("refreshes a stale review and returns the new version", async () => {
@@ -131,6 +189,50 @@ describe("import server actions", () => {
     expect(result.statementId).toBe("statement-id");
     expect(result.replayed).toBe(false);
     expect(revalidatePath).toHaveBeenCalledWith("/imports");
+  });
+
+  it("does not treat an ownership-ambiguous commit not-found as definitive", async () => {
+    vi.mocked(commitImportReview).mockResolvedValue({ ok: false, kind: "not_found" });
+    vi.mocked(getImportReviewOwnership).mockResolvedValue("ambiguous");
+
+    const result = await commitImportReviewAction("review-id", 2, "hash");
+
+    expect(result.ok).toBe(false);
+    expect(result.errorKind).toBe("not_found");
+    expect(result.ownershipUnverified).toBe(true);
+    expect(getImportReviewOwnership).toHaveBeenCalledWith("backend-token", "review-id");
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("treats a commit not-found as definitive when the current session owns the review", async () => {
+    vi.mocked(commitImportReview).mockResolvedValue({ ok: false, kind: "not_found" });
+    vi.mocked(getImportReviewOwnership).mockResolvedValue("owned");
+
+    const result = await commitImportReviewAction("review-id", 2, "hash");
+
+    expect(result.ok).toBe(false);
+    expect(result.errorKind).toBe("not_found");
+    expect(result.ownershipUnverified).toBeUndefined();
+  });
+
+  it("treats an owned expired review as definitive", async () => {
+    vi.mocked(commitImportReview).mockResolvedValue({ ok: false, kind: "not_found" });
+    vi.mocked(getImportReviewOwnership).mockResolvedValue("expired");
+
+    const result = await commitImportReviewAction("review-id", 2, "hash");
+
+    expect(result.errorKind).toBe("not_found");
+    expect(result.ownershipUnverified).toBeUndefined();
+  });
+
+  it("keeps the recovery record when ownership cannot be proved", async () => {
+    vi.mocked(commitImportReview).mockResolvedValue({ ok: false, kind: "not_found" });
+    vi.mocked(getImportReviewOwnership).mockResolvedValue("ambiguous");
+
+    const result = await commitImportReviewAction("review-id", 2, "hash");
+
+    expect(result.errorKind).toBe("not_found");
+    expect(result.ownershipUnverified).toBe(true);
   });
 
   it("surfaces statement repeat ids without pretending success", async () => {
@@ -183,6 +285,34 @@ describe("import server actions", () => {
 
     expect(result.ok).toBe(false);
     expect(result.message).toContain("session has expired");
+    expect(result.authRequired).toBe(true);
     expect(patchImportReview).not.toHaveBeenCalled();
+  });
+
+  it("marks a missing session on commit as an access interruption, not an import result", async () => {
+    vi.mocked(auth).mockResolvedValue(null as never);
+
+    const result = await commitImportReviewAction("review-id", 2, "hash");
+
+    expect(result).toEqual(
+      expect.objectContaining({
+        ok: false,
+        authRequired: true,
+        message: expect.stringContaining("session has expired"),
+      }),
+    );
+    expect(result.errorKind).toBe("unavailable");
+    expect(commitImportReview).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("treats a thrown commit transport as an unconfirmed outcome", async () => {
+    vi.mocked(commitImportReview).mockRejectedValue(new Error("socket closed"));
+
+    const result = await commitImportReviewAction("review-id", 2, "hash");
+
+    expect(result).toEqual({ ok: false, message: expect.any(String), errorKind: "unavailable" });
+    expect(result.authRequired).toBeUndefined();
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 });

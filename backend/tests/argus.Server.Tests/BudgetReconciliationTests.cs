@@ -13,8 +13,8 @@ public sealed class BudgetReconciliationTests(KitFactory factory) : BudgetTestBa
         _ = await ListCategoriesAsync(session);
         Guid groceries = await CategoryIdAsync(session, "Groceries");
         Guid travel = await CategoryIdAsync(session, "Travel");
-        Guid health = await CategoryIdAsync(session, "Health");
-        Guid dining = await CategoryIdAsync(session, "Dining and takeaways");
+        Guid health = await CategoryIdAsync(session, "Medical expenses");
+        Guid dining = await CategoryIdAsync(session, "Dining out");
         Guid transfers = await CategoryIdAsync(session, "Transfers");
         Guid excluded = await CategoryIdAsync(session, "Excluded");
         Guid system = await SystemCategoryIdAsync(session);

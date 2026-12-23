@@ -1,6 +1,10 @@
 import "server-only";
+import { isSnapshot, type Snapshot } from "@/app/admin/operational-health/contract";
 
 import { BUDGET_IMPACT_HEADER, PRODUCT_TOKEN } from "@/lib/brand";
+import { isTransactionHealth, type TransactionHealth } from "@/lib/transaction-health";
+import type { SuggestionEvidence } from "@/lib/suggestion-evidence";
+import { markCustomer, observeCall } from "./operational-health/observations";
 import {
   isGoalEntryPage,
   isGoalEntryRow,
@@ -18,6 +22,8 @@ const APPLICATION_SECRET_HEADER = `X-${PRODUCT_TOKEN}-Application-Secret`;
 const SESSION_HEADER = `X-${PRODUCT_TOKEN}-Session`;
 const FRONTEND_ORIGIN_HEADER = `X-${PRODUCT_TOKEN}-Frontend-Origin`;
 const REQUEST_ID_HEADER = "X-Request-Id";
+
+export type { TransactionHealth } from "@/lib/transaction-health";
 
 function newRequestId(): string {
   return crypto.randomUUID();
@@ -282,6 +288,31 @@ export type DeleteCategoryResult = {
   removed_planned_amount: string | null;
 };
 
+export type CategoryGroup = {
+  id: string;
+  display_name: string;
+};
+
+export type CategoryGroupCategory = {
+  id: string;
+  display_name: string;
+  is_archived: boolean;
+  group_id: string | null;
+};
+
+export type SuggestedCategoryGroup = {
+  display_name: string;
+  already_exists: boolean;
+  categories: string[];
+};
+
+export type CategoryGroupSnapshot = {
+  revision: string;
+  groups: CategoryGroup[];
+  categories: CategoryGroupCategory[];
+  suggested_groups: SuggestedCategoryGroup[];
+};
+
 export type DeleteMerchantTagResult = {
   deleted: boolean;
   unassigned_transaction_count: number;
@@ -301,6 +332,10 @@ export type FinanceRequestErrorKind =
   | "budget_impact_confirmation_required"
   | "budget_impact_changed"
   | "budget_busy"
+  | "category_group_version_conflict"
+  | "duplicate_group_name"
+  | "category_group_category_ineligible"
+  | "category_group_busy"
   | "unknown_outcome"
   | "unavailable";
 
@@ -380,29 +415,32 @@ async function classifyAccountFailure(response: Response): Promise<AccountReques
 }
 
 async function accountRequest<T>(
+  operation: string,
   path: string,
   body: Record<string, string>,
   successStatus?: number,
 ): Promise<AccountRequestResult<T>> {
-  try {
-    const response = await fetch(`${backendUrl()}${path}`, {
-      method: "POST",
-      headers: trustedHeaders(),
-      body: JSON.stringify(body),
-      cache: "no-store",
-    });
+  return observeCall(operation, async (fetch) => {
+    try {
+      const response = await fetch(`${backendUrl()}${path}`, {
+        method: "POST",
+        headers: trustedHeaders(),
+        body: JSON.stringify(body),
+        cache: "no-store",
+      });
 
-    if (successStatus !== undefined ? response.status !== successStatus : !response.ok) {
-      return {
-        ok: false,
-        kind: await classifyAccountFailure(response),
-      } as AccountRequestResult<T>;
+      if (successStatus !== undefined ? response.status !== successStatus : !response.ok) {
+        return {
+          ok: false,
+          kind: await classifyAccountFailure(response),
+        } as AccountRequestResult<T>;
+      }
+
+      return { ok: true, value: (await response.json()) as T };
+    } catch {
+      return { ok: false, kind: "unavailable" };
     }
-
-    return { ok: true, value: (await response.json()) as T };
-  } catch {
-    return { ok: false, kind: "unavailable" };
-  }
+  });
 }
 
 function trustedHeaders(): Record<string, string> {
@@ -423,93 +461,148 @@ export async function getBackendHealth(): Promise<BackendHealth> {
   return readJson<BackendHealth>(response);
 }
 
+export type OperationalRead =
+  { status: 200; snapshot: Snapshot } | { status: 400 | 401 | 403 | 503 };
+
+// Polls are intentionally outside the observed customer-call family.
+export async function getOperationalHealth(
+  sessionToken: string,
+  query: URLSearchParams,
+): Promise<OperationalRead> {
+  if (!sessionToken) return { status: 401 };
+  try {
+    const deployment = requiredEnvironment("ARGUS_OPERATIONAL_HEALTH_DEPLOYMENT");
+    if (process.env.ARGUS_OPERATIONAL_HEALTH_ENABLED?.toLowerCase() !== "true")
+      return { status: 503 };
+    const response = await fetch(`${backendUrl()}/v1/admin/operational-health?${query}`, {
+      method: "GET",
+      headers: { ...trustedHeaders(), [SESSION_HEADER]: sessionToken },
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.status === 400 || response.status === 401 || response.status === 403) {
+      return { status: response.status };
+    }
+    if (response.status === 200) {
+      const snapshot: unknown = await response.json();
+      if (
+        isSnapshot(snapshot) &&
+        snapshot.deployment === deployment &&
+        snapshot.window === (query.get("window") ?? "1h")
+      ) {
+        return { status: 200, snapshot };
+      }
+    }
+  } catch {
+    // Configuration, transport and invalid responses all fail closed.
+  }
+  return { status: 503 };
+}
+
 export async function getCurrentAccount(sessionToken: string): Promise<CurrentAccount> {
   if (!sessionToken) {
     throw new Error("session token is required");
   }
 
-  let response: Response;
-  try {
-    response = await fetch(`${backendUrl()}/v1/me`, {
-      method: "GET",
-      headers: {
-        [REQUEST_ID_HEADER]: newRequestId(),
-        [APPLICATION_SECRET_HEADER]: requiredEnvironment("ARGUS_API_SECRET"),
-        [SESSION_HEADER]: sessionToken,
-        [FRONTEND_ORIGIN_HEADER]: requiredEnvironment("ARGUS_FRONTEND_URL"),
-      },
-      cache: "no-store",
-    });
-  } catch {
-    throw new AccountReadError("unavailable");
-  }
+  return observeCall("account.current", async (fetch) => {
+    let response: Response;
+    try {
+      response = await fetch(`${backendUrl()}/v1/me`, {
+        method: "GET",
+        headers: {
+          [REQUEST_ID_HEADER]: newRequestId(),
+          [APPLICATION_SECRET_HEADER]: requiredEnvironment("ARGUS_API_SECRET"),
+          [SESSION_HEADER]: sessionToken,
+          [FRONTEND_ORIGIN_HEADER]: requiredEnvironment("ARGUS_FRONTEND_URL"),
+        },
+        cache: "no-store",
+      });
+    } catch {
+      throw new AccountReadError("unavailable");
+    }
 
-  if (response.status === 401) {
-    let confirmedDenial = false;
+    if (response.status === 401) {
+      let confirmedDenial = false;
+      try {
+        const body: unknown = await response.json();
+        confirmedDenial =
+          typeof body === "object" &&
+          body !== null &&
+          "error" in body &&
+          body.error === "unauthorized";
+      } catch {
+        // An unreadable denial does not establish which response the backend sent.
+      }
+      throw new AccountReadError(confirmedDenial ? "unauthorized" : "unavailable");
+    }
+    if (response.status !== 200) {
+      throw new AccountReadError(response.status === 429 ? "rate_limited" : "unavailable");
+    }
+
     try {
       const body: unknown = await response.json();
-      confirmedDenial =
-        typeof body === "object" &&
-        body !== null &&
-        "error" in body &&
-        body.error === "unauthorized";
+      if (isCurrentAccount(body)) {
+        markCustomer(body.id);
+        return body;
+      }
     } catch {
-      // An unreadable denial does not establish which response the backend sent.
+      // A malformed success response does not establish account authority.
     }
-    throw new AccountReadError(confirmedDenial ? "unauthorized" : "unavailable");
-  }
-  if (response.status !== 200) {
-    throw new AccountReadError(response.status === 429 ? "rate_limited" : "unavailable");
-  }
-
-  try {
-    const body: unknown = await response.json();
-    if (isCurrentAccount(body)) {
-      return body;
-    }
-  } catch {
-    // A malformed success response does not establish account authority.
-  }
-  throw new AccountReadError("unavailable");
+    throw new AccountReadError("unavailable");
+  });
 }
 
 export async function registerAccount(
   email: string,
 ): Promise<AccountRequestResult<AcceptedResponse>> {
-  return accountRequest<AcceptedResponse>("/v1/register", { email });
+  return accountRequest<AcceptedResponse>("account.register", "/v1/register", { email });
 }
 
 export async function verifyEmail(
   token: string,
   password: string,
 ): Promise<AccountRequestResult<VerifiedResponse>> {
-  return accountRequest<VerifiedResponse>("/v1/verify", { token, password });
+  return accountRequest<VerifiedResponse>("account.verify", "/v1/verify", { token, password });
 }
 
 export async function resendVerification(
   email: string,
 ): Promise<AccountRequestResult<AcceptedResponse>> {
-  return accountRequest<AcceptedResponse>("/v1/verification/resend", { email });
+  return accountRequest<AcceptedResponse>(
+    "account.resend_verification",
+    "/v1/verification/resend",
+    { email },
+  );
 }
 
 export async function requestPasswordReset(
   email: string,
 ): Promise<AccountRequestResult<AcceptedResponse>> {
-  return accountRequest<AcceptedResponse>("/v1/password/reset/request", { email });
+  return accountRequest<AcceptedResponse>(
+    "account.request_password_reset",
+    "/v1/password/reset/request",
+    { email },
+  );
 }
 
 export async function resetPassword(
   token: string,
   password: string,
 ): Promise<AccountRequestResult<PasswordResetResponse>> {
-  return accountRequest<PasswordResetResponse>("/v1/password/reset", { token, password }, 200);
+  return accountRequest<PasswordResetResponse>(
+    "account.reset_password",
+    "/v1/password/reset",
+    { token, password },
+    200,
+  );
 }
 
 export async function loginAccount(
   email: string,
   password: string,
 ): Promise<AccountRequestResult<LoginResponse>> {
-  return accountRequest<LoginResponse>("/v1/login", { email, password }, 200);
+  return accountRequest<LoginResponse>("account.login", "/v1/login", { email, password }, 200);
 }
 
 export async function logoutSession(sessionToken: string): Promise<AccountRequestResult<null>> {
@@ -517,22 +610,24 @@ export async function logoutSession(sessionToken: string): Promise<AccountReques
     throw new Error("session token is required");
   }
 
-  try {
-    const response = await fetch(`${backendUrl()}/v1/logout`, {
-      method: "POST",
-      headers: {
-        ...trustedHeaders(),
-        [SESSION_HEADER]: sessionToken,
-      },
-      cache: "no-store",
-    });
-    if (response.status === 204) {
-      return { ok: true, value: null };
+  return observeCall("account.logout", async (fetch) => {
+    try {
+      const response = await fetch(`${backendUrl()}/v1/logout`, {
+        method: "POST",
+        headers: {
+          ...trustedHeaders(),
+          [SESSION_HEADER]: sessionToken,
+        },
+        cache: "no-store",
+      });
+      if (response.status === 204) {
+        return { ok: true, value: null };
+      }
+      return { ok: false, kind: "unavailable" };
+    } catch {
+      return { ok: false, kind: "unavailable" };
     }
-    return { ok: false, kind: "unavailable" };
-  } catch {
-    return { ok: false, kind: "unavailable" };
-  }
+  });
 }
 
 // --- Finance workspace -----------------------------------------------------
@@ -599,6 +694,18 @@ async function classifyFinanceFailure(response: Response): Promise<FinanceReques
         if (error === "budget_busy") {
           return "budget_busy";
         }
+        if (error === "category_group_version_conflict") {
+          return "category_group_version_conflict";
+        }
+        if (error === "duplicate_group_name") {
+          return "duplicate_group_name";
+        }
+        if (error === "category_group_category_ineligible") {
+          return "category_group_category_ineligible";
+        }
+        if (error === "category_group_busy") {
+          return "category_group_busy";
+        }
       }
       if (response.status === 400) {
         if (error === "invalid_request") {
@@ -620,6 +727,7 @@ async function classifyFinanceFailure(response: Response): Promise<FinanceReques
 }
 
 async function financeRequest<T>(
+  operation: string,
   sessionToken: string,
   method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
@@ -632,43 +740,45 @@ async function financeRequest<T>(
   }
 
   const write = method !== "GET";
-  try {
-    const headers = financeHeaders(sessionToken, body !== undefined);
-    if (budgetImpact) {
-      headers[BUDGET_IMPACT_HEADER] = budgetImpact;
-    }
-
-    const init: RequestInit = {
-      method,
-      headers,
-      cache: "no-store",
-    };
-    if (body !== undefined) {
-      init.body = JSON.stringify(body);
-    }
-
-    const response = await fetch(`${backendUrl()}${path}`, init);
-    if (!response.ok) {
-      const kind = await classifyFinanceFailure(response);
-      return {
-        ok: false,
-        kind: write && kind === "unavailable" ? "unknown_outcome" : kind,
-      };
-    }
-
-    let value: unknown;
+  return observeCall(operation, async (fetch) => {
     try {
-      value = await response.json();
+      const headers = financeHeaders(sessionToken, body !== undefined);
+      if (budgetImpact) {
+        headers[BUDGET_IMPACT_HEADER] = budgetImpact;
+      }
+
+      const init: RequestInit = {
+        method,
+        headers,
+        cache: "no-store",
+      };
+      if (body !== undefined) {
+        init.body = JSON.stringify(body);
+      }
+
+      const response = await fetch(`${backendUrl()}${path}`, init);
+      if (!response.ok) {
+        const kind = await classifyFinanceFailure(response);
+        return {
+          ok: false,
+          kind: write && kind === "unavailable" ? "unknown_outcome" : kind,
+        };
+      }
+
+      let value: unknown;
+      try {
+        value = await response.json();
+      } catch {
+        return { ok: false, kind: write ? "unknown_outcome" : "unavailable" };
+      }
+      if (validate && !validate(value)) {
+        return { ok: false, kind: write ? "unknown_outcome" : "unavailable" };
+      }
+      return { ok: true, value: value as T };
     } catch {
       return { ok: false, kind: write ? "unknown_outcome" : "unavailable" };
     }
-    if (validate && !validate(value)) {
-      return { ok: false, kind: write ? "unknown_outcome" : "unavailable" };
-    }
-    return { ok: true, value: value as T };
-  } catch {
-    return { ok: false, kind: write ? "unknown_outcome" : "unavailable" };
-  }
+  });
 }
 
 function isCategory(value: unknown): value is Category {
@@ -733,6 +843,7 @@ export async function listFinancialAccounts(
   sessionToken: string,
 ): Promise<FinanceRequestResult<{ accounts: FinancialAccount[] }>> {
   return financeRequest<{ accounts: FinancialAccount[] }>(
+    "accounts.list",
     sessionToken,
     "GET",
     "/v1/finance/accounts",
@@ -747,7 +858,13 @@ export async function createFinancialAccount(
   if ("institution" in input) {
     body.institution = input.institution;
   }
-  return financeRequest<FinancialAccount>(sessionToken, "POST", "/v1/finance/accounts", body);
+  return financeRequest<FinancialAccount>(
+    "accounts.create",
+    sessionToken,
+    "POST",
+    "/v1/finance/accounts",
+    body,
+  );
 }
 
 export async function updateFinancialAccount(
@@ -760,6 +877,7 @@ export async function updateFinancialAccount(
     body.institution = input.institution;
   }
   return financeRequest<FinancialAccount>(
+    "accounts.update",
     sessionToken,
     "PATCH",
     `/v1/finance/accounts/${encodeURIComponent(id)}`,
@@ -772,6 +890,7 @@ export async function archiveFinancialAccount(
   id: string,
 ): Promise<FinanceRequestResult<FinancialAccount>> {
   return financeRequest<FinancialAccount>(
+    "accounts.archive",
     sessionToken,
     "POST",
     `/v1/finance/accounts/${encodeURIComponent(id)}/archive`,
@@ -783,6 +902,7 @@ export async function restoreFinancialAccount(
   id: string,
 ): Promise<FinanceRequestResult<FinancialAccount>> {
   return financeRequest<FinancialAccount>(
+    "accounts.restore",
     sessionToken,
     "POST",
     `/v1/finance/accounts/${encodeURIComponent(id)}/restore`,
@@ -793,6 +913,7 @@ export async function listCategories(
   sessionToken: string,
 ): Promise<FinanceRequestResult<{ categories: Category[] }>> {
   return financeRequest<{ categories: Category[] }>(
+    "categories.list",
     sessionToken,
     "GET",
     "/v1/finance/categories",
@@ -808,6 +929,7 @@ export async function createCategory(
   input: CategoryInput,
 ): Promise<FinanceRequestResult<Category>> {
   return financeRequest<Category>(
+    "categories.create",
     sessionToken,
     "POST",
     "/v1/finance/categories",
@@ -822,6 +944,7 @@ export async function getCategoryBudgetImpact(
   id: string,
 ): Promise<FinanceRequestResult<CategoryBudgetImpact>> {
   return financeRequest<CategoryBudgetImpact>(
+    "budgets.category_impact",
     sessionToken,
     "GET",
     `/v1/finance/categories/${encodeURIComponent(id)}/budget-impact`,
@@ -845,6 +968,7 @@ export async function updateCategory(
     body.confirm_kind_change = input.confirm_kind_change;
   }
   return financeRequest<CategoryMutationResult>(
+    "categories.update",
     sessionToken,
     "PATCH",
     `/v1/finance/categories/${encodeURIComponent(id)}`,
@@ -859,6 +983,7 @@ export async function archiveCategory(
   id: string,
 ): Promise<FinanceRequestResult<Category>> {
   return financeRequest<Category>(
+    "categories.archive",
     sessionToken,
     "POST",
     `/v1/finance/categories/${encodeURIComponent(id)}/archive`,
@@ -873,6 +998,7 @@ export async function restoreCategory(
   id: string,
 ): Promise<FinanceRequestResult<Category>> {
   return financeRequest<Category>(
+    "categories.restore",
     sessionToken,
     "POST",
     `/v1/finance/categories/${encodeURIComponent(id)}/restore`,
@@ -888,6 +1014,7 @@ export async function deleteCategory(
   budgetImpact?: string | null,
 ): Promise<FinanceRequestResult<DeleteCategoryResult>> {
   return financeRequest<DeleteCategoryResult>(
+    "categories.delete",
     sessionToken,
     "DELETE",
     `/v1/finance/categories/${encodeURIComponent(id)}`,
@@ -895,6 +1022,187 @@ export async function deleteCategory(
     budgetImpact,
     isDeleteCategoryResult,
   );
+}
+
+// --- Expense category groups ----------------------------------------------
+
+export async function listCategoryGroups(
+  sessionToken: string,
+): Promise<FinanceRequestResult<CategoryGroupSnapshot>> {
+  return financeRequest<CategoryGroupSnapshot>(
+    "category_groups.list",
+    sessionToken,
+    "GET",
+    "/v1/finance/category-groups",
+    undefined,
+    undefined,
+    isCategoryGroupSnapshot,
+  );
+}
+
+export async function createCategoryGroup(
+  sessionToken: string,
+  input: { display_name: string; expected_revision: string },
+): Promise<FinanceRequestResult<CategoryGroupSnapshot>> {
+  return financeRequest<CategoryGroupSnapshot>(
+    "category_groups.create",
+    sessionToken,
+    "POST",
+    "/v1/finance/category-groups",
+    { display_name: input.display_name, expected_revision: input.expected_revision },
+    undefined,
+    isCategoryGroupSnapshot,
+  );
+}
+
+export async function renameCategoryGroup(
+  sessionToken: string,
+  id: string,
+  input: { display_name: string; expected_revision: string },
+): Promise<FinanceRequestResult<CategoryGroupSnapshot>> {
+  return financeRequest<CategoryGroupSnapshot>(
+    "category_groups.rename",
+    sessionToken,
+    "PATCH",
+    `/v1/finance/category-groups/${encodeURIComponent(id)}`,
+    { display_name: input.display_name, expected_revision: input.expected_revision },
+    undefined,
+    isCategoryGroupSnapshot,
+  );
+}
+
+export async function deleteCategoryGroup(
+  sessionToken: string,
+  id: string,
+  expectedRevision: string,
+): Promise<FinanceRequestResult<CategoryGroupSnapshot>> {
+  return financeRequest<CategoryGroupSnapshot>(
+    "category_groups.delete",
+    sessionToken,
+    "DELETE",
+    `/v1/finance/category-groups/${encodeURIComponent(id)}`,
+    { expected_revision: expectedRevision },
+    undefined,
+    isCategoryGroupSnapshot,
+  );
+}
+
+export async function setCategoryGroupMembership(
+  sessionToken: string,
+  categoryId: string,
+  input: { group_id: string | null; expected_revision: string },
+): Promise<FinanceRequestResult<CategoryGroupSnapshot>> {
+  return financeRequest<CategoryGroupSnapshot>(
+    "category_groups.set_membership",
+    sessionToken,
+    "PATCH",
+    `/v1/finance/category-groups/memberships/${encodeURIComponent(categoryId)}`,
+    { group_id: input.group_id, expected_revision: input.expected_revision },
+    undefined,
+    isCategoryGroupSnapshot,
+  );
+}
+
+export async function applySuggestedCategoryGroup(
+  sessionToken: string,
+  input: { display_name: string; expected_revision: string },
+): Promise<FinanceRequestResult<CategoryGroupSnapshot>> {
+  return financeRequest<CategoryGroupSnapshot>(
+    "category_groups.apply_suggested",
+    sessionToken,
+    "POST",
+    "/v1/finance/category-groups/suggested",
+    { display_name: input.display_name, expected_revision: input.expected_revision },
+    undefined,
+    isCategoryGroupSnapshot,
+  );
+}
+
+function isCategoryGroup(value: unknown): value is CategoryGroup {
+  return (
+    isRecord(value) &&
+    isCanonicalUuid(value.id) &&
+    typeof value.display_name === "string" &&
+    value.display_name.length > 0
+  );
+}
+
+function isCategoryGroupCategory(value: unknown): value is CategoryGroupCategory {
+  return (
+    isRecord(value) &&
+    isCanonicalUuid(value.id) &&
+    typeof value.display_name === "string" &&
+    value.display_name.length > 0 &&
+    typeof value.is_archived === "boolean" &&
+    (value.group_id === null || isCanonicalUuid(value.group_id))
+  );
+}
+
+function isSuggestedCategoryGroup(value: unknown): value is SuggestedCategoryGroup {
+  return (
+    isRecord(value) &&
+    typeof value.display_name === "string" &&
+    value.display_name.length > 0 &&
+    typeof value.already_exists === "boolean" &&
+    Array.isArray(value.categories) &&
+    value.categories.every((category) => typeof category === "string" && category.length > 0)
+  );
+}
+
+function isCanonicalRevision(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^(0|[1-9][0-9]{0,18})$/.test(value) &&
+    BigInt(value) <= MAX_SIGNED_BIGINT
+  );
+}
+
+/**
+ * A successful response is only accepted when it is a complete, self-consistent
+ * owned snapshot: a canonical revision, unique ids, and no membership pointing
+ * at a group the snapshot did not return. Name normalisation and uniqueness are
+ * the server's authority; the client must not reinterpret accepted names.
+ */
+function isCategoryGroupSnapshot(value: unknown): value is CategoryGroupSnapshot {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (
+    !isCanonicalRevision(value.revision) ||
+    !Array.isArray(value.groups) ||
+    !Array.isArray(value.categories) ||
+    !Array.isArray(value.suggested_groups)
+  ) {
+    return false;
+  }
+  if (
+    !value.groups.every(isCategoryGroup) ||
+    !value.categories.every(isCategoryGroupCategory) ||
+    !value.suggested_groups.every(isSuggestedCategoryGroup)
+  ) {
+    return false;
+  }
+
+  const groupIds = new Set<string>();
+  for (const group of value.groups) {
+    if (groupIds.has(group.id)) {
+      return false;
+    }
+    groupIds.add(group.id);
+  }
+
+  const categoryIds = new Set<string>();
+  for (const category of value.categories) {
+    if (categoryIds.has(category.id)) {
+      return false;
+    }
+    if (category.group_id !== null && !groupIds.has(category.group_id)) {
+      return false;
+    }
+    categoryIds.add(category.id);
+  }
+
+  return true;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -969,6 +1277,7 @@ function isBudgetDescriptor(
     (expected.start === undefined || value.start_date === expected.start) &&
     (expected.end === undefined || value.end_date === expected.end) &&
     value.financial_account_id === null &&
+    (value.financial_account_ids === undefined || value.financial_account_ids === null) &&
     isCanonicalUuid(value.category_id) &&
     (expected.categoryId === undefined || value.category_id === expected.categoryId) &&
     value.merchant_tag === null &&
@@ -1245,6 +1554,7 @@ async function classifyBudgetFailure(
 }
 
 async function budgetReadRequest<T>(
+  operation: string,
   sessionToken: string,
   method: "GET" | "POST",
   path: string,
@@ -1255,29 +1565,32 @@ async function budgetReadRequest<T>(
     return { ok: false, kind: "unauthorized" };
   }
 
-  try {
-    const response = await fetch(`${backendUrl()}${path}`, {
-      method,
-      headers: financeHeaders(sessionToken, body !== undefined),
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      cache: "no-store",
-    });
-    if (response.ok) {
-      try {
-        const value: unknown = await response.json();
-        return validate(value) ? { ok: true, value } : { ok: false, kind: "unavailable" };
-      } catch {
-        return { ok: false, kind: "unavailable" };
+  return observeCall(operation, async (fetch) => {
+    try {
+      const response = await fetch(`${backendUrl()}${path}`, {
+        method,
+        headers: financeHeaders(sessionToken, body !== undefined),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        cache: "no-store",
+      });
+      if (response.ok) {
+        try {
+          const value: unknown = await response.json();
+          return validate(value) ? { ok: true, value } : { ok: false, kind: "unavailable" };
+        } catch {
+          return { ok: false, kind: "unavailable" };
+        }
       }
-    }
 
-    return { ok: false, kind: await classifyBudgetFailure(response, false) };
-  } catch {
-    return { ok: false, kind: "unavailable" };
-  }
+      return { ok: false, kind: await classifyBudgetFailure(response, false) };
+    } catch {
+      return { ok: false, kind: "unavailable" };
+    }
+  });
 }
 
 async function budgetWriteRequest<T>(
+  operation: string,
   sessionToken: string,
   path: string,
   body: Record<string, unknown>,
@@ -1287,31 +1600,34 @@ async function budgetWriteRequest<T>(
     return { ok: false, kind: "unauthorized" };
   }
 
-  try {
-    const response = await fetch(`${backendUrl()}${path}`, {
-      method: "PATCH",
-      headers: financeHeaders(sessionToken, true),
-      body: JSON.stringify(body),
-      cache: "no-store",
-    });
-    if (response.ok) {
-      try {
-        const value: unknown = await response.json();
-        return validate(value) ? { ok: true, value } : { ok: false, kind: "unknown_outcome" };
-      } catch {
-        return { ok: false, kind: "unknown_outcome" };
+  return observeCall(operation, async (fetch) => {
+    try {
+      const response = await fetch(`${backendUrl()}${path}`, {
+        method: "PATCH",
+        headers: financeHeaders(sessionToken, true),
+        body: JSON.stringify(body),
+        cache: "no-store",
+      });
+      if (response.ok) {
+        try {
+          const value: unknown = await response.json();
+          return validate(value) ? { ok: true, value } : { ok: false, kind: "unknown_outcome" };
+        } catch {
+          return { ok: false, kind: "unknown_outcome" };
+        }
       }
-    }
 
-    return { ok: false, kind: await classifyBudgetFailure(response, true) };
-  } catch {
-    // The request may have reached the backend before the connection failed.
-    return { ok: false, kind: "unknown_outcome" };
-  }
+      return { ok: false, kind: await classifyBudgetFailure(response, true) };
+    } catch {
+      // The request may have reached the backend before the connection failed.
+      return { ok: false, kind: "unknown_outcome" };
+    }
+  });
 }
 
 export function getBudgetPlan(sessionToken: string): Promise<BudgetRequestResult<BudgetSnapshot>> {
   return budgetReadRequest<BudgetSnapshot>(
+    "budgets.current",
     sessionToken,
     "GET",
     "/v1/finance/budgets",
@@ -1326,6 +1642,7 @@ export function saveBudgetPlan(
   changes: { category_id: string; planned_amount: string | null }[],
 ): Promise<BudgetRequestResult<BudgetSnapshot>> {
   return budgetWriteRequest<BudgetSnapshot>(
+    "budgets.update",
     sessionToken,
     "/v1/finance/budgets",
     { expected_revision: expectedRevision, changes },
@@ -1338,6 +1655,7 @@ export function queryBudget(
   query: BudgetQuery = {},
 ): Promise<BudgetRequestResult<BudgetReportResponse>> {
   return budgetReadRequest<BudgetReportResponse>(
+    "budgets.query",
     sessionToken,
     "POST",
     "/v1/finance/budgets/query",
@@ -1350,6 +1668,7 @@ export async function listMerchantTags(
   sessionToken: string,
 ): Promise<FinanceRequestResult<{ merchant_tags: MerchantTag[] }>> {
   return financeRequest<{ merchant_tags: MerchantTag[] }>(
+    "merchant_tags.list",
     sessionToken,
     "GET",
     "/v1/finance/merchant-tags",
@@ -1360,9 +1679,15 @@ export async function createMerchantTag(
   sessionToken: string,
   displayName: string,
 ): Promise<FinanceRequestResult<MerchantTag>> {
-  return financeRequest<MerchantTag>(sessionToken, "POST", "/v1/finance/merchant-tags", {
-    display_name: displayName,
-  });
+  return financeRequest<MerchantTag>(
+    "merchant_tags.create",
+    sessionToken,
+    "POST",
+    "/v1/finance/merchant-tags",
+    {
+      display_name: displayName,
+    },
+  );
 }
 
 export async function updateMerchantTag(
@@ -1371,6 +1696,7 @@ export async function updateMerchantTag(
   displayName: string,
 ): Promise<FinanceRequestResult<MerchantTag>> {
   return financeRequest<MerchantTag>(
+    "merchant_tags.update",
     sessionToken,
     "PATCH",
     `/v1/finance/merchant-tags/${encodeURIComponent(id)}`,
@@ -1383,6 +1709,7 @@ export async function archiveMerchantTag(
   id: string,
 ): Promise<FinanceRequestResult<MerchantTag>> {
   return financeRequest<MerchantTag>(
+    "merchant_tags.archive",
     sessionToken,
     "POST",
     `/v1/finance/merchant-tags/${encodeURIComponent(id)}/archive`,
@@ -1394,6 +1721,7 @@ export async function restoreMerchantTag(
   id: string,
 ): Promise<FinanceRequestResult<MerchantTag>> {
   return financeRequest<MerchantTag>(
+    "merchant_tags.restore",
     sessionToken,
     "POST",
     `/v1/finance/merchant-tags/${encodeURIComponent(id)}/restore`,
@@ -1405,6 +1733,7 @@ export async function deleteMerchantTag(
   id: string,
 ): Promise<FinanceRequestResult<DeleteMerchantTagResult>> {
   return financeRequest<DeleteMerchantTagResult>(
+    "merchant_tags.delete",
     sessionToken,
     "DELETE",
     `/v1/finance/merchant-tags/${encodeURIComponent(id)}`,
@@ -1417,6 +1746,7 @@ export async function listMerchantAliases(
   sessionToken: string,
 ): Promise<FinanceRequestResult<{ merchant_aliases: MerchantAlias[] }>> {
   return financeRequest<{ merchant_aliases: MerchantAlias[] }>(
+    "aliases.list",
     sessionToken,
     "GET",
     "/v1/finance/merchant-aliases",
@@ -1427,7 +1757,13 @@ export async function createMerchantAlias(
   sessionToken: string,
   input: MerchantAliasInput,
 ): Promise<FinanceRequestResult<MerchantAlias>> {
-  return financeRequest<MerchantAlias>(sessionToken, "POST", "/v1/finance/merchant-aliases", input);
+  return financeRequest<MerchantAlias>(
+    "aliases.create",
+    sessionToken,
+    "POST",
+    "/v1/finance/merchant-aliases",
+    input,
+  );
 }
 
 export async function updateMerchantAlias(
@@ -1436,6 +1772,7 @@ export async function updateMerchantAlias(
   input: MerchantAliasInput,
 ): Promise<FinanceRequestResult<MerchantAlias>> {
   return financeRequest<MerchantAlias>(
+    "aliases.update",
     sessionToken,
     "PATCH",
     `/v1/finance/merchant-aliases/${encodeURIComponent(id)}`,
@@ -1448,6 +1785,7 @@ export async function deleteMerchantAlias(
   id: string,
 ): Promise<FinanceRequestResult<{ deleted: boolean }>> {
   return financeRequest<{ deleted: boolean }>(
+    "aliases.delete",
     sessionToken,
     "DELETE",
     `/v1/finance/merchant-aliases/${encodeURIComponent(id)}`,
@@ -1463,6 +1801,7 @@ export type TransactionFilters = {
   start_date?: string;
   end_date?: string;
   financial_account_id?: string;
+  financial_account_ids?: string[];
   statement_import_id?: string;
   category_id?: string;
   merchant_tag?: string;
@@ -1533,6 +1872,8 @@ export type TransactionSuggestion = {
   suggested_tags: TransactionTagRef[];
   suggested_category?: TransactionCategoryRef | null;
   has_more_suggestions: boolean;
+  suggested_tag_evidence?: Record<string, SuggestionEvidence>;
+  suggested_category_evidence?: SuggestionEvidence | null;
 };
 
 export type TransactionPage = {
@@ -1548,6 +1889,7 @@ export type TransactionPage = {
   sort_direction: string;
   money_totals: TransactionMoneyTotals;
   suggestions: TransactionSuggestion[];
+  transaction_health: TransactionHealth;
 };
 
 export type TransactionMoneyDiagnostic = {
@@ -1573,6 +1915,8 @@ export type TransactionDetail = {
   has_more_suggestions: boolean;
   source_page: number | null;
   source_row_number: number;
+  suggested_tag_evidence?: Record<string, SuggestionEvidence>;
+  suggested_category_evidence?: SuggestionEvidence | null;
 };
 
 export type TransactionChanges = {
@@ -1784,6 +2128,7 @@ function transactionErrorDetails(body: object): TransactionErrorDetails | undefi
 }
 
 async function transactionRequest<T>(
+  operation: string,
   sessionToken: string,
   method: "GET" | "POST" | "PATCH",
   path: string,
@@ -1793,25 +2138,27 @@ async function transactionRequest<T>(
     return { ok: false, kind: "unavailable" };
   }
 
-  try {
-    const init: RequestInit = {
-      method,
-      headers: financeHeaders(sessionToken, body !== undefined),
-      cache: "no-store",
-    };
-    if (body !== undefined) {
-      init.body = JSON.stringify(body);
-    }
+  return observeCall(operation, async (fetch) => {
+    try {
+      const init: RequestInit = {
+        method,
+        headers: financeHeaders(sessionToken, body !== undefined),
+        cache: "no-store",
+      };
+      if (body !== undefined) {
+        init.body = JSON.stringify(body);
+      }
 
-    const response = await fetch(`${backendUrl()}${path}`, init);
-    if (!response.ok) {
-      const failure = await classifyTransactionFailure(response);
-      return { ok: false, ...failure };
+      const response = await fetch(`${backendUrl()}${path}`, init);
+      if (!response.ok) {
+        const failure = await classifyTransactionFailure(response);
+        return { ok: false, ...failure };
+      }
+      return { ok: true, value: (await response.json()) as T };
+    } catch {
+      return { ok: false, kind: "unavailable" };
     }
-    return { ok: true, value: (await response.json()) as T };
-  } catch {
-    return { ok: false, kind: "unavailable" };
-  }
+  });
 }
 
 export async function queryTransactions(
@@ -1819,6 +2166,7 @@ export async function queryTransactions(
   query: TransactionQuery,
 ): Promise<TransactionRequestResult<TransactionPage>> {
   return transactionRequest<TransactionPage>(
+    "transactions.query",
     sessionToken,
     "POST",
     "/v1/finance/transactions/query",
@@ -1826,11 +2174,29 @@ export async function queryTransactions(
   );
 }
 
+export async function getTransactionHealth(
+  sessionToken: string,
+): Promise<TransactionRequestResult<TransactionHealth>> {
+  const result = await transactionRequest<unknown>(
+    "transactions.health",
+    sessionToken,
+    "GET",
+    "/v1/finance/transactions/health",
+  );
+  if (!result.ok) {
+    return result;
+  }
+  return isTransactionHealth(result.value)
+    ? { ok: true, value: result.value }
+    : { ok: false, kind: "unavailable" };
+}
+
 export async function getTransaction(
   sessionToken: string,
   id: string,
 ): Promise<TransactionRequestResult<TransactionDetail>> {
   return transactionRequest<TransactionDetail>(
+    "transactions.current",
     sessionToken,
     "GET",
     `/v1/finance/transactions/${encodeURIComponent(id)}`,
@@ -1843,6 +2209,7 @@ export async function patchTransaction(
   input: TransactionPatchInput,
 ): Promise<TransactionRequestResult<TransactionMutationResult>> {
   return transactionRequest<TransactionMutationResult>(
+    "transactions.update",
     sessionToken,
     "PATCH",
     `/v1/finance/transactions/${encodeURIComponent(id)}`,
@@ -1855,6 +2222,7 @@ export async function prepareTransactionOperation(
   input: TransactionPrepareInput,
 ): Promise<TransactionRequestResult<TransactionPrepareResult>> {
   return transactionRequest<TransactionPrepareResult>(
+    "transactions.prepare_operation",
     sessionToken,
     "POST",
     "/v1/finance/transactions/operations/prepare",
@@ -1867,6 +2235,7 @@ export async function getTransactionOperation(
   operationId: string,
 ): Promise<TransactionRequestResult<TransactionOperation>> {
   return transactionRequest<TransactionOperation>(
+    "transactions.operation_status",
     sessionToken,
     "GET",
     `/v1/finance/transactions/operations/${encodeURIComponent(operationId)}`,
@@ -1880,6 +2249,7 @@ export async function applyTransactionOperation(
   expectedSelectedCount: number,
 ): Promise<TransactionRequestResult<TransactionApplyResult>> {
   return transactionRequest<TransactionApplyResult>(
+    "transactions.apply_operation",
     sessionToken,
     "POST",
     `/v1/finance/transactions/operations/${encodeURIComponent(operationId)}/apply`,
@@ -1896,6 +2266,7 @@ export async function abandonTransactionOperation(
   operationId: string,
 ): Promise<TransactionRequestResult<TransactionApplyResult>> {
   return transactionRequest<TransactionApplyResult>(
+    "transactions.abandon_operation",
     sessionToken,
     "POST",
     `/v1/finance/transactions/operations/${encodeURIComponent(operationId)}/abandon`,
@@ -1936,7 +2307,14 @@ export type ImportErrorKind =
   | "unavailable";
 
 export type ImportRequestResult<T> =
-  { ok: true; value: T } | { ok: false; kind: ImportErrorKind; existingImportIds?: string[] };
+  | { ok: true; value: T }
+  | {
+      ok: false;
+      kind: ImportErrorKind;
+      existingImportIds?: string[];
+      /** The acting backend session was rejected; this is not an import outcome. */
+      authRequired?: boolean;
+    };
 
 export type ImportParserConfig = {
   format?: "fnb" | "standard_bank" | "generic" | null;
@@ -2048,6 +2426,8 @@ export type ImportReviewRow = {
   suggested_category_id: string | null;
   selected_category_id: string | null;
   category_decided: boolean;
+  suggested_tag_evidence?: Record<string, SuggestionEvidence>;
+  suggested_category_evidence?: SuggestionEvidence | null;
 };
 
 export type ImportReviewSummary = {
@@ -2083,6 +2463,16 @@ export type ImportReviewPage = {
 export type ImportReviewDetail = {
   summary: ImportReviewSummary;
   page: ImportReviewPage;
+};
+
+export type ImportReviewQuery = {
+  page?: number;
+  page_size?: number;
+  sort_direction?: "asc" | "desc";
+  duplicates?: "possible" | "exclude";
+  untagged?: boolean;
+  repeats?: "file";
+  description?: string;
 };
 
 export type ImportOpenReview = {
@@ -2174,6 +2564,9 @@ export type ImportDeleteResult = {
   deleted_transaction_count: number;
 };
 
+const IMPORT_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const IMPORT_SUMMARY_HASH_PATTERN = /^[0-9a-f]{32,128}$/i;
+
 const IMPORT_ERROR_KINDS = new Set<string>([
   "invalid_request",
   "file_too_large",
@@ -2217,9 +2610,54 @@ function importHeaders(sessionToken: string, hasJsonBody: boolean): Record<strin
   return headers;
 }
 
+function isImportReviewSummary(value: unknown): value is ImportReviewSummary {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === "string" &&
+    IMPORT_UUID_PATTERN.test(value.id) &&
+    typeof value.financial_account_id === "string" &&
+    typeof value.source_kind === "string" &&
+    (typeof value.start_date === "string" || value.start_date === null) &&
+    (typeof value.end_date === "string" || value.end_date === null) &&
+    Number.isSafeInteger(value.version) &&
+    (value.version as number) >= 1 &&
+    typeof value.summary_hash === "string" &&
+    IMPORT_SUMMARY_HASH_PATTERN.test(value.summary_hash) &&
+    typeof value.total_rows === "number" &&
+    typeof value.imported_count === "number" &&
+    typeof value.suppressed_count === "number" &&
+    typeof value.skipped_count === "number" &&
+    typeof value.invalid_unskipped_count === "number" &&
+    typeof value.within_file_pending_count === "number" &&
+    typeof value.possible_duplicate_count === "number" &&
+    typeof value.exact_override_count === "number" &&
+    typeof value.categorised_count === "number" &&
+    typeof value.status === "string" &&
+    typeof value.expires_at === "string" &&
+    typeof value.statement_override === "boolean" &&
+    typeof value.statement_override_count === "number"
+  );
+}
+
+function isImportCommitResult(value: unknown): value is ImportCommitResult {
+  if (!isRecord(value) || typeof value.replayed !== "boolean" || !isRecord(value.statement)) {
+    return false;
+  }
+  return (
+    typeof value.statement.id === "string" &&
+    IMPORT_UUID_PATTERN.test(value.statement.id) &&
+    typeof value.statement.version === "number" &&
+    typeof value.statement.total_rows === "number" &&
+    typeof value.statement.imported_count === "number"
+  );
+}
+
 async function classifyImportFailure(
   response: Response,
-): Promise<{ kind: ImportErrorKind; existingImportIds?: string[] }> {
+): Promise<{ kind: ImportErrorKind; existingImportIds?: string[]; authRequired?: boolean }> {
+  if (response.status === 401) {
+    return { kind: "unavailable", authRequired: true };
+  }
   if (response.status === 429) {
     return { kind: "rate_limited" };
   }
@@ -2269,37 +2707,121 @@ async function classifyImportFailure(
   return { kind: "unavailable" };
 }
 
+/**
+ * The commit endpoint's error statuses are fixed by its store mapping. A known
+ * error word in a body with a different status is not an authoritative result
+ * and must stay unavailable.
+ */
+const COMMIT_ERROR_STATUSES: Partial<Record<ImportErrorKind, readonly number[]>> = {
+  not_found: [404],
+  review_expired: [410],
+  import_deleted: [410],
+  review_stale: [409],
+  version_conflict: [409],
+  statement_repeat: [409],
+  idempotency_conflict: [409],
+  account_archived: [409],
+  identity_conflict: [409],
+  tag_unavailable: [409],
+  category_unavailable: [409],
+  invalid_request: [400],
+  invalid_rows: [400],
+  no_included_rows: [400],
+  duplicate_decision_required: [400],
+  processing_limit: [400],
+  file_too_large: [413],
+  unsupported_format: [415],
+};
+
+function commitErrorStatusMatches(status: number, kind: ImportErrorKind): boolean {
+  return COMMIT_ERROR_STATUSES[kind]?.includes(status) ?? false;
+}
+
+/**
+ * A commit outcome needs a body that names the result. A bare status, 429 or
+ * unparseable body cannot prove that the exact attempt committed or rolled
+ * back, so those remain unavailable rather than becoming terminal results.
+ */
+async function classifyCommitFailure(response: Response): Promise<ImportRequestResult<never>> {
+  if (response.status === 401) {
+    return { ok: false, kind: "unavailable", authRequired: true };
+  }
+  if (response.status === 429) {
+    return { ok: false, kind: "unavailable" };
+  }
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return { ok: false, kind: "unavailable" };
+  }
+  if (!isRecord(body) || typeof body.error !== "string" || !IMPORT_ERROR_KINDS.has(body.error)) {
+    return { ok: false, kind: "unavailable" };
+  }
+
+  const kind = body.error as ImportErrorKind;
+  if (!commitErrorStatusMatches(response.status, kind)) {
+    return { ok: false, kind: "unavailable" };
+  }
+
+  const existing = body.existing_import_ids;
+  return {
+    ok: false,
+    kind,
+    existingImportIds: Array.isArray(existing)
+      ? existing.filter((value): value is string => typeof value === "string")
+      : undefined,
+  };
+}
+
 async function importRequest<T>(
+  operation: string,
   sessionToken: string,
   method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
   body?: Record<string, unknown>,
+  options?: { requireProof?: boolean; validate?: (value: unknown) => value is T },
 ): Promise<ImportRequestResult<T>> {
   if (!sessionToken) {
     return { ok: false, kind: "unavailable" };
   }
 
-  try {
-    const init: RequestInit = {
-      method,
-      headers: importHeaders(sessionToken, body !== undefined),
-      cache: "no-store",
-    };
-    if (body !== undefined) {
-      init.body = JSON.stringify(body);
-    }
-    const response = await fetch(`${backendUrl()}${path}`, init);
-    if (!response.ok) {
-      const failure = await classifyImportFailure(response);
-      return { ok: false, ...failure };
-    }
-    return { ok: true, value: (await response.json()) as T };
-  } catch {
-    return { ok: false, kind: "unavailable" };
-  }
+  return observeCall(
+    operation,
+    async (fetch) => {
+      try {
+        const init: RequestInit = {
+          method,
+          headers: importHeaders(sessionToken, body !== undefined),
+          cache: "no-store",
+        };
+        if (body !== undefined) {
+          init.body = JSON.stringify(body);
+        }
+        const response = await fetch(`${backendUrl()}${path}`, init);
+        if (!response.ok) {
+          if (options?.requireProof) {
+            return await classifyCommitFailure(response);
+          }
+          const failure = await classifyImportFailure(response);
+          return { ok: false, ...failure };
+        }
+        const value: unknown = await response.json();
+        if (options?.validate !== undefined && !options.validate(value)) {
+          return { ok: false, kind: "unavailable" };
+        }
+        return { ok: true, value: value as T };
+      } catch {
+        return { ok: false, kind: "unavailable" };
+      }
+    },
+    { reportFailureToOwner: options?.requireProof },
+  );
 }
 
 async function uploadImport<T>(
+  operation: string,
   sessionToken: string,
   path: string,
   fileBytes: Uint8Array,
@@ -2311,31 +2833,37 @@ async function uploadImport<T>(
     return { ok: false, kind: "unavailable" };
   }
 
-  try {
-    const form = new FormData();
-    form.append("options", optionsJson);
-    const copy = new Uint8Array(fileBytes.byteLength);
-    copy.set(fileBytes);
-    form.append(
-      "file",
-      new Blob([copy.buffer as ArrayBuffer], { type: "application/octet-stream" }),
-      filename,
-    );
-    const response = await fetch(`${backendUrl()}${path}`, {
-      method: "POST",
-      headers: importHeaders(sessionToken, false),
-      body: form,
-      cache: "no-store",
-      signal,
-    });
-    if (!response.ok) {
-      const failure = await classifyImportFailure(response);
-      return { ok: false, ...failure };
-    }
-    return { ok: true, value: (await response.json()) as T };
-  } catch {
-    return { ok: false, kind: "unavailable" };
-  }
+  return observeCall(
+    operation,
+    async (fetch) => {
+      try {
+        const form = new FormData();
+        form.append("options", optionsJson);
+        const copy = new Uint8Array(fileBytes.byteLength);
+        copy.set(fileBytes);
+        form.append(
+          "file",
+          new Blob([copy.buffer as ArrayBuffer], { type: "application/octet-stream" }),
+          filename,
+        );
+        const response = await fetch(`${backendUrl()}${path}`, {
+          method: "POST",
+          headers: importHeaders(sessionToken, false),
+          body: form,
+          cache: "no-store",
+          signal,
+        });
+        if (!response.ok) {
+          const failure = await classifyImportFailure(response);
+          return { ok: false, ...failure };
+        }
+        return { ok: true, value: (await response.json()) as T };
+      } catch {
+        return { ok: false, kind: "unavailable" };
+      }
+    },
+    { reportFailureToOwner: true },
+  );
 }
 
 export async function inspectImportFile(
@@ -2346,6 +2874,7 @@ export async function inspectImportFile(
   signal?: AbortSignal,
 ): Promise<ImportRequestResult<ImportInspectResult>> {
   return uploadImport<ImportInspectResult>(
+    "imports.inspect",
     sessionToken,
     "/v1/finance/imports/inspect",
     fileBytes,
@@ -2363,6 +2892,7 @@ export async function prepareImportReview(
   signal?: AbortSignal,
 ): Promise<ImportRequestResult<ImportReviewDetail>> {
   return uploadImport<ImportReviewDetail>(
+    "imports.prepare",
     sessionToken,
     "/v1/finance/imports/reviews",
     fileBytes,
@@ -2376,6 +2906,7 @@ export async function listOpenImportReviews(
   sessionToken: string,
 ): Promise<ImportRequestResult<{ reviews: ImportOpenReview[] }>> {
   return importRequest<{ reviews: ImportOpenReview[] }>(
+    "imports.list_reviews",
     sessionToken,
     "GET",
     "/v1/finance/imports/reviews",
@@ -2386,7 +2917,7 @@ export async function getImportReview(
   sessionToken: string,
   reviewId: string,
   page = 1,
-  pageSize = 100,
+  pageSize = 200,
   sortDirection: "asc" | "desc" = "desc",
   possibleDuplicatesOnly = false,
   untaggedOnly = false,
@@ -2400,9 +2931,69 @@ export async function getImportReview(
     untaggedOnly ? "&untagged=true" : "",
   ].join("");
   return importRequest<ImportReviewDetail>(
+    "imports.get_review",
     sessionToken,
     "GET",
     `/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}?page=${page}&page_size=${pageSize}&sort_direction=${sortDirection}${filters}`,
+  );
+}
+
+/**
+ * Whether the current session can prove it owns a review for the
+ * commit-not-found fallback. Only a well-formed 200 summary for this exact
+ * review, or a 410 body that explicitly says `review_expired`, is proof.
+ * A bare 410, a 404, a 500 carrying an error word, a malformed 200, a
+ * transport failure or a different review id all stay ambiguous.
+ */
+export type ImportReviewOwnership = "owned" | "expired" | "ambiguous";
+
+export async function getImportReviewOwnership(
+  sessionToken: string,
+  reviewId: string,
+): Promise<ImportReviewOwnership> {
+  return observeCall("imports.review_ownership", async (fetch) => {
+    try {
+      const response = await fetch(
+        `${backendUrl()}/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}?page=1&page_size=1&sort_direction=asc`,
+        { method: "GET", headers: importHeaders(sessionToken, false), cache: "no-store" },
+      );
+      // Only the endpoint's normal 200 is ownership proof. A well-shaped body
+      // paired with 201, 202 or 206 is not that endpoint's success response.
+      if (response.status === 200) {
+        const value: unknown = await response.json();
+        if (!isRecord(value) || !isRecord(value.summary) || !isImportReviewSummary(value.summary)) {
+          return "ambiguous";
+        }
+        return value.summary.id === reviewId ? "owned" : "ambiguous";
+      }
+      if (response.status === 410) {
+        try {
+          const body: unknown = await response.json();
+          if (isRecord(body) && body.error === "review_expired") {
+            return "expired";
+          }
+        } catch {
+          // A bare or malformed 410 is not ownership proof.
+        }
+      }
+      return "ambiguous";
+    } catch {
+      return "ambiguous";
+    }
+  });
+}
+
+export async function queryImportReview(
+  sessionToken: string,
+  reviewId: string,
+  query: ImportReviewQuery,
+): Promise<ImportRequestResult<ImportReviewDetail>> {
+  return importRequest<ImportReviewDetail>(
+    "imports.query_review",
+    sessionToken,
+    "POST",
+    `/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}/query`,
+    query as Record<string, unknown>,
   );
 }
 
@@ -2421,10 +3012,12 @@ export async function patchImportReview(
     body.statement_override = statementOverride;
   }
   return importRequest<ImportReviewSummary>(
+    "imports.update_review",
     sessionToken,
     "PATCH",
     `/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}`,
     body,
+    { validate: isImportReviewSummary },
   );
 }
 
@@ -2434,10 +3027,12 @@ export async function refreshImportReview(
   expectedReviewVersion: number,
 ): Promise<ImportRequestResult<ImportReviewSummary>> {
   return importRequest<ImportReviewSummary>(
+    "imports.refresh_review",
     sessionToken,
     "POST",
     `/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}/refresh`,
     { expected_review_version: expectedReviewVersion },
+    { validate: isImportReviewSummary },
   );
 }
 
@@ -2448,6 +3043,7 @@ export async function commitImportReview(
   confirmedSummaryHash: string,
 ): Promise<ImportRequestResult<ImportCommitResult>> {
   return importRequest<ImportCommitResult>(
+    "imports.commit",
     sessionToken,
     "POST",
     `/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}/commit`,
@@ -2455,6 +3051,7 @@ export async function commitImportReview(
       expected_review_version: expectedReviewVersion,
       confirmed_summary_hash: confirmedSummaryHash,
     },
+    { requireProof: true, validate: isImportCommitResult },
   );
 }
 
@@ -2464,6 +3061,7 @@ export async function abandonImportReview(
   expectedReviewVersion: number,
 ): Promise<ImportRequestResult<ImportAbandonResult>> {
   return importRequest<ImportAbandonResult>(
+    "imports.abandon",
     sessionToken,
     "POST",
     `/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}/abandon`,
@@ -2487,6 +3085,7 @@ export async function listImportHistory(
   if (options?.limit) params.set("limit", String(options.limit));
   const query = params.toString();
   return importRequest<ImportHistoryPage>(
+    "imports.list_history",
     sessionToken,
     "GET",
     `/v1/finance/imports${query ? `?${query}` : ""}`,
@@ -2497,9 +3096,10 @@ export async function getImportStatement(
   sessionToken: string,
   statementId: string,
   page = 1,
-  pageSize = 100,
+  pageSize = 200,
 ): Promise<ImportRequestResult<ImportStatementDetail>> {
   return importRequest<ImportStatementDetail>(
+    "imports.current",
     sessionToken,
     "GET",
     `/v1/finance/imports/${encodeURIComponent(statementId)}?page=${page}&page_size=${pageSize}`,
@@ -2514,6 +3114,7 @@ export async function setImportVisibility(
   expectedTransactionCount: number,
 ): Promise<ImportRequestResult<ImportStatementSummary>> {
   return importRequest<ImportStatementSummary>(
+    hidden ? "imports.hide" : "imports.restore",
     sessionToken,
     "POST",
     `/v1/finance/imports/${encodeURIComponent(statementId)}/${hidden ? "hide" : "restore"}`,
@@ -2532,6 +3133,7 @@ export async function deleteImportStatement(
   expectedTransactionCount: number,
 ): Promise<ImportRequestResult<ImportDeleteResult>> {
   return importRequest<ImportDeleteResult>(
+    "imports.delete",
     sessionToken,
     "DELETE",
     `/v1/finance/imports/${encodeURIComponent(statementId)}`,
@@ -2582,6 +3184,7 @@ export type ReportPeriodInput = {
 
 export type ReportFilters = {
   financial_account_id?: string;
+  financial_account_ids?: string[];
   category_id?: string;
   merchant_tag?: string;
   direction?: "in" | "out" | "zero";
@@ -2603,6 +3206,7 @@ export type ReportFilterDescriptor = {
   start_date: string;
   end_date: string;
   financial_account_id: string | null;
+  financial_account_ids?: string[] | null;
   category_id: string | null;
   merchant_tag: string | null;
   category_kind: string | null;
@@ -2715,6 +3319,30 @@ export type ReportGroupTotals = {
   money_out: string;
   net: string;
   count: number;
+};
+
+export type ReportExpenseGroupCategory = {
+  id: string;
+  display_name: string;
+  is_archived: boolean;
+  amount: string;
+  count: number;
+  prior_amount: string | null;
+  prior_count: number | null;
+  descriptor: ReportFilterDescriptor | null;
+};
+
+export type ReportExpenseGroup = {
+  id: string;
+  display_name: string;
+  amount: string;
+  prior_amount: string | null;
+  categories: ReportExpenseGroupCategory[];
+};
+
+export type ReportExpenseGroupBreakdown = {
+  groups: ReportExpenseGroup[];
+  ungrouped: ReportExpenseGroupCategory[];
 };
 
 export type ReportUntagged = {
@@ -2937,10 +3565,12 @@ export type ReportResponse = {
   salary_cycle_trend?: ReportBucket[] | null;
   coverage: ReportCoveragePair | null;
   focus_group: ReportGroupTotals | null;
+  expense_group_breakdown?: ReportExpenseGroupBreakdown | null;
   transactions: ReportTransactionPage | null;
   category_changes: ReportCategoryChanges | null;
   setup: ReportSetup | null;
   policy_labels: string[];
+  transaction_health: TransactionHealth | null;
 };
 
 export type SalaryCycleBoundary = {
@@ -2999,6 +3629,7 @@ export type SalaryCycleRemove = {
 };
 
 async function reportRequest<T>(
+  operation: string,
   sessionToken: string,
   method: "GET" | "POST" | "DELETE",
   path: string,
@@ -3008,63 +3639,65 @@ async function reportRequest<T>(
     return { ok: false, kind: "unauthorized" };
   }
 
-  try {
-    const init: RequestInit = {
-      method,
-      headers: financeHeaders(sessionToken, body !== undefined),
-      cache: "no-store",
-    };
-    if (body !== undefined) {
-      init.body = JSON.stringify(body);
-    }
+  return observeCall(operation, async (fetch) => {
+    try {
+      const init: RequestInit = {
+        method,
+        headers: financeHeaders(sessionToken, body !== undefined),
+        cache: "no-store",
+      };
+      if (body !== undefined) {
+        init.body = JSON.stringify(body);
+      }
 
-    const response = await fetch(`${backendUrl()}${path}`, init);
-    if (response.ok) {
-      return { ok: true, value: (await response.json()) as T };
-    }
+      const response = await fetch(`${backendUrl()}${path}`, init);
+      if (response.ok) {
+        return { ok: true, value: (await response.json()) as T };
+      }
 
-    if (response.status === 401) {
+      if (response.status === 401) {
+        try {
+          const denial: unknown = await response.json();
+          if (
+            typeof denial === "object" &&
+            denial !== null &&
+            "error" in denial &&
+            (denial as { error?: unknown }).error === "unauthorized"
+          ) {
+            return { ok: false, kind: "unauthorized" };
+          }
+        } catch {
+          // A malformed upstream 401 does not establish that the session expired.
+        }
+        return { ok: false, kind: "unavailable" };
+      }
+      if (response.status === 413) {
+        return { ok: false, kind: "request_too_large" };
+      }
+      if (response.status === 429) {
+        return { ok: false, kind: "rate_limited" };
+      }
+      if (response.status === 404) {
+        return { ok: false, kind: "not_found" };
+      }
+
       try {
-        const denial: unknown = await response.json();
-        if (
-          typeof denial === "object" &&
-          denial !== null &&
-          "error" in denial &&
-          (denial as { error?: unknown }).error === "unauthorized"
-        ) {
-          return { ok: false, kind: "unauthorized" };
+        const failure: unknown = await response.json();
+        if (typeof failure === "object" && failure !== null && "error" in failure) {
+          const error = (failure as { error?: unknown }).error;
+          if (typeof error === "string" && REPORT_ERROR_KINDS.has(error)) {
+            return { ok: false, kind: error as ReportErrorKind };
+          }
         }
       } catch {
-        // A malformed upstream 401 does not establish that the session expired.
+        // An unreadable failure is indistinguishable from an unavailable backend.
       }
+
+      return { ok: false, kind: response.status === 422 ? "receipt_ineligible" : "unavailable" };
+    } catch {
       return { ok: false, kind: "unavailable" };
     }
-    if (response.status === 413) {
-      return { ok: false, kind: "request_too_large" };
-    }
-    if (response.status === 429) {
-      return { ok: false, kind: "rate_limited" };
-    }
-    if (response.status === 404) {
-      return { ok: false, kind: "not_found" };
-    }
-
-    try {
-      const failure: unknown = await response.json();
-      if (typeof failure === "object" && failure !== null && "error" in failure) {
-        const error = (failure as { error?: unknown }).error;
-        if (typeof error === "string" && REPORT_ERROR_KINDS.has(error)) {
-          return { ok: false, kind: error as ReportErrorKind };
-        }
-      }
-    } catch {
-      // An unreadable failure is indistinguishable from an unavailable backend.
-    }
-
-    return { ok: false, kind: response.status === 422 ? "receipt_ineligible" : "unavailable" };
-  } catch {
-    return { ok: false, kind: "unavailable" };
-  }
+  });
 }
 
 export async function queryReport(
@@ -3072,6 +3705,7 @@ export async function queryReport(
   query: ReportQuery,
 ): Promise<ReportRequestResult<ReportResponse>> {
   return reportRequest<ReportResponse>(
+    "reports.query",
     sessionToken,
     "POST",
     "/v1/finance/reports/query",
@@ -3084,7 +3718,12 @@ export async function listSalaryCycles(
   beforeDate?: string | null,
 ): Promise<ReportRequestResult<SalaryCycleList>> {
   const query = beforeDate ? `?before_date=${encodeURIComponent(beforeDate)}` : "";
-  return reportRequest<SalaryCycleList>(sessionToken, "GET", `/v1/finance/salary-cycles${query}`);
+  return reportRequest<SalaryCycleList>(
+    "salary_cycles.list",
+    sessionToken,
+    "GET",
+    `/v1/finance/salary-cycles${query}`,
+  );
 }
 
 export async function previewSalaryCycle(
@@ -3097,6 +3736,7 @@ export async function previewSalaryCycle(
   },
 ): Promise<ReportRequestResult<SalaryCyclePreview>> {
   return reportRequest<SalaryCyclePreview>(
+    "salary_cycles.preview",
     sessionToken,
     "POST",
     "/v1/finance/salary-cycles/preview",
@@ -3114,6 +3754,7 @@ export async function confirmSalaryCycle(
   },
 ): Promise<ReportRequestResult<SalaryCycleConfirm>> {
   return reportRequest<SalaryCycleConfirm>(
+    "salary_cycles.confirm",
     sessionToken,
     "POST",
     "/v1/finance/salary-cycles",
@@ -3127,6 +3768,7 @@ export async function removeSalaryCycle(
   input: { expected_revision: string; confirm: true },
 ): Promise<ReportRequestResult<SalaryCycleRemove>> {
   return reportRequest<SalaryCycleRemove>(
+    "salary_cycles.remove",
     sessionToken,
     "DELETE",
     `/v1/finance/salary-cycles/${encodeURIComponent(id)}`,
@@ -3213,6 +3855,7 @@ async function classifyGoalFailure(
 }
 
 async function goalWriteRequest<T>(
+  operation: string,
   sessionToken: string,
   method: "POST" | "PATCH",
   path: string,
@@ -3223,30 +3866,33 @@ async function goalWriteRequest<T>(
     return { ok: false, kind: "unauthorized" };
   }
 
-  try {
-    const response = await fetch(`${backendUrl()}${path}`, {
-      method,
-      headers: financeHeaders(sessionToken, true),
-      body: JSON.stringify(body),
-      cache: "no-store",
-    });
-    if (response.ok) {
-      try {
-        const value: unknown = await response.json();
-        return validate(value) ? { ok: true, value } : { ok: false, kind: "unknown_outcome" };
-      } catch {
-        return { ok: false, kind: "unknown_outcome" };
+  return observeCall(operation, async (fetch) => {
+    try {
+      const response = await fetch(`${backendUrl()}${path}`, {
+        method,
+        headers: financeHeaders(sessionToken, true),
+        body: JSON.stringify(body),
+        cache: "no-store",
+      });
+      if (response.ok) {
+        try {
+          const value: unknown = await response.json();
+          return validate(value) ? { ok: true, value } : { ok: false, kind: "unknown_outcome" };
+        } catch {
+          return { ok: false, kind: "unknown_outcome" };
+        }
       }
-    }
 
-    return { ok: false, kind: await classifyGoalFailure(response, true) };
-  } catch {
-    // A transport failure can happen before or after the backend commits.
-    return { ok: false, kind: "unknown_outcome" };
-  }
+      return { ok: false, kind: await classifyGoalFailure(response, true) };
+    } catch {
+      // A transport failure can happen before or after the backend commits.
+      return { ok: false, kind: "unknown_outcome" };
+    }
+  });
 }
 
 async function goalReadRequest<T>(
+  operation: string,
   sessionToken: string,
   path: string,
   validate: (value: unknown) => value is T,
@@ -3255,25 +3901,27 @@ async function goalReadRequest<T>(
     return { ok: false, kind: "unauthorized" };
   }
 
-  try {
-    const response = await fetch(`${backendUrl()}${path}`, {
-      method: "GET",
-      headers: financeHeaders(sessionToken, false),
-      cache: "no-store",
-    });
-    if (response.ok) {
-      try {
-        const value: unknown = await response.json();
-        return validate(value) ? { ok: true, value } : { ok: false, kind: "unavailable" };
-      } catch {
-        return { ok: false, kind: "unavailable" };
+  return observeCall(operation, async (fetch) => {
+    try {
+      const response = await fetch(`${backendUrl()}${path}`, {
+        method: "GET",
+        headers: financeHeaders(sessionToken, false),
+        cache: "no-store",
+      });
+      if (response.ok) {
+        try {
+          const value: unknown = await response.json();
+          return validate(value) ? { ok: true, value } : { ok: false, kind: "unavailable" };
+        } catch {
+          return { ok: false, kind: "unavailable" };
+        }
       }
-    }
 
-    return { ok: false, kind: await classifyGoalFailure(response, false) };
-  } catch {
-    return { ok: false, kind: "unavailable" };
-  }
+      return { ok: false, kind: await classifyGoalFailure(response, false) };
+    } catch {
+      return { ok: false, kind: "unavailable" };
+    }
+  });
 }
 
 export function listGoals(
@@ -3289,11 +3937,17 @@ export function listGoals(
   }
   const suffix = query.size > 0 ? `?${query.toString()}` : "";
 
-  return goalReadRequest<GoalPage>(sessionToken, `/v1/finance/goals${suffix}`, isGoalPage);
+  return goalReadRequest<GoalPage>(
+    "goals.list",
+    sessionToken,
+    `/v1/finance/goals${suffix}`,
+    isGoalPage,
+  );
 }
 
 export function getGoal(sessionToken: string, id: string): Promise<GoalRequestResult<Goal>> {
   return goalReadRequest<Goal>(
+    "goals.current",
     sessionToken,
     `/v1/finance/goals/${encodeURIComponent(id)}`,
     isGoalRow,
@@ -3311,7 +3965,14 @@ export function createGoal(
     opening?: { set_aside_amount: string; paid_amount: string; occurred_on: string };
   },
 ): Promise<GoalRequestResult<Goal>> {
-  return goalWriteRequest<Goal>(sessionToken, "POST", "/v1/finance/goals", input, isGoalRow);
+  return goalWriteRequest<Goal>(
+    "goals.create",
+    sessionToken,
+    "POST",
+    "/v1/finance/goals",
+    input,
+    isGoalRow,
+  );
 }
 
 export function updateGoal(
@@ -3325,6 +3986,7 @@ export function updateGoal(
   },
 ): Promise<GoalRequestResult<Goal>> {
   return goalWriteRequest<Goal>(
+    "goals.update",
     sessionToken,
     "PATCH",
     `/v1/finance/goals/${encodeURIComponent(id)}`,
@@ -3341,6 +4003,7 @@ export function listGoalEntries(
   const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
 
   return goalReadRequest<GoalEntryPage>(
+    "goals.list_entries",
     sessionToken,
     `/v1/finance/goals/${encodeURIComponent(goalId)}/entries${suffix}`,
     isGoalEntryPage,
@@ -3362,6 +4025,7 @@ export function addGoalEntry(
   },
 ): Promise<GoalRequestResult<{ goal: Goal; entry: GoalEntry }>> {
   return goalWriteRequest<{ goal: Goal; entry: GoalEntry }>(
+    "goals.append_entry",
     sessionToken,
     "POST",
     `/v1/finance/goals/${encodeURIComponent(goalId)}/entries`,
@@ -3382,6 +4046,7 @@ export function reverseGoalEntry(
   },
 ): Promise<GoalRequestResult<{ goal: Goal; entry: GoalEntry }>> {
   return goalWriteRequest<{ goal: Goal; entry: GoalEntry }>(
+    "goals.reverse_entry",
     sessionToken,
     "POST",
     `/v1/finance/goals/${encodeURIComponent(goalId)}/entries/${encodeURIComponent(entryId)}/reverse`,
@@ -3405,6 +4070,7 @@ export function archiveGoal(
   expectedVersion: string,
 ): Promise<GoalRequestResult<Goal>> {
   return goalWriteRequest<Goal>(
+    "goals.archive",
     sessionToken,
     "POST",
     `/v1/finance/goals/${encodeURIComponent(id)}/archive`,
@@ -3419,6 +4085,7 @@ export function restoreGoal(
   expectedVersion: string,
 ): Promise<GoalRequestResult<Goal>> {
   return goalWriteRequest<Goal>(
+    "goals.restore",
     sessionToken,
     "POST",
     `/v1/finance/goals/${encodeURIComponent(id)}/restore`,
