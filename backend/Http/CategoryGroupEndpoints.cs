@@ -24,6 +24,7 @@ public sealed class CategoryGroupApi(FinanceGuard guard, CategoryGroupStore stor
         app.MapPatch("/v1/finance/category-groups/{id:guid}", RenameAsync).Observe("category_groups.rename");
         app.MapDelete("/v1/finance/category-groups/{id:guid}", DeleteAsync).Observe("category_groups.delete");
         app.MapPatch("/v1/finance/category-groups/memberships/{categoryId:guid}", SetMembershipAsync).Observe("category_groups.set_membership");
+        app.MapPost("/v1/finance/category-groups/suggested", ApplySuggestedGroupAsync).Observe("category_groups.apply_suggested");
     }
 
     private Task<IResult> ListAsync(HttpContext context, CancellationToken cancellationToken) =>
@@ -207,6 +208,46 @@ public sealed class CategoryGroupApi(FinanceGuard guard, CategoryGroupStore stor
             return OutcomeError(outcome);
         }, "category_groups_membership");
 
+    private Task<IResult> ApplySuggestedGroupAsync(HttpContext context, CancellationToken cancellationToken) =>
+        GuardedAsync(context, async () =>
+        {
+            var (authority, failure) = await guard.AuthenticateAsync(context, cancellationToken);
+            if (failure is not null)
+            {
+                return failure;
+            }
+            if (RequestInput.HasQuery(context.Request))
+            {
+                return Errors.InvalidRequest();
+            }
+
+            (byte[]? body, bool tooLarge) = await ReadBodyAsync(context.Request, cancellationToken);
+            if (tooLarge)
+            {
+                return Errors.RequestTooLarge();
+            }
+            if (!TryParseGroupBody(body, requireName: true, out string? expectedRevision, out string? displayName, out _))
+            {
+                return Errors.InvalidRequest();
+            }
+
+            CategoryGroupOutcome outcome = await store.ApplySuggestedGroupAsync(
+                authority!,
+                displayName,
+                expectedRevision,
+                cancellationToken);
+            if (outcome is CategoryGroupOutcome.Success success)
+            {
+                _audit.LogInformation(
+                    "audit.finance_category_groups_suggested_applied customer_id={CustomerId} revision={Revision}",
+                    authority!.CustomerId,
+                    success.Snapshot.Revision);
+                return Snapshot(success.Snapshot);
+            }
+
+            return OutcomeError(outcome);
+        }, "category_groups_apply_suggested");
+
     private static IResult OutcomeError(CategoryGroupOutcome outcome) => outcome switch
     {
         CategoryGroupOutcome.InvalidRequest => Errors.InvalidRequest(),
@@ -234,6 +275,14 @@ public sealed class CategoryGroupApi(FinanceGuard guard, CategoryGroupStore stor
                     display_name = category.DisplayName,
                     is_archived = category.IsArchived,
                     group_id = category.GroupId,
+                })
+                .ToArray(),
+            suggested_groups = snapshot.SuggestedGroups
+                .Select(group => new
+                {
+                    display_name = group.DisplayName,
+                    already_exists = group.AlreadyExists,
+                    categories = group.Categories.ToArray(),
                 })
                 .ToArray(),
         }, statusCode: statusCode);

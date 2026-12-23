@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using argus.Server.Finance;
 
 namespace argus.Server.Transactions;
 
@@ -183,7 +184,9 @@ public sealed record TransactionPageResult(TransactionResponse[] Transactions,
 public sealed record TransactionSuggestionResponse(Guid TransactionId,
                                                    TransactionTagRef[] SuggestedTags,
                                                    TransactionCategoryRef? SuggestedCategory,
-                                                   bool HasMoreSuggestions);
+                                                   bool HasMoreSuggestions,
+                                                   IReadOnlyDictionary<Guid, SuggestionEvidence> SuggestedTagEvidence,
+                                                   SuggestionEvidence? SuggestedCategoryEvidence);
 
 public sealed record TransactionMoneyDiagnostic(long Count,
                                                 string MoneyIn,
@@ -202,7 +205,9 @@ public sealed record TransactionDetailResult(TransactionResponse Transaction,
                                              TransactionCategoryRef? SuggestedCategory,
                                              bool HasMoreSuggestions,
                                              int? SourcePage,
-                                             int SourceRowNumber);
+                                             int SourceRowNumber,
+                                             IReadOnlyDictionary<Guid, SuggestionEvidence> SuggestedTagEvidence,
+                                             SuggestionEvidence? SuggestedCategoryEvidence);
 
 public sealed record TransactionMutationResult(TransactionResponse Transaction,
                                                int SelectedCount,

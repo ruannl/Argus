@@ -22,10 +22,12 @@ vi.mock("@/lib/server/import-actions", () => ({
   abandonImportReviewAction: vi.fn(),
   commitImportReviewAction: vi.fn(),
   patchImportReviewAction: vi.fn(),
+  queryImportReviewAction: vi.fn(),
   refreshImportReviewAction: vi.fn(),
 }));
 
 vi.mock("@/lib/server/finance-actions", () => ({
+  createCategoryAction: vi.fn(),
   createMerchantTagAction: vi.fn(),
 }));
 
@@ -42,11 +44,12 @@ import {
   listMerchantTags,
 } from "@/lib/server/backend-client";
 import { endSessionAction } from "@/lib/server/account-actions";
-import { createMerchantTagAction } from "@/lib/server/finance-actions";
+import { createCategoryAction, createMerchantTagAction } from "@/lib/server/finance-actions";
 import {
   abandonImportReviewAction,
   commitImportReviewAction,
   patchImportReviewAction,
+  queryImportReviewAction,
   refreshImportReviewAction,
 } from "@/lib/server/import-actions";
 import type { ImportActionResult } from "@/lib/server/import-actions";
@@ -206,6 +209,30 @@ const extraRow = {
   selected_tag_ids: [],
 };
 
+const sparRow = {
+  ...rows[0],
+  row_id: "row-6",
+  source_line: 13,
+  source_row_number: 6,
+  raw_values: { date: "2024/01/07", amount: "-14.00", description: "Spar Menlyn" },
+  transaction_date: "2024-01-07",
+  description: "Spar Menlyn",
+  amount: "-14.00",
+  suggested_tag_ids: [],
+  selected_tag_ids: [],
+};
+
+const sparRowTwo = {
+  ...sparRow,
+  row_id: "row-7",
+  source_line: 14,
+  source_row_number: 7,
+  raw_values: { date: "2024/01/08", amount: "-15.00", description: "SuperSpar Dely Road" },
+  transaction_date: "2024-01-08",
+  description: "SuperSpar Dely Road",
+  amount: "-15.00",
+};
+
 const tag = {
   id: "tag-id",
   display_name: "Woolworths",
@@ -243,6 +270,14 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+async function openClassification(user: ReturnType<typeof userEvent.setup>, rowNumber: number) {
+  await user.click(
+    screen.getByRole("button", {
+      name: `Show classification and details for row ${rowNumber}`,
+    }),
+  );
+}
+
 describe("import review page", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -252,9 +287,11 @@ describe("import review page", () => {
     vi.mocked(getImportReview).mockReset();
     vi.mocked(listMerchantTags).mockReset();
     vi.mocked(listCategories).mockReset();
+    vi.mocked(createCategoryAction).mockReset();
     vi.mocked(createMerchantTagAction).mockReset();
     vi.mocked(endSessionAction).mockReset();
     vi.mocked(patchImportReviewAction).mockReset();
+    vi.mocked(queryImportReviewAction).mockReset();
     vi.mocked(commitImportReviewAction).mockReset();
     vi.mocked(refreshImportReviewAction).mockReset();
     vi.mocked(abandonImportReviewAction).mockReset();
@@ -275,7 +312,8 @@ describe("import review page", () => {
     });
   });
 
-  it("renders read-only rows, blockers, suggestions, and duplicate controls", async () => {
+  it("renders compact rows with classification controls in expanded details", async () => {
+    const user = userEvent.setup();
     vi.mocked(getImportReview).mockResolvedValue({
       ok: true,
       value: { summary, page: { rows, total: 4, page: 1, page_size: 50 } },
@@ -291,18 +329,63 @@ describe("import review page", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Import review" })).toBeInTheDocument();
     expect(screen.getAllByText("Woolworths groceries").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Broken amount").length).toBeGreaterThan(0);
-    expect(screen.getByText("Matches an existing occurrence")).toBeInTheDocument();
-    expect(screen.getByText("Keep all in group")).toBeInTheDocument();
-    expect(screen.getByText("Add Woolworths")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Use suggested tag Woolworths for row 1" }),
+    ).toBeInTheDocument();
+    const suggestedCount = screen.getByText("1 suggested");
+    expect(suggestedCount).toBeInTheDocument();
+    expect(suggestedCount).toHaveAttribute("title", "Suggested tag: Woolworths");
+    expect(suggestedCount).toHaveClass("text-suggestion-line");
+    expect(screen.getAllByText("None")[0]).toHaveClass("border-warning-line");
+    expect(screen.queryByRole("region", { name: "Quick category" })).not.toBeInTheDocument();
     expect(
       screen.getByText("Invalid rows must be marked as skipped before committing."),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Commit import" })).toBeDisabled();
 
+    await openClassification(user, 1);
+    expect(screen.getByRole("button", { name: "Use Woolworths" })).toBeInTheDocument();
+    await openClassification(user, 3);
+    expect(screen.getByText("Matches an existing occurrence")).toBeInTheDocument();
+    await openClassification(user, 4);
+    expect(screen.getByText("Keep all in group")).toBeInTheDocument();
+
     const nav = screen.getByRole("navigation", { name: "Workspace" });
     expect(within(nav).getByRole("link", { name: "Imports" })).toHaveAttribute(
       "aria-current",
       "page",
+    );
+  });
+
+  it("lists every suggested tag in the suggestion-count tooltip", async () => {
+    const checkers = { ...tag, id: "tag-checkers", display_name: "Checkers" };
+    const multiSuggestionRow = {
+      ...rows[0],
+      suggested_tag_ids: [tag.id, checkers.id],
+      selected_tag_ids: [],
+    };
+    vi.mocked(listMerchantTags).mockResolvedValue({
+      ok: true,
+      value: { merchant_tags: [tag, checkers] },
+    });
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: { summary, page: { rows: [multiSuggestionRow], total: 1, page: 1, page_size: 50 } },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    const count = screen.getByText("2 suggested");
+    expect(count).toHaveAttribute("title", "Suggested tags: Woolworths, Checkers");
+    const describedBy = count.getAttribute("aria-describedby");
+    expect(describedBy).not.toBeNull();
+    expect(document.getElementById(describedBy as string)).toHaveTextContent(
+      "Suggested tags: Woolworths, Checkers",
     );
   });
 
@@ -323,10 +406,174 @@ describe("import review page", () => {
     const table = screen.getByRole("table", { name: "Import review rows" });
     expect(pages.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(pages).getByLabelText("Sort by date")).toHaveValue("asc");
-    expect(within(pages).getByLabelText("Rows per page")).toHaveValue("50");
+    expect(within(pages).getByLabelText("Rows per page")).toHaveValue("200");
     expect(
       within(pages).getByText(/rows currently included across the review/),
     ).toBeInTheDocument();
+  });
+
+  it("creates a category inline and assigns it to the row", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: { summary, page: { rows, total: 4, page: 1, page_size: 50 } },
+    });
+    vi.mocked(createCategoryAction).mockResolvedValue({
+      ok: true,
+      message: "Category created.",
+      value: {
+        id: "cat-pet",
+        display_name: "Pet care",
+        kind: "Expense",
+        is_system: false,
+        is_default: false,
+        is_archived: false,
+        transaction_count: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    vi.mocked(patchImportReviewAction).mockResolvedValue({
+      ok: true,
+      message: "Review updated.",
+      review: { ...summary, version: 4 },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    await openClassification(user, 1);
+    expect(screen.getByLabelText("New category kind for row 1")).toHaveValue("Expense");
+    await user.type(screen.getByLabelText("New category name for row 1"), "Pet care");
+    await user.click(screen.getByRole("button", { name: "Create and add a category for row 1" }));
+
+    await waitFor(() => expect(createCategoryAction).toHaveBeenCalledTimes(1));
+    const createdForm = vi.mocked(createCategoryAction).mock.calls[0][0];
+    expect(createdForm.get("display_name")).toBe("Pet care");
+    expect(createdForm.get("kind")).toBe("Expense");
+    await waitFor(() =>
+      expect(patchImportReviewAction).toHaveBeenCalledWith(
+        "review-id",
+        3,
+        [{ row_id: "row-1", selected_category_id: "cat-pet" }],
+        undefined,
+      ),
+    );
+  });
+
+  it("suggests explicit category choices to similar rows without auto-applying them", async () => {
+    const user = userEvent.setup();
+    const sourceRow = {
+      ...rows[0],
+      row_id: "row-ww-1",
+      source_line: 200,
+      source_row_number: 1,
+      raw_values: {
+        date: "2026/08/25",
+        amount: "-1459.85",
+        description: "WOOLWORTHS 410586*6466 22 AUG",
+      },
+      transaction_date: "2026-08-25",
+      description: "WOOLWORTHS 410586*6466 22 AUG",
+      amount: "-1459.85",
+      suggested_tag_ids: [],
+      selected_tag_ids: [],
+      suggested_category_id: null,
+      selected_category_id: null,
+      category_decided: false,
+    };
+    const targetRow = {
+      ...sourceRow,
+      row_id: "row-ww-2",
+      source_line: 210,
+      source_row_number: 2,
+      raw_values: {
+        date: "2026/08/25",
+        amount: "-372.93",
+        description: "WOOLWORTHS 410586*6466 24 AUG",
+      },
+      description: "WOOLWORTHS 410586*6466 24 AUG",
+      amount: "-372.93",
+    };
+    vi.mocked(listCategories).mockResolvedValue({
+      ok: true,
+      value: { categories: [groceries, travel] },
+    });
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: {
+        summary: { ...summary, imported_count: 2, categorised_count: 0 },
+        page: { rows: [sourceRow, targetRow], total: 2, page: 1, page_size: 50 },
+      },
+    });
+    vi.mocked(patchImportReviewAction)
+      .mockResolvedValueOnce({
+        ok: true,
+        message: "Review updated.",
+        review: { ...summary, imported_count: 2, categorised_count: 1, version: 4 },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        message: "Review updated.",
+        review: { ...summary, imported_count: 2, categorised_count: 2, version: 5 },
+      });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    await openClassification(user, 1);
+    await user.selectOptions(screen.getByLabelText("Category for row 1"), groceries.id);
+    await waitFor(() =>
+      expect(patchImportReviewAction).toHaveBeenNthCalledWith(
+        1,
+        "review-id",
+        3,
+        [{ row_id: "row-ww-1", selected_category_id: groceries.id }],
+        undefined,
+      ),
+    );
+
+    const targetMainRow = screen
+      .getAllByText("WOOLWORTHS 410586*6466 24 AUG")[0]
+      .closest("tr") as HTMLElement;
+    expect(
+      within(targetMainRow).getByRole("button", {
+        name: "Use suggested category Groceries for row 2",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Suggested in this import")).toHaveClass("text-suggestion-line");
+    expect(within(targetMainRow).queryByText("Uncategorised")).not.toBeInTheDocument();
+    expect(
+      within(targetMainRow).getByRole("button", {
+        name: "Show classification and details for row 2",
+      }),
+    ).toBeInTheDocument();
+    expect(patchImportReviewAction).toHaveBeenCalledTimes(1);
+
+    await openClassification(user, 2);
+    expect(screen.getByText("Chosen for a similar row in this import")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use Groceries for row 2" })).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Use suggested category Groceries for row 2" }),
+    );
+    await waitFor(() =>
+      expect(patchImportReviewAction).toHaveBeenNthCalledWith(
+        2,
+        "review-id",
+        4,
+        [{ row_id: "row-ww-2", selected_category_id: groceries.id }],
+        undefined,
+      ),
+    );
+    expect(within(targetMainRow).getByText("Saved for import")).toBeInTheDocument();
   });
 
   it("creates a tag inline and assigns it to the row", async () => {
@@ -360,13 +607,9 @@ describe("import review page", () => {
       }),
     );
 
-    const row = screen.getAllByText("Woolworths groceries")[0].closest("tr");
-    expect(row).not.toBeNull();
-    await user.type(
-      within(row as HTMLElement).getByLabelText("New tag name for row 1"),
-      "Landlord",
-    );
-    await user.click(within(row as HTMLElement).getByRole("button", { name: /Create and add/ }));
+    await openClassification(user, 1);
+    await user.type(screen.getByLabelText("New tag name for row 1"), "Landlord");
+    await user.click(screen.getByRole("button", { name: "Create and add a tag for row 1" }));
 
     await waitFor(() => expect(createMerchantTagAction).toHaveBeenCalledTimes(1));
     await waitFor(() =>
@@ -525,7 +768,7 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "asc",
       true,
       false,
@@ -552,7 +795,7 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "asc",
       false,
       true,
@@ -560,6 +803,206 @@ describe("import review page", () => {
       false,
     );
     expect(screen.getByRole("checkbox", { name: "No tags only" })).toBeChecked();
+  });
+
+  it("filters rows by description through the private query action", async () => {
+    const user = userEvent.setup();
+    testRouter.push.mockReset();
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: { summary, page: { rows, total: 4, page: 1, page_size: 50 } },
+    });
+    vi.mocked(queryImportReviewAction).mockResolvedValue({
+      ok: true,
+      review: { summary, page: { rows: [sparRow], total: 1, page: 1, page_size: 50 } },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({ untagged: "true" }),
+      }),
+    );
+
+    await user.type(screen.getByLabelText("Filter description"), "  Spar  ");
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+
+    expect(queryImportReviewAction).toHaveBeenCalledWith("review-id", {
+      page: 1,
+      page_size: 200,
+      sort_direction: "asc",
+      untagged: true,
+      description: "Spar",
+    });
+    await waitFor(() => expect(screen.getAllByText("Spar Menlyn").length).toBeGreaterThan(0));
+    expect(screen.getByText(/Showing 1 row whose description contains “Spar”/)).toBeInTheDocument();
+    expect(testRouter.push).not.toHaveBeenCalled();
+    expect(getImportReview).toHaveBeenCalledTimes(1);
+    expect(getImportReview).toHaveBeenCalledWith(
+      "backend-token",
+      "review-id",
+      1,
+      200,
+      "asc",
+      false,
+      true,
+      false,
+      false,
+    );
+  });
+
+  it("paginates and clears the private description filter in memory", async () => {
+    const user = userEvent.setup();
+    testRouter.push.mockReset();
+    const pagedSummary = {
+      ...summary,
+      total_rows: 51,
+      imported_count: 51,
+      suppressed_count: 0,
+      skipped_count: 0,
+      invalid_unskipped_count: 0,
+      within_file_pending_count: 0,
+      possible_duplicate_count: 0,
+    };
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: { summary: pagedSummary, page: { rows, total: 51, page: 1, page_size: 50 } },
+    });
+    vi.mocked(queryImportReviewAction)
+      .mockResolvedValueOnce({
+        ok: true,
+        review: {
+          summary: pagedSummary,
+          page: { rows: [sparRow], total: 51, page: 1, page_size: 50 },
+        },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        review: {
+          summary: pagedSummary,
+          page: { rows: [sparRowTwo], total: 51, page: 2, page_size: 50 },
+        },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        review: {
+          summary: pagedSummary,
+          page: { rows, total: 51, page: 1, page_size: 50 },
+        },
+      });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({ page_size: "50" }),
+      }),
+    );
+
+    await user.type(screen.getByLabelText("Filter description"), "spar");
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    await waitFor(() => expect(queryImportReviewAction).toHaveBeenCalledTimes(1));
+
+    const pages = screen.getByRole("navigation", { name: "Review pages" });
+    await user.click(within(pages).getByRole("button", { name: "2" }));
+    expect(queryImportReviewAction).toHaveBeenNthCalledWith(2, "review-id", {
+      page: 2,
+      page_size: 50,
+      sort_direction: "asc",
+      description: "spar",
+    });
+    await waitFor(() =>
+      expect(screen.getAllByText("SuperSpar Dely Road").length).toBeGreaterThan(0),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Clear description filter" }));
+    expect(queryImportReviewAction).toHaveBeenNthCalledWith(3, "review-id", {
+      page: 1,
+      page_size: 50,
+      sort_direction: "asc",
+    });
+    await waitFor(() => expect(screen.getByLabelText("Filter description")).toHaveValue(""));
+    expect(screen.getAllByText("Woolworths groceries").length).toBeGreaterThan(0);
+    expect(within(pages).getByRole("link", { name: "2" })).toBeInTheDocument();
+    expect(testRouter.push).not.toHaveBeenCalled();
+  });
+
+  it("keeps the private description filter after a same-view server refresh", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getImportReview)
+      .mockResolvedValueOnce({
+        ok: true,
+        value: { summary, page: { rows: [rows[0]], total: 1, page: 1, page_size: 50 } },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        value: {
+          summary: { ...summary, version: 4 },
+          page: { rows: [rows[0]], total: 1, page: 1, page_size: 50 },
+        },
+      });
+    vi.mocked(queryImportReviewAction).mockResolvedValue({
+      ok: true,
+      review: { summary, page: { rows: [rows[0]], total: 1, page: 1, page_size: 50 } },
+    });
+    vi.mocked(patchImportReviewAction).mockResolvedValue({
+      ok: true,
+      message: "Review updated.",
+      review: { ...summary, version: 4 },
+    });
+
+    const view = render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+    await user.type(screen.getByLabelText("Filter description"), "Woolworths");
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    await waitFor(() => expect(queryImportReviewAction).toHaveBeenCalledTimes(1));
+
+    await user.click(
+      screen.getByRole("button", { name: "Use suggested tag Woolworths for row 1" }),
+    );
+    await waitFor(() => expect(patchImportReviewAction).toHaveBeenCalledTimes(1));
+
+    view.rerender(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("Filter description")).toHaveValue("Woolworths"),
+    );
+    expect(
+      screen.getByText(/Showing 1 row whose description contains “Woolworths”/),
+    ).toBeInTheDocument();
+  });
+
+  it("rejects a description filter longer than the backend bound without sending it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: { summary, page: { rows, total: 4, page: 1, page_size: 50 } },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    fireEvent.change(screen.getByLabelText("Filter description"), {
+      target: { value: "a".repeat(201) },
+    });
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+
+    expect(queryImportReviewAction).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Description filter must be 200 characters or fewer.",
+    );
   });
 
   it("expands and collapses the duplicate details for a row", async () => {
@@ -578,21 +1021,27 @@ describe("import review page", () => {
 
     const row = screen.getAllByText("Existing coffee")[0].closest("tr");
     expect(row).not.toBeNull();
-    expect(screen.getByText("Matches an existing occurrence")).not.toBeVisible();
+    expect(screen.queryByText("Matches an existing occurrence")).not.toBeInTheDocument();
 
     await user.click(
-      within(row as HTMLElement).getByRole("button", { name: "Show details for row 3" }),
+      within(row as HTMLElement).getByRole("button", {
+        name: "Show classification and details for row 3",
+      }),
     );
 
     expect(
-      within(row as HTMLElement).getByRole("button", { name: "Hide details for row 3" }),
+      within(row as HTMLElement).getByRole("button", {
+        name: "Hide classification and details for row 3",
+      }),
     ).toBeInTheDocument();
     expect(screen.getByText("Matches an existing occurrence")).toBeVisible();
 
     await user.click(
-      within(row as HTMLElement).getByRole("button", { name: "Hide details for row 3" }),
+      within(row as HTMLElement).getByRole("button", {
+        name: "Hide classification and details for row 3",
+      }),
     );
-    expect(screen.getByText("Matches an existing occurrence")).not.toBeVisible();
+    expect(screen.queryByText("Matches an existing occurrence")).not.toBeInTheDocument();
   });
 
   it("replaces the visible rows when navigating to another page", async () => {
@@ -687,7 +1136,7 @@ describe("import review page", () => {
   it("defaults to the oldest transaction first", async () => {
     vi.mocked(getImportReview).mockResolvedValue({
       ok: true,
-      value: { summary, page: { rows, total: 4, page: 1, page_size: 50 } },
+      value: { summary, page: { rows, total: 4, page: 1, page_size: 200 } },
     });
 
     render(
@@ -701,7 +1150,7 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "asc",
       false,
       false,
@@ -747,7 +1196,7 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "asc",
       false,
       false,
@@ -774,7 +1223,7 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "asc",
       false,
       false,
@@ -827,7 +1276,7 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "desc",
       false,
       false,
@@ -837,10 +1286,10 @@ describe("import review page", () => {
     expect(screen.getByLabelText("Sort by date")).toHaveValue("desc");
   });
 
-  it("falls back to 50 rows per page for an unsupported size", async () => {
+  it("defaults to 200 rows per page for an unsupported size", async () => {
     vi.mocked(getImportReview).mockResolvedValue({
       ok: true,
-      value: { summary, page: { rows, total: 4, page: 1, page_size: 50 } },
+      value: { summary, page: { rows, total: 4, page: 1, page_size: 200 } },
     });
 
     render(
@@ -854,14 +1303,14 @@ describe("import review page", () => {
       "backend-token",
       "review-id",
       1,
-      50,
+      200,
       "asc",
       false,
       false,
       false,
       false,
     );
-    expect(screen.getByLabelText("Rows per page")).toHaveValue("50");
+    expect(screen.getByLabelText("Rows per page")).toHaveValue("200");
   });
 
   it("removes a row that stops matching the untagged filter", async () => {
@@ -875,6 +1324,13 @@ describe("import review page", () => {
       message: "Review updated.",
       review: { ...summary, version: 4 },
     });
+    vi.mocked(queryImportReviewAction).mockResolvedValue({
+      ok: true,
+      review: {
+        summary: { ...summary, version: 4 },
+        page: { rows: [], total: 0, page: 1, page_size: 50 },
+      },
+    });
 
     render(
       await ReviewPage({
@@ -884,11 +1340,23 @@ describe("import review page", () => {
     );
 
     expect(screen.getAllByText("Woolworths groceries").length).toBeGreaterThan(0);
-    await user.click(screen.getByRole("button", { name: "Add Woolworths" }));
+    await user.type(screen.getByLabelText("Filter description"), "coffee");
+    await user.click(
+      screen.getByRole("button", { name: "Use suggested tag Woolworths for row 1" }),
+    );
 
     await waitFor(() => expect(patchImportReviewAction).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryAllByText("Woolworths groceries")).toHaveLength(0));
-    await waitFor(() => expect(testRouter.refresh).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(queryImportReviewAction).toHaveBeenCalledWith("review-id", {
+        page: 1,
+        page_size: 200,
+        sort_direction: "asc",
+        untagged: true,
+      }),
+    );
+    expect(screen.getByLabelText("Filter description")).toHaveValue("coffee");
+    expect(testRouter.refresh).not.toHaveBeenCalled();
   });
 
   it("refreshes the possible-duplicates view after a group decision", async () => {
@@ -902,6 +1370,13 @@ describe("import review page", () => {
       message: "Review updated.",
       review: { ...summary, version: 4 },
     });
+    vi.mocked(queryImportReviewAction).mockResolvedValue({
+      ok: true,
+      review: {
+        summary: { ...summary, version: 4 },
+        page: { rows: [rows[3]], total: 1, page: 1, page_size: 50 },
+      },
+    });
 
     render(
       await ReviewPage({
@@ -911,7 +1386,9 @@ describe("import review page", () => {
     );
 
     expect(screen.getByText("Row 1")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Show details for row 1" }));
+    await user.click(
+      screen.getByRole("button", { name: "Show classification and details for row 1" }),
+    );
     await user.click(screen.getByRole("button", { name: "Keep all in group" }));
 
     await waitFor(() =>
@@ -922,7 +1399,15 @@ describe("import review page", () => {
         undefined,
       ),
     );
-    await waitFor(() => expect(testRouter.refresh).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(queryImportReviewAction).toHaveBeenCalledWith("review-id", {
+        page: 1,
+        page_size: 200,
+        sort_direction: "asc",
+        duplicates: "possible",
+      }),
+    );
+    expect(testRouter.refresh).not.toHaveBeenCalled();
   });
 
   it("explains that repeated-row groups block commit", async () => {
@@ -1002,6 +1487,10 @@ describe("import review page", () => {
       suggested_category_id: groceries.id,
       selected_category_id: groceries.id,
       category_decided: false,
+      suggested_tag_evidence: {
+        "tag-id": { kind: "tag_name" as const, used_count: null, total_count: null },
+      },
+      suggested_category_evidence: { kind: "history" as const, used_count: 6, total_count: 8 },
     };
     vi.mocked(listCategories).mockResolvedValue({
       ok: true,
@@ -1027,7 +1516,12 @@ describe("import review page", () => {
       }),
     );
 
-    expect(screen.getByText("Suggested from your history or alias")).toBeInTheDocument();
+    expect(
+      screen.getByText("Suggested · Used for 6 of 8 similar transactions"),
+    ).toBeInTheDocument();
+    await openClassification(user, 1);
+    expect(screen.getByText("Evidence: Used for 6 of 8 similar transactions")).toBeInTheDocument();
+    expect(screen.getByText("Matched tag name in description")).toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText("Category for row 1"), travel.id);
     await waitFor(() =>
       expect(patchImportReviewAction).toHaveBeenLastCalledWith(
@@ -1091,6 +1585,7 @@ describe("import review page", () => {
   });
 
   it("distinguishes a category-list failure from a missing category", async () => {
+    const user = userEvent.setup();
     vi.mocked(listCategories).mockResolvedValue({ ok: false, kind: "unavailable" });
     const selectedRow = {
       ...rows[0],
@@ -1116,7 +1611,9 @@ describe("import review page", () => {
     expect(
       screen.getByText(/Categories could not be loaded. Category choices are disabled/),
     ).toBeInTheDocument();
-    expect(screen.getByText("Category list unavailable")).toBeInTheDocument();
+    const row = screen.getAllByText("Woolworths groceries")[0].closest("tr") as HTMLElement;
+    expect(within(row).getByText("Category list unavailable")).toBeInTheDocument();
+    await openClassification(user, 1);
     expect(screen.queryByText("Unavailable category")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Category for row 1")).toBeDisabled();
   });
@@ -1154,7 +1651,8 @@ describe("import review page", () => {
     );
 
     const row = screen.getAllByText("Woolworths groceries")[0].closest("tr") as HTMLElement;
-    await user.click(within(row).getByRole("button", { name: "Accept Groceries for row 1" }));
+    await openClassification(user, 1);
+    await user.click(screen.getByRole("button", { name: "Use Groceries for row 1" }));
 
     await waitFor(() =>
       expect(patchImportReviewAction).toHaveBeenCalledWith(
@@ -1166,344 +1664,6 @@ describe("import review page", () => {
     );
     expect(testRouter.refresh).not.toHaveBeenCalled();
     expect(within(row).getByText("Saved for import")).toBeInTheDocument();
-  });
-
-  it("does not save a category for selection or opening the chooser alone", async () => {
-    const user = userEvent.setup();
-    vi.mocked(listCategories).mockResolvedValue({
-      ok: true,
-      value: { categories: [groceries, travel] },
-    });
-    vi.mocked(getImportReview).mockResolvedValue({
-      ok: true,
-      value: { summary, page: { rows: [rows[0], extraRow], total: 2, page: 1, page_size: 50 } },
-    });
-
-    render(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
-      }),
-    );
-
-    await user.click(screen.getByRole("checkbox", { name: "Select row 1" }));
-    await user.click(screen.getByRole("button", { name: "Choose category for row 1" }));
-    expect(screen.getByText(/Row 1 — Woolworths groceries/)).toBeInTheDocument();
-    expect(patchImportReviewAction).not.toHaveBeenCalled();
-  });
-
-  it("keeps the quick chooser open and advances to the next undecided row", async () => {
-    const user = userEvent.setup();
-    vi.mocked(listCategories).mockResolvedValue({
-      ok: true,
-      value: { categories: [groceries, travel] },
-    });
-    vi.mocked(getImportReview).mockResolvedValue({
-      ok: true,
-      value: { summary, page: { rows: [rows[0], extraRow], total: 2, page: 1, page_size: 50 } },
-    });
-    vi.mocked(patchImportReviewAction)
-      .mockResolvedValueOnce({
-        ok: true,
-        message: "Review updated.",
-        review: { ...summary, version: 4 },
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        message: "Review updated.",
-        review: { ...summary, version: 5 },
-      });
-
-    render(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
-      }),
-    );
-
-    await user.click(screen.getByRole("button", { name: "Choose category for row 1" }));
-    expect(patchImportReviewAction).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Assign Groceries to row 1" }));
-
-    await waitFor(() =>
-      expect(patchImportReviewAction).toHaveBeenNthCalledWith(
-        1,
-        "review-id",
-        3,
-        [{ row_id: "row-1", selected_category_id: "cat-groceries" }],
-        undefined,
-      ),
-    );
-    const secondCategory = screen.getByRole("button", { name: "Assign Travel to row 2" });
-    await waitFor(() => expect(secondCategory).toBeEnabled());
-    await user.click(secondCategory);
-    await waitFor(() =>
-      expect(patchImportReviewAction).toHaveBeenNthCalledWith(
-        2,
-        "review-id",
-        4,
-        [{ row_id: "row-5", selected_category_id: "cat-travel" }],
-        undefined,
-      ),
-    );
-    expect(testRouter.push).not.toHaveBeenCalled();
-  });
-
-  it("ignores a rapid category activation while the first assignment is in flight", async () => {
-    const user = userEvent.setup();
-    const first = deferred<ImportActionResult>();
-    vi.mocked(listCategories).mockResolvedValue({
-      ok: true,
-      value: { categories: [groceries, travel] },
-    });
-    vi.mocked(getImportReview).mockResolvedValue({
-      ok: true,
-      value: { summary, page: { rows: [rows[0], extraRow], total: 2, page: 1, page_size: 50 } },
-    });
-    vi.mocked(patchImportReviewAction).mockReturnValueOnce(first.promise);
-
-    render(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
-      }),
-    );
-
-    await user.click(screen.getByRole("button", { name: "Choose category for row 1" }));
-    await user.click(screen.getByRole("button", { name: "Assign Groceries to row 1" }));
-    await user.click(screen.getByRole("button", { name: "Assign Travel to row 1" }));
-    expect(patchImportReviewAction).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      first.resolve({
-        ok: true,
-        message: "Review updated.",
-        review: { ...summary, version: 4 },
-      });
-    });
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Assign Travel to row 2" })).toBeInTheDocument(),
-    );
-
-    const row = screen.getAllByText("Woolworths groceries")[0].closest("tr") as HTMLElement;
-    expect(within(row).getByText("Saved for import")).toBeInTheDocument();
-    expect(within(row).queryByText("Travel")).not.toBeInTheDocument();
-  });
-
-  it("keeps explicit off-page selections across page and filter changes", async () => {
-    const user = userEvent.setup();
-    vi.mocked(listCategories).mockResolvedValue({
-      ok: true,
-      value: { categories: [groceries, travel] },
-    });
-    vi.mocked(getImportReview)
-      .mockResolvedValueOnce({
-        ok: true,
-        value: {
-          summary,
-          page: { rows: [rows[0]], total: 2, page: 1, page_size: 1 },
-        },
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        value: {
-          summary,
-          page: { rows: [extraRow], total: 2, page: 2, page_size: 1 },
-        },
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        value: {
-          summary,
-          page: { rows: [extraRow], total: 1, page: 2, page_size: 1 },
-        },
-      });
-    vi.mocked(patchImportReviewAction).mockResolvedValue({
-      ok: true,
-      message: "Review updated.",
-      review: { ...summary, version: 4 },
-    });
-
-    const view = render(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({ page: "1", page_size: "1" }),
-      }),
-    );
-    await user.click(screen.getByRole("checkbox", { name: "Select row 1" }));
-
-    view.rerender(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({ page: "2", page_size: "1" }),
-      }),
-    );
-    await waitFor(() =>
-      expect(screen.getByRole("checkbox", { name: "Select row 2" })).toBeInTheDocument(),
-    );
-    await user.click(screen.getByRole("checkbox", { name: "Select row 2" }));
-
-    view.rerender(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({ page: "2", page_size: "1", untagged: "true" }),
-      }),
-    );
-    await waitFor(() => expect(screen.getByText(/2 of 200 rows selected/)).toBeInTheDocument());
-    await user.click(screen.getByRole("button", { name: "Assign Groceries to 2 selected rows" }));
-    await waitFor(() =>
-      expect(patchImportReviewAction).toHaveBeenCalledWith(
-        "review-id",
-        3,
-        [
-          { row_id: "row-1", selected_category_id: "cat-groceries" },
-          { row_id: "row-5", selected_category_id: "cat-groceries" },
-        ],
-        undefined,
-      ),
-    );
-    expect(testRouter.push).not.toHaveBeenCalled();
-  });
-
-  it(
-    "caps one batch at 200 rows and clears the selection explicitly",
-    { timeout: 20_000 },
-    async () => {
-      const user = userEvent.setup();
-      const bulk = Array.from({ length: 200 }, (_, index) => ({
-        ...rows[0],
-        row_id: `bulk-${index + 1}`,
-        source_line: index + 1,
-        description: `Bulk ${index + 1}`,
-        suggested_tag_ids: [],
-        selected_tag_ids: [],
-      }));
-      const last = {
-        ...rows[0],
-        row_id: "bulk-201",
-        source_line: 201,
-        description: "Bulk 201",
-        suggested_tag_ids: [],
-        selected_tag_ids: [],
-      };
-      const bulkSummary = {
-        ...summary,
-        total_rows: 201,
-        imported_count: 201,
-        suppressed_count: 0,
-        skipped_count: 0,
-        invalid_unskipped_count: 0,
-        within_file_pending_count: 0,
-      };
-      vi.mocked(listCategories).mockResolvedValue({
-        ok: true,
-        value: { categories: [groceries, travel] },
-      });
-      vi.mocked(getImportReview)
-        .mockResolvedValueOnce({
-          ok: true,
-          value: {
-            summary: bulkSummary,
-            page: { rows: bulk, total: 201, page: 1, page_size: 200 },
-          },
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          value: {
-            summary: bulkSummary,
-            page: { rows: [last], total: 201, page: 2, page_size: 200 },
-          },
-        });
-
-      const view = render(
-        await ReviewPage({
-          params: Promise.resolve({ id: "review-id" }),
-          searchParams: Promise.resolve({ page: "1", page_size: "200" }),
-        }),
-      );
-      await user.click(screen.getByRole("button", { name: "Select eligible on this page" }));
-      expect(screen.getByText(/200 of 200 rows selected/)).toBeInTheDocument();
-
-      view.rerender(
-        await ReviewPage({
-          params: Promise.resolve({ id: "review-id" }),
-          searchParams: Promise.resolve({ page: "2", page_size: "200" }),
-        }),
-      );
-      await waitFor(() =>
-        expect(screen.getByRole("checkbox", { name: "Select row 201" })).toBeInTheDocument(),
-      );
-      await user.click(screen.getByRole("checkbox", { name: "Select row 201" }));
-      expect(screen.getByText(/Choose at most 200 rows/)).toBeInTheDocument();
-      expect(screen.getByRole("checkbox", { name: "Select row 201" })).not.toBeChecked();
-
-      await user.click(screen.getByRole("button", { name: "Clear selection" }));
-      expect(screen.queryByText(/rows selected/)).not.toBeInTheDocument();
-      expect(
-        screen.getByRole("button", { name: "Assign Groceries to the chosen rows" }),
-      ).toBeDisabled();
-      expect(patchImportReviewAction).not.toHaveBeenCalled();
-    },
-  );
-
-  it("does not advance the chooser to a row after the view changes", async () => {
-    const user = userEvent.setup();
-    const pending = deferred<ImportActionResult>();
-    const otherRow = {
-      ...rows[0],
-      row_id: "row-9",
-      source_line: 9,
-      description: "Other row",
-      suggested_tag_ids: [],
-    };
-    vi.mocked(listCategories).mockResolvedValue({
-      ok: true,
-      value: { categories: [groceries, travel] },
-    });
-    vi.mocked(getImportReview)
-      .mockResolvedValueOnce({
-        ok: true,
-        value: { summary, page: { rows: [rows[0], extraRow], total: 2, page: 1, page_size: 50 } },
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        value: { summary, page: { rows: [otherRow], total: 1, page: 2, page_size: 25 } },
-      });
-    vi.mocked(patchImportReviewAction).mockReturnValueOnce(pending.promise);
-
-    const view = render(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
-      }),
-    );
-    await user.click(screen.getByRole("button", { name: "Choose category for row 1" }));
-    await user.click(screen.getByRole("button", { name: "Assign Groceries to row 1" }));
-    expect(patchImportReviewAction).toHaveBeenCalledTimes(1);
-
-    view.rerender(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({ page: "2", page_size: "25" }),
-      }),
-    );
-    await waitFor(() => expect(screen.getByText("Other row")).toBeInTheDocument());
-
-    await act(async () => {
-      pending.resolve({
-        ok: true,
-        message: "Review updated.",
-        review: { ...summary, version: 4 },
-      });
-    });
-
-    expect(
-      screen.getByRole("button", { name: "Assign Groceries to the chosen rows" }),
-    ).toBeDisabled();
-    expect(
-      screen.queryByRole("button", { name: "Assign Groceries to row 4" }),
-    ).not.toBeInTheDocument();
-    expect(patchImportReviewAction).toHaveBeenCalledTimes(1);
   });
 
   it("does not resubmit or claim failure after an uncertain category change", async () => {
@@ -1537,7 +1697,8 @@ describe("import review page", () => {
         searchParams: Promise.resolve({}),
       }),
     );
-    await user.click(screen.getByRole("button", { name: "Accept Groceries for row 1" }));
+    await openClassification(user, 1);
+    await user.click(screen.getByRole("button", { name: "Use Groceries for row 1" }));
 
     await waitFor(() =>
       expect(
@@ -1616,7 +1777,8 @@ describe("import review page", () => {
         searchParams: Promise.resolve({}),
       }),
     );
-    await user.click(screen.getByRole("button", { name: "Accept Groceries for row 1" }));
+    await openClassification(user, 1);
+    await user.click(screen.getByRole("button", { name: "Use Groceries for row 1" }));
 
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Reload review" })).toBeInTheDocument(),
@@ -1673,22 +1835,21 @@ describe("import review page", () => {
         searchParams: Promise.resolve({}),
       }),
     );
-    await user.click(screen.getByRole("button", { name: "Accept Groceries for row 1" }));
+    await openClassification(user, 1);
+    await user.click(screen.getByRole("button", { name: "Use Groceries for row 1" }));
 
     await waitFor(() =>
       expect(screen.getByText(/That category is no longer available/)).toBeInTheDocument(),
     );
-    const targetRow = screen.getAllByText("Woolworths groceries")[0].closest("tr") as HTMLElement;
-    expect(within(targetRow).getByText("Not confirmed")).toBeInTheDocument();
+    expect(screen.getByText("Not confirmed")).toBeInTheDocument();
     const neighborRow = screen.getAllByText("Same coffee")[0].closest("tr") as HTMLElement;
+    expect(within(neighborRow).getByText("Travel")).toBeInTheDocument();
     expect(within(neighborRow).getByText("Saved for import")).toBeInTheDocument();
-    expect(
-      (within(neighborRow).getByLabelText("Category for row 2") as HTMLSelectElement).value,
-    ).toBe("cat-travel");
     expect(patchImportReviewAction).toHaveBeenCalledTimes(1);
   });
 
   it("keeps ordinary commit available with unresolved category choices", async () => {
+    const user = userEvent.setup();
     vi.mocked(getImportReview).mockResolvedValue({
       ok: true,
       value: {
@@ -1729,6 +1890,7 @@ describe("import review page", () => {
       }),
     );
 
+    await openClassification(user, 1);
     expect(screen.getByText("Not confirmed")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Commit import" })).toBeEnabled();
   });
@@ -2000,7 +2162,7 @@ describe("import review page", () => {
     expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute(
       "href",
       `/login?returnTo=${encodeURIComponent(
-        "/imports/review/review-id?page=1&page_size=50&sort_direction=asc",
+        "/imports/review/review-id?page=1&page_size=200&sort_direction=asc",
       )}`,
     );
     expect(testRouter.push).not.toHaveBeenCalled();
@@ -2538,71 +2700,6 @@ describe("import review page", () => {
     );
   });
 
-  it("selects only rows that can become transactions and drops a row that becomes skipped", async () => {
-    const user = userEvent.setup();
-    vi.mocked(listCategories).mockResolvedValue({
-      ok: true,
-      value: { categories: [groceries, travel] },
-    });
-    vi.mocked(getImportReview).mockResolvedValue({
-      ok: true,
-      value: {
-        summary,
-        page: { rows: [rows[0], rows[1], rows[2], extraRow], total: 4, page: 1, page_size: 50 },
-      },
-    });
-    vi.mocked(patchImportReviewAction)
-      .mockResolvedValueOnce({
-        ok: true,
-        message: "Review updated.",
-        review: { ...summary, skipped_count: summary.skipped_count + 1, version: 4 },
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        message: "Review updated.",
-        review: { ...summary, version: 5 },
-      });
-
-    render(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
-      }),
-    );
-
-    expect(screen.getByRole("checkbox", { name: "Select row 2" })).toBeDisabled();
-    expect(screen.getByRole("checkbox", { name: "Select row 3" })).toBeDisabled();
-    await user.click(screen.getByRole("checkbox", { name: "Select row 1" }));
-    await user.click(screen.getByRole("checkbox", { name: "Select row 4" }));
-    expect(screen.getByText(/2 of 200 rows selected/)).toBeInTheDocument();
-
-    await user.click(screen.getByRole("checkbox", { name: "Skip row 1" }));
-    await waitFor(() =>
-      expect(patchImportReviewAction).toHaveBeenNthCalledWith(
-        1,
-        "review-id",
-        3,
-        [{ row_id: "row-1", skip: true, override: false }],
-        undefined,
-      ),
-    );
-    expect(screen.getByRole("checkbox", { name: "Select row 1" })).not.toBeChecked();
-    expect(screen.getByRole("checkbox", { name: "Select row 4" })).not.toBeChecked();
-    expect(screen.queryByText(/rows selected/)).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("checkbox", { name: "Select row 4" }));
-    await user.click(screen.getByRole("button", { name: "Assign Groceries to 1 selected row" }));
-    await waitFor(() =>
-      expect(patchImportReviewAction).toHaveBeenNthCalledWith(
-        2,
-        "review-id",
-        4,
-        [{ row_id: "row-5", selected_category_id: "cat-groceries" }],
-        undefined,
-      ),
-    );
-  });
-
   it("clears and restores only the target row while a neighbor keeps its decision", async () => {
     const user = userEvent.setup();
     const target = {
@@ -2647,9 +2744,9 @@ describe("import review page", () => {
       }),
     );
 
-    const targetRow = screen.getAllByText("Woolworths groceries")[0].closest("tr") as HTMLElement;
     const neighborRow = screen.getAllByText("Plain coffee")[0].closest("tr") as HTMLElement;
-    await user.click(within(targetRow).getByRole("button", { name: "Clear" }));
+    await openClassification(user, 1);
+    await user.click(screen.getByRole("button", { name: "Clear" }));
     await waitFor(() =>
       expect(patchImportReviewAction).toHaveBeenNthCalledWith(
         1,
@@ -2659,12 +2756,10 @@ describe("import review page", () => {
         undefined,
       ),
     );
-    expect(
-      (within(neighborRow).getByLabelText("Category for row 2") as HTMLSelectElement).value,
-    ).toBe(travel.id);
+    expect(within(neighborRow).getByText("Travel")).toBeInTheDocument();
     expect(within(neighborRow).getByText("Saved for import")).toBeInTheDocument();
 
-    await user.click(within(targetRow).getByRole("button", { name: "Restore suggestion" }));
+    await user.click(screen.getByRole("button", { name: "Restore suggestion" }));
     await waitFor(() =>
       expect(patchImportReviewAction).toHaveBeenNthCalledWith(
         2,
@@ -2674,10 +2769,8 @@ describe("import review page", () => {
         undefined,
       ),
     );
-    expect(within(targetRow).getByText("Not confirmed")).toBeInTheDocument();
-    expect(
-      (within(neighborRow).getByLabelText("Category for row 2") as HTMLSelectElement).value,
-    ).toBe(travel.id);
+    expect(screen.getByText("Not confirmed")).toBeInTheDocument();
+    expect(within(neighborRow).getByText("Travel")).toBeInTheDocument();
     expect(within(neighborRow).getByText("Saved for import")).toBeInTheDocument();
   });
 
@@ -2777,7 +2870,8 @@ describe("import review page", () => {
         searchParams: Promise.resolve({}),
       }),
     );
-    await user.click(screen.getByRole("button", { name: "Accept Groceries for row 1" }));
+    await openClassification(user, 1);
+    await user.click(screen.getByRole("button", { name: "Use Groceries for row 1" }));
 
     view.rerender(
       await ReviewPage({
@@ -2799,7 +2893,7 @@ describe("import review page", () => {
       expect(screen.getByText(/A newer review state was already loaded/)).toBeInTheDocument(),
     );
     expect(screen.getByText(/Review version 5/)).toBeInTheDocument();
-    expect(screen.getByText("Saved for import")).toBeInTheDocument();
+    expect(screen.getAllByText("Saved for import").length).toBeGreaterThan(0);
   });
 
   it("applies an acknowledgement that matches a read adopted while it was outstanding", async () => {
@@ -2845,7 +2939,8 @@ describe("import review page", () => {
         searchParams: Promise.resolve({}),
       }),
     );
-    await user.click(screen.getByRole("button", { name: "Accept Groceries for row 1" }));
+    await openClassification(user, 1);
+    await user.click(screen.getByRole("button", { name: "Use Groceries for row 1" }));
 
     view.rerender(
       await ReviewPage({
@@ -2869,7 +2964,7 @@ describe("import review page", () => {
       });
     });
 
-    await waitFor(() => expect(screen.getByText("Saved for import")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getAllByText("Saved for import").length).toBeGreaterThan(0));
     expect(screen.queryByText(/did not match the displayed state/)).not.toBeInTheDocument();
     expect(screen.getByText(/Review version 4/)).toBeInTheDocument();
   });
@@ -3083,6 +3178,7 @@ describe("import review page", () => {
         searchParams: Promise.resolve({}),
       }),
     );
+    await openClassification(user, 1);
     await user.click(screen.getByRole("button", { name: "Refresh duplicates" }));
 
     await waitFor(() =>
@@ -3150,8 +3246,9 @@ describe("import review page", () => {
         searchParams: Promise.resolve({ page: "1", page_size: "1" }),
       }),
     );
-    await user.click(screen.getByRole("button", { name: "Accept Groceries for row 1" }));
-    await waitFor(() => expect(screen.getByText("Saved for import")).toBeInTheDocument());
+    await openClassification(user, 1);
+    await user.click(screen.getByRole("button", { name: "Use Groceries for row 1" }));
+    await waitFor(() => expect(screen.getAllByText("Saved for import").length).toBeGreaterThan(0));
 
     // The page-2 server read was started before the save acknowledgement, so
     // it carries the older version. Its rows must not become active controls.
@@ -3162,7 +3259,9 @@ describe("import review page", () => {
       }),
     );
     await waitFor(() => expect(testRouter.refresh).toHaveBeenCalled());
-    expect(screen.getByRole("button", { name: "Select eligible on this page" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Hide classification and details for row 1" }),
+    ).toBeDisabled();
     expect(screen.getByRole("button", { name: "Commit import" })).toBeDisabled();
     expect(screen.getAllByText("Woolworths groceries").length).toBeGreaterThan(0);
     expect(screen.queryByText("Plain coffee")).not.toBeInTheDocument();
@@ -3175,291 +3274,10 @@ describe("import review page", () => {
       }),
     );
     await waitFor(() => expect(screen.getAllByText("Plain coffee").length).toBeGreaterThan(0));
-    expect(screen.getByRole("button", { name: "Select eligible on this page" })).toBeEnabled();
-    expect(patchImportReviewAction).toHaveBeenCalledTimes(1);
-  });
-
-  it("requires fresh batch targeting after an uncertain write and a same-version read", async () => {
-    const user = userEvent.setup();
-    const pending = deferred<ImportActionResult>();
-    vi.mocked(listCategories).mockResolvedValue({
-      ok: true,
-      value: { categories: [groceries, travel] },
-    });
-    vi.mocked(getImportReview)
-      .mockResolvedValueOnce({
-        ok: true,
-        value: {
-          summary,
-          page: { rows: [rows[0], extraRow], total: 2, page: 1, page_size: 50 },
-        },
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        value: {
-          summary,
-          page: { rows: [rows[0], extraRow], total: 2, page: 1, page_size: 50 },
-        },
-      });
-    vi.mocked(patchImportReviewAction).mockReturnValueOnce(pending.promise);
-
-    const view = render(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
-      }),
-    );
-    await user.click(screen.getByRole("checkbox", { name: "Select row 1" }));
-    await user.click(screen.getByRole("button", { name: "Assign Groceries to 1 selected row" }));
-    await waitFor(() => expect(patchImportReviewAction).toHaveBeenCalledTimes(1));
-
-    await act(async () => {
-      pending.resolve({
-        ok: false,
-        errorKind: "unavailable",
-        message: "Something went wrong. Please try again later.",
-      });
-    });
-    await waitFor(() =>
-      expect(screen.getAllByText(/latest review state is unknown/).length).toBeGreaterThan(0),
-    );
-    expect(screen.getByText(/1 of 200 rows selected/)).toBeInTheDocument();
-
-    // A same-version read proves the review is readable, but not whether the
-    // uncertain batch landed. The batch target must be retired, not reused.
-    view.rerender(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
-      }),
-    );
-    await waitFor(() => expect(screen.getByText(/Select rows or a row again/)).toBeInTheDocument());
-    expect(screen.queryByText(/rows selected/)).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Assign Groceries to the chosen rows" }),
-    ).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Select eligible on this page" })).toBeEnabled();
+      screen.getByRole("button", { name: "Show classification and details for row 2" }),
+    ).toBeEnabled();
     expect(patchImportReviewAction).toHaveBeenCalledTimes(1);
-  });
-
-  it("invalidates an off-screen selection when the review version changes", async () => {
-    const user = userEvent.setup();
-    vi.mocked(listCategories).mockResolvedValue({
-      ok: true,
-      value: { categories: [groceries, travel] },
-    });
-    vi.mocked(getImportReview)
-      .mockResolvedValueOnce({
-        ok: true,
-        value: { summary, page: { rows: [rows[0], extraRow], total: 2, page: 1, page_size: 50 } },
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        value: {
-          summary: { ...summary, version: 4, summary_hash: "hash4" },
-          page: { rows: [rows[0], extraRow], total: 2, page: 1, page_size: 50 },
-        },
-      });
-
-    const view = render(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
-      }),
-    );
-    await user.click(screen.getByRole("checkbox", { name: "Select row 1" }));
-    expect(screen.getByText(/1 of 200 rows selected/)).toBeInTheDocument();
-
-    view.rerender(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
-      }),
-    );
-
-    await waitFor(() => expect(screen.queryByText(/rows selected/)).not.toBeInTheDocument());
-    expect(screen.getByText(/The review changed. Select rows again/)).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Assign Groceries to the chosen rows" }),
-    ).toBeDisabled();
-    expect(patchImportReviewAction).not.toHaveBeenCalled();
-  });
-
-  it("requires a new deliberate activation after the chooser advances", async () => {
-    const user = userEvent.setup();
-    vi.mocked(listCategories).mockResolvedValue({
-      ok: true,
-      value: { categories: [groceries, travel] },
-    });
-    vi.mocked(getImportReview).mockResolvedValue({
-      ok: true,
-      value: { summary, page: { rows: [rows[0], extraRow], total: 2, page: 1, page_size: 50 } },
-    });
-    vi.mocked(patchImportReviewAction)
-      .mockResolvedValueOnce({
-        ok: true,
-        message: "Review updated.",
-        review: { ...summary, version: 4 },
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        message: "Review updated.",
-        review: { ...summary, version: 5 },
-      });
-
-    render(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
-      }),
-    );
-    await user.click(screen.getByRole("button", { name: "Choose category for row 1" }));
-    await user.click(screen.getByRole("button", { name: "Assign Groceries to row 1" }));
-    await waitFor(() => expect(screen.getByText(/Row 2 — Plain coffee/)).toBeInTheDocument());
-
-    const secondCategory = screen.getByRole("button", { name: "Assign Travel to row 2" });
-    fireEvent.click(secondCategory, { detail: 2 });
-    expect(patchImportReviewAction).toHaveBeenCalledTimes(1);
-
-    await user.click(secondCategory);
-    await waitFor(() =>
-      expect(patchImportReviewAction).toHaveBeenNthCalledWith(
-        2,
-        "review-id",
-        4,
-        [{ row_id: "row-5", selected_category_id: "cat-travel" }],
-        undefined,
-      ),
-    );
-  });
-
-  it("ignores a repeated keyboard activation after the chooser advances", async () => {
-    const user = userEvent.setup();
-    vi.mocked(listCategories).mockResolvedValue({
-      ok: true,
-      value: { categories: [groceries, travel] },
-    });
-    vi.mocked(getImportReview).mockResolvedValue({
-      ok: true,
-      value: { summary, page: { rows: [rows[0], extraRow], total: 2, page: 1, page_size: 50 } },
-    });
-    vi.mocked(patchImportReviewAction)
-      .mockResolvedValueOnce({
-        ok: true,
-        message: "Review updated.",
-        review: { ...summary, version: 4 },
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        message: "Review updated.",
-        review: { ...summary, version: 5 },
-      });
-
-    render(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
-      }),
-    );
-    await user.click(screen.getByRole("button", { name: "Choose category for row 1" }));
-    await user.click(screen.getByRole("button", { name: "Assign Groceries to row 1" }));
-    await waitFor(() => expect(screen.getByText(/Row 2 — Plain coffee/)).toBeInTheDocument());
-
-    const secondCategory = screen.getByRole("button", { name: "Assign Travel to row 2" });
-    fireEvent.keyDown(secondCategory, { key: "Enter", repeat: true });
-    fireEvent.click(secondCategory);
-    expect(patchImportReviewAction).toHaveBeenCalledTimes(1);
-
-    await user.click(secondCategory);
-    await waitFor(() =>
-      expect(patchImportReviewAction).toHaveBeenNthCalledWith(
-        2,
-        "review-id",
-        4,
-        [{ row_id: "row-5", selected_category_id: "cat-travel" }],
-        undefined,
-      ),
-    );
-  });
-
-  it("does not let an unconsumed repeat keydown swallow the next pointer activation", async () => {
-    const user = userEvent.setup();
-    vi.mocked(listCategories).mockResolvedValue({
-      ok: true,
-      value: { categories: [groceries, travel] },
-    });
-    vi.mocked(getImportReview).mockResolvedValue({
-      ok: true,
-      value: { summary, page: { rows: [rows[0], extraRow], total: 2, page: 1, page_size: 50 } },
-    });
-    vi.mocked(patchImportReviewAction)
-      .mockResolvedValueOnce({
-        ok: true,
-        message: "Review updated.",
-        review: { ...summary, version: 4 },
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        message: "Review updated.",
-        review: { ...summary, version: 5 },
-      });
-
-    render(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
-      }),
-    );
-    await user.click(screen.getByRole("button", { name: "Choose category for row 1" }));
-    await user.click(screen.getByRole("button", { name: "Assign Groceries to row 1" }));
-    await waitFor(() => expect(screen.getByText(/Row 2 — Plain coffee/)).toBeInTheDocument());
-
-    const secondCategory = screen.getByRole("button", { name: "Assign Travel to row 2" });
-    // A repeat keydown is prevented and arms suppression, but this gesture
-    // produces no click. A later pointer gesture must not be swallowed.
-    fireEvent.keyDown(secondCategory, { key: "Enter", repeat: true });
-    await user.click(secondCategory);
-
-    await waitFor(() =>
-      expect(patchImportReviewAction).toHaveBeenNthCalledWith(
-        2,
-        "review-id",
-        4,
-        [{ row_id: "row-5", selected_category_id: "cat-travel" }],
-        undefined,
-      ),
-    );
-  });
-
-  it("does not cross a page boundary when the chooser has no next row", async () => {
-    const user = userEvent.setup();
-    vi.mocked(listCategories).mockResolvedValue({
-      ok: true,
-      value: { categories: [groceries, travel] },
-    });
-    vi.mocked(getImportReview).mockResolvedValue({
-      ok: true,
-      value: { summary, page: { rows: [rows[0]], total: 1, page: 1, page_size: 50 } },
-    });
-    vi.mocked(patchImportReviewAction).mockResolvedValue({
-      ok: true,
-      message: "Review updated.",
-      review: { ...summary, version: 4 },
-    });
-
-    render(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({}),
-      }),
-    );
-    await user.click(screen.getByRole("button", { name: "Choose category for row 1" }));
-    await user.click(screen.getByRole("button", { name: "Assign Groceries to row 1" }));
-
-    await waitFor(() => expect(screen.getByText(/Category saved for row 1/)).toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Assign Travel to the chosen rows" })).toBeDisabled();
-    expect(patchImportReviewAction).toHaveBeenCalledTimes(1);
-    expect(testRouter.push).not.toHaveBeenCalled();
   });
 
   it("shows a real sign-in return on an initial commit auth interruption", async () => {
@@ -3500,7 +3318,7 @@ describe("import review page", () => {
       expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute(
         "href",
         `/login?returnTo=${encodeURIComponent(
-          "/imports/review/review-id?page=1&page_size=50&sort_direction=asc",
+          "/imports/review/review-id?page=1&page_size=200&sort_direction=asc",
         )}`,
       ),
     );
@@ -3569,7 +3387,8 @@ describe("import review page", () => {
         searchParams: Promise.resolve({ untagged: "true" }),
       }),
     );
-    await user.click(screen.getByRole("button", { name: "Accept Groceries for row 1" }));
+    await openClassification(user, 1);
+    await user.click(screen.getByRole("button", { name: "Use Groceries for row 1" }));
 
     await waitFor(() =>
       expect(patchImportReviewAction).toHaveBeenCalledWith(
@@ -3582,64 +3401,8 @@ describe("import review page", () => {
     expect(testRouter.refresh).not.toHaveBeenCalled();
   });
 
-  it("shows and deselects off-page targets before a batch", async () => {
+  it("does not offer Use for an unresolved within-file row", async () => {
     const user = userEvent.setup();
-    vi.mocked(listCategories).mockResolvedValue({
-      ok: true,
-      value: { categories: [groceries, travel] },
-    });
-    vi.mocked(getImportReview)
-      .mockResolvedValueOnce({
-        ok: true,
-        value: { summary, page: { rows: [rows[0]], total: 2, page: 1, page_size: 1 } },
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        value: { summary, page: { rows: [extraRow], total: 2, page: 2, page_size: 1 } },
-      });
-    vi.mocked(patchImportReviewAction).mockResolvedValue({
-      ok: true,
-      message: "Review updated.",
-      review: { ...summary, version: 4 },
-    });
-
-    const view = render(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({ page: "1", page_size: "1" }),
-      }),
-    );
-    await user.click(screen.getByRole("checkbox", { name: "Select row 1" }));
-    view.rerender(
-      await ReviewPage({
-        params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({ page: "2", page_size: "1" }),
-      }),
-    );
-    await waitFor(() =>
-      expect(screen.getByRole("checkbox", { name: "Select row 2" })).toBeInTheDocument(),
-    );
-    await user.click(screen.getByRole("checkbox", { name: "Select row 2" }));
-
-    expect(screen.getByText(/1 off this page/)).toBeInTheDocument();
-    expect(screen.getByText("Inspect selected rows")).toBeInTheDocument();
-    expect(screen.getByText(/line 8 · 2024-01-02/)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Deselect Woolworths groceries" }));
-    expect(screen.getByText(/1 of 200 rows selected/)).toBeInTheDocument();
-    expect(screen.queryByText(/off this page/)).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Assign Groceries to 1 selected row" }));
-    await waitFor(() =>
-      expect(patchImportReviewAction).toHaveBeenCalledWith(
-        "review-id",
-        3,
-        [{ row_id: "row-5", selected_category_id: "cat-groceries" }],
-        undefined,
-      ),
-    );
-  });
-
-  it("does not offer Accept or selection for an unresolved within-file row", async () => {
     const pendingSuggested = {
       ...rows[3],
       suggested_category_id: groceries.id,
@@ -3665,14 +3428,14 @@ describe("import review page", () => {
       }),
     );
 
-    expect(screen.getByRole("checkbox", { name: "Select row 1" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Choose category for row 1" })).toBeDisabled();
+    await openClassification(user, 1);
+    expect(screen.getByText(/This row repeats within the file/)).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Accept Groceries for row 1" }),
+      screen.queryByRole("button", { name: "Use Groceries for row 1" }),
     ).not.toBeInTheDocument();
   });
 
-  it("does not offer Accept for an archived suggestion", async () => {
+  it("does not offer Use for an archived suggestion", async () => {
     const archived = { ...groceries, id: "cat-archived", is_archived: true };
     const suggested = {
       ...rows[0],
@@ -3696,8 +3459,14 @@ describe("import review page", () => {
       }),
     );
 
-    expect(screen.getByText(/Suggestion unavailable — choose a category/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^Accept / })).not.toBeInTheDocument();
+    await openClassification(userEvent.setup(), 1);
+    const categorySection = screen.getByLabelText("Row 1 category classification");
+    expect(
+      within(categorySection).getByText(/Suggestion unavailable — choose a category/),
+    ).toBeInTheDocument();
+    expect(
+      within(categorySection).queryByRole("button", { name: /^Use / }),
+    ).not.toBeInTheDocument();
   });
 
   it("shows a plain expired-review state", async () => {

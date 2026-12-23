@@ -2299,18 +2299,25 @@ Description 20rem, Amount 6rem, Tags 8.5rem, Category 10rem, Status 5.5rem and
 Actions 5.5rem. The 20rem description remains much wider than the pre-change
 automatic column but is 4rem narrower than the earlier 24rem request; that
 reduction is what brings Status and Actions inside the desktop frame. Above
-70rem viewport width the table frame also cancels the page's horizontal padding
-and removes its 100% width cap, letting the table use the full 6xl container
-width. At and below 70rem viewport width the review table instead reuses the
-stacked labelled-row layout, so no value or control is clipped. An authenticated
-Playwright 1440px assertion now checks that the Actions cell's right edge stays
-inside the table frame. Review decisions, validation, category defaults and tag
-intent are unaffected.
-`npm run format:check`, `npm run lint`, **370** tests in 40 files, the production
-build, and the full authenticated Playwright suite (**18 passed**, including
-light/dark 320px, 375px and 1440px journeys and the stacked review layout) all
-pass. These are local component/build and synthetic-backend results, not a live
-import or deployment.
+70rem viewport width the table frame previously cancelled the page's horizontal
+padding and removed its 100% width cap (superseded by the 2026-12-22 alignment
+correction below). At and below 70rem viewport width the review table instead
+reuses the stacked labelled-row layout, so no value or control is clipped. An
+authenticated Playwright 1440px assertion now checks that the Actions cell's
+right edge stays inside the table frame. Review decisions, validation, category
+defaults and tag intent are unaffected. `npm run format:check`, `npm run lint`,
+**370** tests in 40 files, the production build, and the full authenticated
+Playwright suite (**18 passed**, including light/dark 320px, 375px and 1440px
+journeys and the stacked review layout) all pass. These are local
+component/build and synthetic-backend results, not a live import or deployment.
+
+**Post-review table-alignment correction (2026-12-22).** The review table frame
+now keeps the page's horizontal alignment and width cap at every viewport width
+so it lines up with the summary cards and Quick category section above it. Above
+70rem the frame no longer cancels the page padding; at and below 70rem the
+stacked labelled-row layout is unchanged. An authenticated Playwright assertion
+checks that the review table frame shares the Quick category section's left and
+right edges.
 
 **Phase 4 — private sample acceptance and operating evidence.** Dependency:
 Phases 1–3 results and the operator's approved private access/evidence procedure.
@@ -3044,3 +3051,48 @@ Run the full Section 10 backend and frontend battery on the implementation head,
 - **Change:** The review and statement-detail reads default to 100 rows and accept `page_size` up to 200. The review list also accepts `duplicates=exclude` (remove possible duplicates) and `repeats=file` (repeated rows in the file only); the review UI offers 25, 50, 100, 150 and 200 rows. The prepared-review first page remains 100 rows, ordered by transaction date. No parser, duplicate-detection, commit, tag, identity, receipt or expiry semantics changed.
 - **Evidence:** The 2026-11-21 full backend and frontend verification is recorded in Plan 4's reconciliation record; focused import contract and review-page tests cover the new bounds and filters.
 - **State:** Included in the Plan 4 checkpoint on branch `plan/04-overview-and-charts`; no separate Plan review is claimed and publication remains unauthorized.
+
+## Direct execution record — review description filter (2026-12-22)
+
+- **Authority:** Operator instruction on 2026-12-22 to add a filter to the description column in import review so similar entries are easier to find and classify.
+- **Change:** Added `POST /v1/finance/imports/reviews/{id}/query` with a bounded JSON body carrying the existing nonsensitive view filters plus an optional `description` value of at most 200 scalars. Rows match a case-insensitive, whitespace-collapsed literal substring of the normalized description, with `%`, `_` and `\` escaped. The review workspace adds a labelled Filter description form, private pagination and clear support; changing sort, page size or another URL filter clears the private description filter.
+- **Privacy:** The GET review route ignores `description` query parameters. The filter text travels only in the browser-to-Next Server Action POST and the Next-to-backend POST body; it is not placed in URLs, logs, browser storage or telemetry. A contract test proves GET query text does not filter and a unique canary does not enter logs; frontend action tests prove the description is not logged.
+- **Evidence:** Backend `StatementImportContractTests` passed 68/68, including the new description filter contract; the operational-health business-route label check passed after registering `imports.query_review` and `action.imports.query_review`; backend format checks and Release build with warnings as errors passed. Frontend format/lint passed, full Vitest passed 772/772, production build succeeded, and the finance Playwright suite passed 35/35. The first full backend run passed 909 and failed only the operational-health route-label registry test, which was corrected and passed in isolation.
+
+## Direct execution record — review classification workflow and table layout (2026-12-22)
+
+- **Authority:** Operator instructions on 2026-12-22 to add Category column create-and-add parity with tags, improve category suggestions from existing category selections for similar transactions (including Woolworths), remove Quick category, and declutter the Tags and Category columns.
+- **Category creation:** `createCategoryAction` now returns the created category; the review row classification panel creates a category with a name and kind inferred from the amount direction (changeable by the customer), then assigns it to that row through the existing review PATCH path. Created categories are ordinary editable categories.
+- **Suggestion improvement:** Category suggestions still prefer explicit aliases and confirmed exact merchant-key history. When no exact category exists, a bounded read (5,000 grouped confirmed-history rows) finds the customer's confirmed categories for a similar merchant family: same first significant token or a compound suffix such as Spar/SuperSpar, excluding generic banking words. The most frequent category wins with deterministic name/ID ties and existing history evidence counts. Woolworths branch variants such as `WOOLWORTHS 410586*6466 22 AUG` to `WOOLWORTHS FOOD MENLYN` resolve through the same family fallback; lookalikes such as `SPARKLES`, `WOOLWORTHSX`, and generic `CARD ...` prefixes do not match. Unconfirmed categories and other customers' history are excluded.
+- **Layout:** Removed the Quick category panel, row-selection column, batch assignment controls and quick chooser. The table now has eight columns with compact summary cells for selected tags, suggestion counts and category/evidence status; tag and category editors, new tag/category forms, source values, duplicate evidence and group decisions live in an expanded Classify row panel rendered only when open.
+- **Verification:** Full backend suite passed **912 passed, 1 skipped, 0 failed** (the skipped test is the existing 50,000-row performance case); Release build with warnings as errors and all four backend format checks passed. Frontend format/lint passed, full Vitest passed **760/760** (obsolete Quick-category and selection tests were removed or rewritten against the row-scoped classification and expanded panel contract), production build succeeded, and the finance Playwright suite passed **35/35** at 320/375/1440 in light and dark themes. Targeted sibling-history tests also passed for Woolworths, Spar/SuperSpar, Sparkles, WoolworthsX, generic card prefixes, exact history, unconfirmed history and refresh persistence.
+- **Material refinements (2026-12-22, same operator turn):** The compact Tags summary now gives its no-tags `None` pill the same warning outline as the Category empty state; the suggestion count uses the suggestion-border blue and exposes an accessible hover/focus description naming every suggested tag (including multiple suggestions); tag suggestion buttons read `Use TAG` instead of `Add TAG`. Full Vitest passed **761/761**, format/lint/TypeScript/production build passed, and finance Playwright passed **35/35** after these refinements.
+- **Correction (2026-12-22):** Selecting a tag suggestion no longer clears an active private description filter. Same-view server refreshes after a review action keep the private filter input, status, page and filtered rows; only a real URL view change or different review clears it, and a same-view refresh carrying a newer review version re-queries the filtered page. Regression test filters `Woolworths`, selects `Use Woolworths`, and proves a same-view version-4 server refresh keeps the filter and its status. Full Vitest passed **762/762**, format/lint/TypeScript/production build passed, and finance Playwright passed **35/35**.
+- **Same-review category hints (2026-12-22, operator-directed):** Explicit `Saved for import` category choices on categorisable rows now feed temporary advisory suggestions for untouched rows in the same open import review that share the merchant family (exact key, leading token, or compound suffix such as Spar/SuperSpar). The hint is separate from persisted confirmed-history suggestions, shown as `Suggested from this import: CATEGORY` and a `Chosen for a similar row in this import` panel with an explicit `Use CATEGORY` action, and is never preselected or auto-applied. Untouched defaults, cleared, skipped, invalid, archived and conflicting choices do not produce a hint; hints survive page navigation in the open review and reset with a different review. Pure helper and component tests cover Woolworths, Spar/SuperSpar, Sparkles/WoolworthsX/generic lookalikes, conflicts, ignored choice types, cross-page hints and the full select-then-suggest-then-Use flow. Full Vitest passed **769/769**, format/lint/TypeScript/production build passed, and finance Playwright passed **35/35**.
+- **Quick suggestion actions (2026-12-22, same operator turn):** When a row has no selected tag or category yet and an applicable suggestion exists, the Tags summary replaces `None` with a direct `Use TAG` button and the Category summary replaces `Uncategorised` with a direct `Use CATEGORY` button; the history category suggestion button now also uses `Use` wording. `Classify` remains on every row for the full editor. Summary buttons and expanded controls have distinct accessible labels and remain advisory until clicked. Page tests cover quick tag use without opening Classify, quick same-review category use replacing Uncategorised while Classify remains present, and all existing hover tooltips.
+- **Limits:** The historical Thread #31 proposed-workflow walkthrough spec (`07-import-classification-proposed-real.spec.ts`) still references the removed Quick category controls; it is separate from the standard suites and was not rewritten because it records a past comparison measurement.
+
+## Direct execution record — default category additions (2026-12-22)
+
+- **Authority:** Operator request on 2026-12-22 to add the missing default categories they liked: `Internet`, `Phone / mobile`, `Debt repayments`, `Savings and investments`, `Childcare`, `Home security`, and `Pets`. `Vehicle finance` was not added.
+- **Default set and grouping:** `CategoryDefaults.All` now seeds 37 default categories plus the system `Uncategorised` bucket. The new Expense categories are `Internet`, `Phone / mobile`, `Home security`, `Childcare`, `Pets`, and `Debt repayments`; `Savings and investments` is a Transfer. The seeded `Housing` group and its members are unchanged. Suggested expense groups add `Connectivity` containing `Internet` and `Phone / mobile`; `Everyday` additionally contains `Childcare`, `Pets`, and `Home security`; `Admin` additionally contains `Debt repayments`. `Savings and investments` is not part of an expense group.
+- **Migration:** Added `20261222140000_0020_default_category_additions` and registered migration prefix 20. For each seeded customer it inserts missing new defaults only when the normalized name is free, updates `sort_order` only for untouched active defaults with the exact default name and kind, and leaves renamed, kind-changed, archived, custom, already-grouped categories, existing groups, and their memberships unchanged. Unseeded customers stay untouched. Local maintenance migration ran with `dotnet run --no-build -- migrate` and exited 0.
+- **Tests and documentation:** Added `CategoryDefaultsMigrationTests.AdditionsMigrationAddsNewDefaultsAndPreservesCustomizations`, updated default-category seed and suggested-group contract tests, updated the finance Playwright category-group fixture and expectations, and amended `docs/product-brief.md` and `CAT-1`.
+- **Verification:** Targeted backend defaults, migration, category, and suggested-group tests passed **16/16**; full backend suite passed **913 passed, 1 skipped, 0 failed** (the skipped test is the existing 50,000-row performance case). The first full run failed two unrelated operational-health timing tests; all 123 operational-health tests passed together on rerun and the full suite then passed. Release build with warnings as errors and all four backend format checks passed. Frontend format check and lint passed, full Vitest passed **769/769**, production build succeeded, and the finance Playwright suite passed **58/58**.
+- **Limits:** No production deployment or push was performed. The migration upgrades existing seeded workspaces, so clearing the local database was not required.
+
+## Direct execution record — maximum import page size default (2026-12-22)
+
+- **Authority:** Operator request on 2026-12-22 to make import page sizes as large as possible so users do not see only the first 50 rows and mistake them for all transactions when they represent only about 30% of the import.
+- **Change:** `ImportLimits.DefaultPageSize` now equals `MaxPageSize` (200), so review and statement-detail GETs and review queries default to 200 when `page_size` is omitted. The frontend review page defaults to 200 rows per page while still allowing 25, 50, 100, 150, or 200; the statement detail page requests 200 rows. Frontend backend-client defaults and sign-in return handling follow the 200 default, and unsupported page sizes fall back to 200.
+- **Tests and documentation:** Updated `StatementImportContractTests` to assert the 120-row review returns all rows with `page_size` 200 by default and statement detail reports `page_size` 200; updated review page tests for the 200 default and statement detail test for the 200 request; updated the statement import runbook and records.
+- **Verification:** Backend import suite passed **111/111**; Release build with warnings as errors and all four backend format checks passed. Frontend format check and lint passed; the affected import page tests passed **82/82** in the normal run, and full Vitest passed **769/769** with `--maxWorkers=2` after the default worker pool hit host-load timeouts; production build succeeded and the finance Playwright suite passed **58/58**.
+- **Limits:** The backend maximum remains 200 rows per page; imports with more rows still paginate. No push or deployment was performed.
+
+## Direct execution record — import review rate-limit relief (2026-12-22)
+
+- **Problem:** After importing 199 rows, the operator received "Too many requests. Please try again in a few minutes." from the shared finance IP rate limiter while classifying transactions.
+- **Cause:** Every filter-controlled review row change under possible-duplicates or no-tags filters called `router.refresh()`. That re-rendered the whole review route and re-fetched review rows, categories, and tags, so a row action could consume four finance requests instead of one. With 199 rows and 154 tag decisions, that amplification alone consumes over 600 of the shared 1000-request/15-minute bucket. The statement detail page also rendered up to 200 transaction-detail links with Next.js prefetch enabled.
+- **Change:** Filtered review membership changes now refresh only the filtered rows through the existing bounded `queryImportReviewAction` (one request), preserving an unsubmitted description input. Tag changes trigger a refresh only for the no-tags filter; skip, override, and duplicate-group decisions trigger one only for the possible-duplicates filter. Statement-detail row links disable Next.js prefetch. The 1000-request/15-minute finance IP bucket and all authority checks remain unchanged.
+- **Verification:** Frontend format check, lint, targeted import page tests, full Vitest, and production build passed after the change. Tests cover querying instead of re-rendering the route for filtered tag and group decisions, and preserving typed description input.
+- **Limits:** Existing in-memory rate-limit counters clear after their 15-minute window or on backend restart. No push or deployment was performed.

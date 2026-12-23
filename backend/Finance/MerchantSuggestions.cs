@@ -2,17 +2,39 @@ namespace argus.Server.Finance;
 
 public sealed record AliasRule(Guid Id, string[] Tokens, Guid TagId, Guid? CategoryId);
 
-public sealed record HistoryRule(IReadOnlyDictionary<Guid, int> TagCounts, Guid? CategoryId);
+public sealed record HistoryRule(IReadOnlyDictionary<Guid, int> TagCounts,
+                                 Guid? CategoryId,
+                                 int CategoryCount,
+                                 int TotalCount);
+
+public sealed record SimilarCategoryRule(Guid CategoryId,
+                                         int CategoryCount,
+                                         int TotalCount);
+
+public sealed record SuggestionEvidence(string Kind, int? UsedCount = null, int? TotalCount = null);
+
+public static class SuggestionEvidenceKinds
+{
+    public const string Alias = "alias";
+    public const string History = "history";
+    public const string TagName = "tag_name";
+    public const string TagNamePartial = "tag_name_partial";
+}
 
 public sealed record SuggestionData(IReadOnlyDictionary<string, HistoryRule> History,
-                                    IReadOnlyList<AliasRule> Aliases)
+                                    IReadOnlyList<AliasRule> Aliases,
+                                    IReadOnlyDictionary<string, SimilarCategoryRule>? SimilarCategories = null)
 {
     public static SuggestionData Empty { get; } = new(
         new Dictionary<string, HistoryRule>(StringComparer.Ordinal),
-        []);
+        [],
+        new Dictionary<string, SimilarCategoryRule>(StringComparer.Ordinal));
 }
 
-public sealed record SuggestionResult(Guid[] TagIds, Guid? CategoryId);
+public sealed record SuggestionResult(Guid[] TagIds,
+                                      Guid? CategoryId,
+                                      IReadOnlyDictionary<Guid, SuggestionEvidence> TagEvidence,
+                                      SuggestionEvidence? CategoryEvidence);
 
 /// <summary>
 /// Combines explicit user aliases, the user's own historical choices, and the
@@ -28,12 +50,13 @@ public static class MerchantSuggestions
                                          SuggestionData data)
     {
         var ordered = new List<Guid>();
-        var seen = new HashSet<Guid>();
+        var evidence = new Dictionary<Guid, SuggestionEvidence>();
         Guid? categoryId = null;
+        SuggestionEvidence? categoryEvidence = null;
 
-        void AddTag(Guid id)
+        void AddTag(Guid id, SuggestionEvidence reason)
         {
-            if (seen.Add(id))
+            if (evidence.TryAdd(id, reason))
             {
                 ordered.Add(id);
             }
@@ -46,8 +69,12 @@ public static class MerchantSuggestions
                 continue;
             }
 
-            AddTag(alias.TagId);
-            categoryId ??= alias.CategoryId;
+            AddTag(alias.TagId, new SuggestionEvidence(SuggestionEvidenceKinds.Alias));
+            if (categoryId is null && alias.CategoryId is Guid aliasCategory)
+            {
+                categoryId = aliasCategory;
+                categoryEvidence = new SuggestionEvidence(SuggestionEvidenceKinds.Alias);
+            }
         }
 
         string? key = MerchantKey.FromDescription(normalizedDescription);
@@ -62,16 +89,43 @@ public static class MerchantSuggestions
                          .ThenBy(entry => entry.Key)
                          .Select(entry => entry.Key))
             {
-                AddTag(tagId);
+                int used = history.TagCounts[tagId];
+                AddTag(tagId, new SuggestionEvidence(
+                    SuggestionEvidenceKinds.History,
+                    used,
+                    history.TotalCount));
             }
-            categoryId ??= history.CategoryId;
+            if (categoryId is null && history.CategoryId is Guid historicalCategory)
+            {
+                categoryId = historicalCategory;
+                categoryEvidence = new SuggestionEvidence(
+                    SuggestionEvidenceKinds.History,
+                    history.CategoryCount,
+                    history.TotalCount);
+            }
         }
 
-        foreach (Guid tagId in TagSuggestions.Match(normalizedDescription, activeTags))
+        // Exact merchant-key history wins. When it has no category, use the
+        // customer's confirmed category history for the same merchant family
+        // (for example Woolworths branches or Spar/SuperSpar variants).
+        if (categoryId is null &&
+            MerchantKey.PrimaryToken(normalizedDescription) is string primaryToken &&
+            data.SimilarCategories is not null &&
+            data.SimilarCategories.TryGetValue(primaryToken, out SimilarCategoryRule? similarCategory))
         {
-            AddTag(tagId);
+            categoryId = similarCategory.CategoryId;
+            categoryEvidence = new SuggestionEvidence(
+                SuggestionEvidenceKinds.History,
+                similarCategory.CategoryCount,
+                similarCategory.TotalCount);
         }
 
-        return new SuggestionResult(ordered.ToArray(), categoryId);
+        foreach ((Guid tagId, bool exact) in TagSuggestions.MatchWithQuality(normalizedDescription, activeTags))
+        {
+            AddTag(tagId, new SuggestionEvidence(
+                exact ? SuggestionEvidenceKinds.TagName : SuggestionEvidenceKinds.TagNamePartial));
+        }
+
+        return new SuggestionResult(ordered.ToArray(), categoryId, evidence, categoryEvidence);
     }
 }

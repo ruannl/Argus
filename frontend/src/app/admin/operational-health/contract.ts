@@ -53,8 +53,8 @@ labels("budgets", "current update query category_impact");
 labels("action.budgets", "read save");
 labels("categories", "list create update archive restore delete");
 labels("action.categories", "create update archive restore delete budget_impact");
-labels("category_groups", "list create rename delete set_membership");
-labels("action.category_groups", "reload create rename delete set_membership");
+labels("category_groups", "list create rename delete set_membership apply_suggested");
+labels("action.category_groups", "reload create rename delete set_membership apply_suggested");
 labels(
   "goals",
   "list current create update archive restore list_entries append_entry reverse_entry",
@@ -76,7 +76,7 @@ labels("salary_cycles", "list preview confirm remove");
 labels("action.salary_cycles", "load preview confirm remove");
 labels(
   "transactions",
-  "query current update prepare_operation operation_status apply_operation abandon_operation",
+  "query health current update prepare_operation operation_status apply_operation abandon_operation",
 );
 labels("action.transactions", "query load load_operation save prepare apply abandon");
 labels("route", "auth.get auth.post imports.upload");

@@ -8,6 +8,7 @@ import { sample } from "../../app/admin/operational-health/sample";
 import type { BudgetReportResponse } from "@/lib/server/backend-client";
 import {
   abandonTransactionOperation,
+  applySuggestedCategoryGroup,
   applyTransactionOperation,
   archiveCategory,
   archiveFinancialAccount,
@@ -44,6 +45,7 @@ import {
   prepareImportReview,
   prepareTransactionOperation,
   queryBudget,
+  queryImportReview,
   queryReport,
   queryTransactions,
   renameCategoryGroup,
@@ -1135,6 +1137,18 @@ describe("server finance client", () => {
         group_id: null,
       },
     ],
+    suggested_groups: [
+      {
+        display_name: "Transport",
+        already_exists: true,
+        categories: ["Fuel", "Public transport and rides"],
+      },
+      {
+        display_name: "Health",
+        already_exists: false,
+        categories: ["Medical aid", "Medical insurance", "Medical expenses"],
+      },
+    ],
   };
 
   it("lists and mutates expense groups with the presented revision", async () => {
@@ -1183,6 +1197,16 @@ describe("server finance client", () => {
       `http://backend.test/v1/finance/category-groups/${groupSnapshot.groups[0].id}`,
       writeInit("DELETE", { expected_revision: "3" }),
     );
+
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(groupSnapshot), { status: 200 }));
+    await applySuggestedCategoryGroup("opaque-session-token", {
+      display_name: "Health",
+      expected_revision: "3",
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "http://backend.test/v1/finance/category-groups/suggested",
+      writeInit("POST", { display_name: "Health", expected_revision: "3" }),
+    );
   });
 
   it("refuses an unusable group snapshot instead of reporting success", async () => {
@@ -1230,6 +1254,7 @@ describe("server finance client", () => {
           group_id: "00000000-0000-0000-0000-0000000000e1",
         },
       ],
+      suggested_groups: [],
     };
     fetchMock.mockResolvedValue(new Response(JSON.stringify(unicodeSnapshot), { status: 200 }));
 
@@ -1373,6 +1398,26 @@ describe("server import client", () => {
       source_kind: "fnb",
     });
     expect(form.get("file")).toBeInstanceOf(Blob);
+  });
+
+  it("queries a review with private description text in the body only", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(review), { status: 200 }));
+    const query = {
+      page: 1,
+      page_size: 50,
+      sort_direction: "asc" as const,
+      description: "PrivateSpar_7731",
+    };
+
+    await expect(queryImportReview("opaque-session-token", "review-id", query)).resolves.toEqual({
+      ok: true,
+      value: review,
+    });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://backend.test/v1/finance/imports/reviews/review-id/query");
+    expect(String(url)).not.toContain("PrivateSpar");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual(query);
   });
 
   it("prepares a review through the multipart route", async () => {

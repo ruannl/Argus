@@ -7,6 +7,7 @@ import { revalidatePath } from "next/cache";
 
 import { auth } from "@/auth";
 import {
+  applySuggestedCategoryGroup,
   createCategoryGroup,
   deleteCategoryGroup,
   listCategoryGroups,
@@ -191,6 +192,28 @@ export async function deleteCategoryGroupAction(
     return run(
       (token) => deleteCategoryGroup(token, id, expectedRevision),
       "Expense group removed. Its categories are now ungrouped.",
+      true,
+    );
+  });
+}
+
+export async function applySuggestedCategoryGroupAction(
+  formData: FormData,
+): Promise<CategoryGroupActionResult> {
+  return observeOperation("action.category_groups.apply_suggested", async () => {
+    const displayName = formString(formData, "display_name");
+    const expectedRevision = formString(formData, "expected_revision");
+    if (displayName === null || !isCanonicalRevision(expectedRevision)) {
+      return failure("invalid_request");
+    }
+
+    return run(
+      (token) =>
+        applySuggestedCategoryGroup(token, {
+          display_name: displayName,
+          expected_revision: expectedRevision,
+        }),
+      "Suggested expense group added. Existing groups and customized categories were left alone.",
       true,
     );
   });

@@ -151,6 +151,7 @@ links and is never sent to Resend.
 | PATCH  | `/v1/finance/category-groups/{id}`                 | Rename a group at the presented revision                                         |
 | DELETE | `/v1/finance/category-groups/{id}`                 | Remove a group and ungroup its categories at the presented revision              |
 | PATCH  | `/v1/finance/category-groups/memberships/{categoryId}` | Set one group id or clear the membership at the presented revision           |
+| POST   | `/v1/finance/category-groups/suggested`            | Add one named suggested group and match ungrouped default categories at the presented revision |
 | GET    | `/v1/finance/budgets`                              | Standing Expense plan roster and workspace revision                              |
 | PATCH  | `/v1/finance/budgets`                              | Versioned atomic set/clear of up to 100 plan amounts                             |
 | POST   | `/v1/finance/budgets/query`                        | One all-account comparison, or an explicit unsupported-period result             |

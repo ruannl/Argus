@@ -346,7 +346,8 @@ public sealed class BudgetFaultTests : BudgetTestBase
             INSERT INTO category_group_memberships (customer_id, category_id, category_kind, group_id, updated_at)
             VALUES ('{customerId}', '{groceries}', 'Expense', '{groupId}', NOW());
             INSERT INTO category_group_state (customer_id, revision, updated_at)
-            VALUES ('{customerId}', 1, NOW());
+            VALUES ('{customerId}', 1, NOW())
+            ON CONFLICT (customer_id) DO UPDATE SET revision = 1, updated_at = NOW();
             """);
         Factory.LogCapture.Clear();
 

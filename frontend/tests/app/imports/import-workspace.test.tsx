@@ -185,6 +185,7 @@ describe("import workspace", () => {
       "Standard Bank PDF",
       "Generic CSV with mapping",
     ]);
+    expect(format.value).toBe("generic_csv");
 
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
     expect(fileInput.accept).toContain(".pdf");

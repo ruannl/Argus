@@ -8,9 +8,12 @@ public sealed record CategoryGroupRecord(Guid Id, string DisplayName);
 
 public sealed record CategoryGroupCategoryRecord(Guid Id, string DisplayName, bool IsArchived, Guid? GroupId);
 
+public sealed record SuggestedGroupRecord(string DisplayName, bool AlreadyExists, IReadOnlyList<string> Categories);
+
 public sealed record CategoryGroupSnapshot(string Revision,
                                            IReadOnlyList<CategoryGroupRecord> Groups,
-                                           IReadOnlyList<CategoryGroupCategoryRecord> Categories);
+                                           IReadOnlyList<CategoryGroupCategoryRecord> Categories,
+                                           IReadOnlyList<SuggestedGroupRecord> SuggestedGroups);
 
 public abstract record CategoryGroupOutcome
 {
@@ -281,6 +284,121 @@ public sealed class CategoryGroupStore(IDbContextFactory<ArgusDbContext> context
     }
 
     /// <summary>
+    /// Applies one opt-in suggested expense group atomically when its name is
+    /// still missing. Only active default Expense categories with matching
+    /// names that are not already grouped are assigned; customized, archived
+    /// or already-grouped categories and existing groups are left alone.
+    /// </summary>
+    public async Task<CategoryGroupOutcome> ApplySuggestedGroupAsync(FinanceAuthority authority,
+                                                                     string? displayName,
+                                                                     string? expectedRevision,
+                                                                     CancellationToken cancellationToken = default)
+    {
+        Guid customerId = authority.CustomerId;
+        if (!FinanceStore.TryNormalizeName(displayName, out _, out string? normalizedGroupName) ||
+            !TryParseRevision(expectedRevision, out long expected))
+        {
+            return new CategoryGroupOutcome.InvalidRequest();
+        }
+
+        (string GroupName, string[] CategoryNames)? match = null;
+        foreach ((string groupName, string[] categoryNames) in CategoryDefaults.SuggestedGroups)
+        {
+            if (string.Equals(groupName.ToLowerInvariant(), normalizedGroupName, StringComparison.Ordinal))
+            {
+                match = (groupName, categoryNames);
+                break;
+            }
+        }
+
+        if (match is null)
+        {
+            return new CategoryGroupOutcome.InvalidRequest();
+        }
+
+        await using var scope = await CustomerDbScope.OpenExclusiveBoundedAsync(contextFactory, authority, cancellationToken);
+        var context = scope.Context;
+        if (await ReadRevisionAsync(context, customerId, cancellationToken) != expected)
+        {
+            return new CategoryGroupOutcome.StaleRevision();
+        }
+
+        List<CategoryGroup> existingGroups = await context.CategoryGroups
+            .AsNoTracking()
+            .Where(group => group.CustomerId == customerId)
+            .ToListAsync(cancellationToken);
+        if (existingGroups.Any(group => string.Equals(group.NormalizedName, normalizedGroupName, StringComparison.Ordinal)))
+        {
+            CategoryGroupSnapshot unchanged = await ReadSnapshotAsync(context, customerId, cancellationToken);
+            await scope.CommitAsync(cancellationToken);
+
+            return new CategoryGroupOutcome.Success(unchanged);
+        }
+
+        List<Category> categories = await context.Categories
+            .AsNoTracking()
+            .Where(category => category.CustomerId == customerId &&
+                               category.Kind == "Expense" &&
+                               category.IsDefault &&
+                               !category.IsArchived)
+            .ToListAsync(cancellationToken);
+        HashSet<Guid> groupedCategoryIds = (await context.CategoryGroupMemberships
+            .AsNoTracking()
+            .Where(membership => membership.CustomerId == customerId)
+            .Select(membership => membership.CategoryId)
+            .ToListAsync(cancellationToken))
+            .ToHashSet();
+
+        DateTime now = DateTime.UtcNow;
+        Guid groupId = Guid.NewGuid();
+        context.CategoryGroups.Add(new CategoryGroup
+        {
+            Id = groupId,
+            CustomerId = customerId,
+            DisplayName = match.Value.GroupName,
+            NormalizedName = normalizedGroupName,
+            CreatedAt = now,
+            UpdatedAt = now,
+        });
+        foreach (string categoryName in match.Value.CategoryNames)
+        {
+            string normalizedCategoryName = categoryName.ToLowerInvariant();
+            Category? category = categories.FirstOrDefault(item =>
+                item.CustomerId == customerId &&
+                string.Equals(item.NormalizedName, normalizedCategoryName, StringComparison.Ordinal));
+            if (category is null || groupedCategoryIds.Contains(category.Id))
+            {
+                continue;
+            }
+
+            context.CategoryGroupMemberships.Add(new CategoryGroupMembership
+            {
+                CustomerId = customerId,
+                CategoryId = category.Id,
+                CategoryKind = "Expense",
+                GroupId = groupId,
+                UpdatedAt = now,
+            });
+            groupedCategoryIds.Add(category.Id);
+        }
+
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken);
+        }
+        catch (Exception exception) when (PersistenceErrors.IsUniqueViolation(exception))
+        {
+            return new CategoryGroupOutcome.StaleRevision();
+        }
+        await NextRevisionAsync(context, customerId, cancellationToken);
+
+        CategoryGroupSnapshot snapshot = await ReadSnapshotAsync(context, customerId, cancellationToken);
+        await scope.CommitAsync(cancellationToken);
+
+        return new CategoryGroupOutcome.Success(snapshot);
+    }
+
+    /// <summary>
     /// Advances the workspace grouping revision once for one committed change
     /// set. A first effective change creates revision one; the row is retained
     /// after every group is removed.
@@ -349,13 +467,18 @@ public sealed class CategoryGroupStore(IDbContextFactory<ArgusDbContext> context
                                                                        CancellationToken cancellationToken)
     {
         long revision = await ReadRevisionAsync(context, customerId, cancellationToken);
-        List<CategoryGroupRecord> groups = await context.CategoryGroups
+        List<CategoryGroup> groupRows = await context.CategoryGroups
             .AsNoTracking()
             .Where(group => group.CustomerId == customerId)
             .OrderBy(group => group.DisplayName)
             .ThenBy(group => group.Id)
-            .Select(group => new CategoryGroupRecord(group.Id, group.DisplayName))
             .ToListAsync(cancellationToken);
+        List<CategoryGroupRecord> groups = groupRows
+            .Select(group => new CategoryGroupRecord(group.Id, group.DisplayName))
+            .ToList();
+        HashSet<string> existingGroupNames = groupRows
+            .Select(group => group.NormalizedName)
+            .ToHashSet(StringComparer.Ordinal);
         List<Category> categories = await context.Categories
             .AsNoTracking()
             .Where(category => category.CustomerId == customerId && category.Kind == "Expense")
@@ -378,6 +501,12 @@ public sealed class CategoryGroupStore(IDbContextFactory<ArgusDbContext> context
                     category.DisplayName,
                     category.IsArchived,
                     memberships.TryGetValue(category.Id, out Guid groupId) ? groupId : null))
+                .ToArray(),
+            CategoryDefaults.SuggestedGroups
+                .Select(suggestion => new SuggestedGroupRecord(
+                    suggestion.GroupName,
+                    existingGroupNames.Contains(suggestion.GroupName.ToLowerInvariant()),
+                    suggestion.CategoryNames))
                 .ToArray());
     }
 

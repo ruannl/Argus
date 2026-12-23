@@ -166,7 +166,7 @@
 > the plan's behaviour, its comparison rules and every exclusion there remain in
 > force.
 >
-> **Default-category amendment (2026-12-20, operator-directed):** New
+> **Default-category amendment (2026-12-20, operator-directed; superseded by the 2026-12-22 revision amendment below):** New
 > workspaces seed a standardized set of 18 default categories plus the system
 > `Uncategorised` bucket: Expense `Groceries`, `Dining out`, `Transport`,
 > `Housing`, `Utilities`, `Health`, `Insurance`, `Education`, `Shopping`,
@@ -186,6 +186,116 @@
 > also shows a getting-started checklist until the workspace has an active
 > account and imported transactions, with links to add an account, import a
 > statement, and review categories and tags.
+>
+> **Default-category revision and suggested-groups amendment (2026-12-22,
+> operator-directed):** New workspaces seed 30 default categories plus the
+> system `Uncategorised` bucket: Expense `Rent / bond repayment`,
+> `Rates and taxes`, `Levies`, `Utilities`, `Home maintenance`, `Fuel`,
+> `Public transport and rides`, `Vehicle maintenance`, `Parking and tolls`,
+> `Medical aid`, `Medical insurance`, `Medical expenses`,
+> `Short-term insurance`, `Life and funeral cover`, `Groceries`,
+> `Dining out`, `Clothing`, `Personal care`, `Household goods`, `Education`,
+> `Entertainment`, `Subscriptions`, `Travel`, `Gifts and donations`,
+> `Bank fees and charges`, and `Other expenses`; Income `Salary` and
+> `Other income`; Transfer `Transfers`; Excluded `Excluded`. New workspaces
+> also seed the worked-example expense group `Housing` containing
+> `Rent / bond repayment`, `Rates and taxes`, `Levies`, `Utilities`, and
+> `Home maintenance`. Settings offers opt-in suggested expense groups
+> `Transport`, `Health`, `Insurance`, `Everyday`, and `Admin` covering the
+> remaining Expense defaults, each with its own Add action. Adding a suggested
+> group creates that group atomically and assigns only active default Expense
+> categories with matching names that are not already in a group; existing
+> groups and customized, archived, grouped, or renamed categories are left
+> alone. The default-category
+> revision migration updates existing seeded workspaces: untouched defaults
+> with a direct replacement are renamed in place (preserving ids and
+> references), missing new defaults are added when their name is free,
+> untouched obsolete defaults are archived in place (preserving references),
+> and `Housing` is seeded only where no group with that name already exists.
+> Categories the customer renamed, changed kind, or archived are left alone,
+> and a rename is skipped when its target name is already taken.
+>
+> **Default-category additions amendment (2026-12-22, operator-requested
+> additions):** The default-category revision above is extended with seven
+> categories: Expense `Internet`, `Phone / mobile`, `Home security`,
+> `Childcare`, `Pets`, and `Debt repayments`, and Transfer
+> `Savings and investments`, making 37 default categories plus the system
+> `Uncategorised` bucket. The seeded `Housing` worked-example group and its
+> members are unchanged. Settings suggested expense groups are `Transport`,
+> `Health`, `Insurance`, `Connectivity`, `Everyday`, and `Admin`;
+> `Connectivity` contains `Internet` and `Phone / mobile`, `Everyday` also
+> contains `Childcare`, `Pets`, and `Home security`, and `Admin` also contains
+> `Debt repayments`. `Savings and investments` is a Transfer category and is
+> not part of an expense group. Migration `0020_default_category_additions`
+> adds missing new defaults to existing seeded workspaces when the name is
+> free, updates the display order of untouched active defaults, and leaves
+> renamed, kind-changed, archived, custom, or already-grouped categories,
+> existing groups, and their memberships unchanged.
+>
+> **Suggested retailer-tag amendment (2026-12-22, operator-directed):** The
+> Settings Tags tab offers an opt-in Suggested tags section listing Checkers,
+> Shoprite, Pick n Pay, Woolworths, Spar, Boxer, Clicks, Dis-Chem, Takealot,
+> and Makro. Each suggested tag has its own Add action using ordinary tag
+> creation; existing tag names are skipped, no tags are seeded automatically,
+> and added tags remain editable, archivable and deletable like any other
+> tag.
+>
+> **Suggestion-evidence amendment (2026-12-22, operator-directed):** Suggested
+> tags and suggested categories show their supporting evidence instead of a
+> numeric accuracy percentage: alias match, prior history with the matching
+> count out of similar transactions, an exact tag-name match in the
+> description, or a partial tag-name match in the description. Prepared import
+> reviews store the evidence with their suggestions so later alias or history
+> changes do not rewrite an already-prepared review; refresh recalculates it.
+> Evidence is advisory and never applies a suggestion automatically.
+>
+> **Import-review description-filter amendment (2026-12-22,
+> operator-directed):** The import review can narrow rows to those whose
+> description contains a case-insensitive literal substring, so the customer
+> can find similar entries and classify them together. The filter text is
+> private financial source text: it never enters URLs, logs, browser storage
+> or telemetry, travels only in a bounded POST request body, and is discarded
+> when the page reloads. Filtering is read-only and changes no decision,
+> validation, duplicate, count or commit semantics.
+>
+> **Review category-creation and merchant-family suggestion amendment
+> (2026-12-22, operator-directed):** The import review Category column can
+> create a new active category (name and kind) and assign it to that row
+> immediately, alongside the existing tag creation form; the created category
+> is an ordinary category editable in Settings. Category suggestions still use
+> explicit aliases and the customer's confirmed category history, with the
+> exact merchant key first. When the exact key has no category, the customer's
+> confirmed categories for a similar merchant family (the same significant
+> leading merchant token, or a compound brand suffix such as Spar/SuperSpar,
+> excluding generic banking words) can supply an advisory history suggestion
+> with its matching counts. The most frequent category wins with deterministic
+> ties. Suggestions are never applied automatically, unconfirmed categories
+> never feed history, and there is no cross-customer learning or global
+> merchant dictionary.
+>
+> **Import-review classification layout amendment (2026-12-22,
+> operator-directed):** The import review removes the standalone Quick
+> category panel, its row-selection column and the row-level quick chooser.
+> The table keeps compact summaries in the Tags and Category columns, while
+> the full tag suggestions, category selection, Clear/Restore controls and
+> inline tag/category creation live in an expanded Classify panel for each
+> row. When no tag or category is selected and a suggestion applies, the
+> summary replaces the None or Uncategorised placeholder with a direct Use
+> action; Classify remains available on every row. Suggestions remain advisory
+> and row-scoped; there is no bulk category assignment in import review.
+>
+> **Same-review category suggestion amendment (2026-12-22,
+> operator-directed):** While an import review is open, an explicit category
+> saved on one categorisable row may be offered as a temporary advisory
+> suggestion for another untouched row in the same review that matches the
+> same merchant family (exact merchant key, leading token, or compound suffix
+> such as Spar/SuperSpar). It is shown separately from confirmed-history
+> suggestions, is never preselected or applied automatically, and requires an
+> explicit Use action. Untouched defaults, cleared, skipped, invalid and
+> archived choices do not feed it, conflicting choices produce no suggestion,
+> and the hint is not durable history until the import is committed. Explicit
+> review choices still commit as confirmed categories and feed later
+> suggestions.
 
 ## 1. Executive summary
 
@@ -652,7 +762,7 @@ On small screens, the same four destinations must remain reachable. Tables shoul
 
 ### 6.5 Categories, merchant tags, and categorisation
 
-- **CAT-1:** Argus seeds a default category set on first use and provides a system Uncategorised bucket. Under the 2026-12-20 default-category amendment, the set is Groceries, Dining out, Transport, Housing, Utilities, Health, Insurance, Education, Shopping, Entertainment, Subscriptions, Travel, Fees and charges, Other expenses, Salary, Other income, Transfers, and Excluded. The default-category backfill applies the same renames, housing merge, ordering and Insurance to untouched defaults in already-seeded workspaces while leaving renamed, kind-changed, archived or deleted categories alone and skipping a rename or merge whose target name is already taken. Default categories can be renamed or archived; Uncategorised is a system concept and cannot be deleted.
+- **CAT-1:** Argus seeds a default category set on first use and provides a system Uncategorised bucket. Under the 2026-12-22 default-category revision and additions amendments, the set is Rent / bond repayment, Rates and taxes, Levies, Utilities, Home maintenance, Internet, Phone / mobile, Home security, Fuel, Public transport and rides, Vehicle maintenance, Parking and tolls, Medical aid, Medical insurance, Medical expenses, Short-term insurance, Life and funeral cover, Groceries, Dining out, Clothing, Personal care, Household goods, Childcare, Pets, Education, Entertainment, Subscriptions, Travel, Gifts and donations, Debt repayments, Bank fees and charges, Other expenses, Salary, Other income, Transfers, Savings and investments, and Excluded. New workspaces seed `Housing` as the worked-example expense group containing Rent / bond repayment, Rates and taxes, Levies, Utilities, and Home maintenance, and Settings offers opt-in suggested groups Transport, Health, Insurance, Connectivity, Everyday, and Admin that each add one group and assign only matching active default Expense categories not already grouped while leaving existing groups and customized categories alone. The default-category revision and addition migrations apply the renames, missing additions, obsolete-default archiving, revised ordering and Housing example to existing seeded workspaces while leaving renamed, kind-changed, archived or customized categories alone and skipping a rename or addition whose target name is already taken. Default categories can be renamed or archived; Uncategorised is a system concept and cannot be deleted.
 - **CAT-2:** A user can create, rename, archive, and restore categories. Deleting a category is not the same as archiving it: deletion requires confirmation and moves its transactions to Uncategorised.
 - **CAT-3:** Every category has a visible kind: Income, Expense, Transfer, or Excluded. The kind determines whether the category participates in the overview and how it is grouped. Changing a kind changes reported totals and requires a warning.
 - **CAT-4:** Archived categories remain visible on historical transactions but cannot be chosen for new assignments.

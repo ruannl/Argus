@@ -55,6 +55,17 @@ public sealed class CategoryGroupReportingTests(KitFactory factory) : Transactio
         return await BodyAsync(response);
     }
 
+    private async Task<Guid> CategoryIdAsync(string session, string name)
+    {
+        HttpResponseMessage response = await SendAsync(Get("/v1/finance/categories", session: session));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        JsonElement categories = await BodyAsync(response);
+        return categories.GetProperty("categories").EnumerateArray()
+            .Single(category => category.GetProperty("display_name").GetString() == name)
+            .GetProperty("id")
+            .GetGuid();
+    }
+
     private async Task<Guid> CreateCategoryAsync(string session, string name, string kind = "Expense")
     {
         HttpResponseMessage response = await SendAsync(Post(
@@ -119,9 +130,9 @@ public sealed class CategoryGroupReportingTests(KitFactory factory) : Transactio
     {
         var (session, customerId) = await NewCustomerAsync();
         Guid accountId = await CreateAccountAsync(session);
-        Guid fuel = await CreateCategoryAsync(session, "Fuel");
-        Guid parking = await CreateCategoryAsync(session, "Parking and tolls");
-        Guid groceries = await CreateCategoryAsync(session, "Food");
+        Guid fuel = await CategoryIdAsync(session, "Fuel");
+        Guid parking = await CategoryIdAsync(session, "Parking and tolls");
+        Guid groceries = await CategoryIdAsync(session, "Groceries");
         Guid income = await CreateCategoryAsync(session, "Wages", "Income");
         Guid statementId = await SeedStatementAsync(customerId, accountId);
         await ExecuteSqlAsync($"""
@@ -133,7 +144,7 @@ public sealed class CategoryGroupReportingTests(KitFactory factory) : Transactio
         await SeedTransactionAsync(customerId, accountId, statementId, groceries, new DateOnly(2026, 1, 7), "Groceries", -200m, 3);
         await SeedTransactionAsync(customerId, accountId, statementId, income, new DateOnly(2026, 1, 8), "Salary", 500m, 4);
 
-        JsonElement created = await CreateGroupAsync(session, "Transport", "0");
+        JsonElement created = await CreateGroupAsync(session, "Transport", "1");
         Guid transport = GroupId(created, "Transport");
         JsonElement assigned = await SetMembershipAsync(session, fuel, transport, created.GetProperty("revision").GetString()!);
         _ = await SetMembershipAsync(session, parking, transport, assigned.GetProperty("revision").GetString()!);
@@ -183,8 +194,8 @@ public sealed class CategoryGroupReportingTests(KitFactory factory) : Transactio
     {
         var (session, customerId) = await NewCustomerAsync();
         Guid accountId = await CreateAccountAsync(session);
-        Guid x = await CreateCategoryAsync(session, "Fuel");
-        Guid y = await CreateCategoryAsync(session, "Parking and tolls");
+        Guid x = await CategoryIdAsync(session, "Fuel");
+        Guid y = await CategoryIdAsync(session, "Parking and tolls");
         Guid statementId = await SeedStatementAsync(customerId, accountId);
         await ExecuteSqlAsync($"""
             UPDATE statement_imports SET start_date = DATE '2026-01-01', end_date = DATE '2026-02-28'
@@ -205,7 +216,7 @@ public sealed class CategoryGroupReportingTests(KitFactory factory) : Transactio
 
         string before = await BaselineAsyncValue();
 
-        JsonElement commute = await CreateGroupAsync(session, "Commute", "0");
+        JsonElement commute = await CreateGroupAsync(session, "Commute", "1");
         Guid commuteId = GroupId(commute, "Commute");
         JsonElement other = await CreateGroupAsync(session, "Other", commute.GetProperty("revision").GetString()!);
         Guid otherId = GroupId(other, "Other");
@@ -401,7 +412,7 @@ public sealed class CategoryGroupReportingTests(KitFactory factory) : Transactio
         Assert.Equal(1L, all.GetProperty("current").GetProperty("excluded").GetProperty("count").GetInt64());
         Assert.Equal(4L, all.GetProperty("current").GetProperty("hidden").GetProperty("count").GetInt64());
 
-        JsonElement transport = await CreateGroupAsync(session, "Transport", "0");
+        JsonElement transport = await CreateGroupAsync(session, "Transport", "1");
         Guid transportId = GroupId(transport, "Transport");
         JsonElement essentials = await CreateGroupAsync(session, "Essentials", transport.GetProperty("revision").GetString()!);
         Guid essentialsId = GroupId(essentials, "Essentials");
@@ -466,7 +477,7 @@ public sealed class CategoryGroupReportingTests(KitFactory factory) : Transactio
     {
         var (session, customerId) = await NewCustomerAsync();
         Guid accountId = await CreateAccountAsync(session);
-        Guid fuel = await CreateCategoryAsync(session, "Fuel");
+        Guid fuel = await CategoryIdAsync(session, "Fuel");
         Guid statementId = await SeedStatementAsync(customerId, accountId);
         await ExecuteSqlAsync($"""
             UPDATE statement_imports SET start_date = DATE '2026-01-01', end_date = DATE '2026-01-31'
@@ -477,7 +488,7 @@ public sealed class CategoryGroupReportingTests(KitFactory factory) : Transactio
         JsonElement noGroups = await ReportAsync(session, CustomBody(new DateOnly(2026, 1, 1), new DateOnly(2026, 1, 31)));
         Assert.False(noGroups.TryGetProperty("expense_group_breakdown", out _));
 
-        JsonElement emptyGroup = await CreateGroupAsync(session, "Empty", "0");
+        JsonElement emptyGroup = await CreateGroupAsync(session, "Empty", "1");
         JsonElement configured = await ReportAsync(session, CustomBody(new DateOnly(2026, 1, 1), new DateOnly(2026, 1, 31)));
         Assert.False(configured.TryGetProperty("expense_group_breakdown", out _));
 
@@ -529,8 +540,8 @@ public sealed class CategoryGroupReportingTests(KitFactory factory) : Transactio
         }
 
         Guid accountId = await CreateAccountAsync(client, session);
-        Guid x = await CreateCategoryAsync(client, session, "Fuel");
-        Guid y = await CreateCategoryAsync(client, session, "Parking");
+        Guid x = await CreateCategoryAsync(client, session, "Race fuel");
+        Guid y = await CreateCategoryAsync(client, session, "Race parking");
         Guid statementId = Guid.NewGuid();
         await using (NpgsqlConnection connection = await db.OpenAsync())
         {
@@ -554,7 +565,7 @@ public sealed class CategoryGroupReportingTests(KitFactory factory) : Transactio
                 """);
         }
 
-        JsonElement firstGroup = await CreateGroupAsync(client, session, "Commute");
+        JsonElement firstGroup = await CreateGroupAsync(client, session, "Commute", "1");
         Guid commute = GroupId(firstGroup, "Commute");
         JsonElement secondGroup = await CreateGroupAsync(client, session, "Other", firstGroup.GetProperty("revision").GetString()!);
         Guid other = GroupId(secondGroup, "Other");

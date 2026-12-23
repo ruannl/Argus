@@ -169,6 +169,7 @@ public static class DatabaseIsolationContract
                 "duplicate_state", "duplicate_reasons", "matching_transaction_ids", "matching_import_ids",
                 "near_candidates", "near_candidate_total", "within_file_group", "within_file_state",
                 "skip", "override", "suggested_tag_ids", "selected_tag_ids", "suggested_category_id",
+                "suggested_tag_evidence", "suggested_category_evidence",
                 "selected_category_id", "category_decided", "validation_codes", "warnings", "updated_at",
             ],
             ["import_commit_receipts"] = ["state", "result", "deletion_digest", "deletion_expected_count", "updated_at"],
@@ -188,7 +189,11 @@ public static class DatabaseIsolationContract
     public static string[] RuntimeUpdateColumnsFor(string table, int prefix) =>
         table == "savings_goals" && prefix <= 13
             ? SavingsGoalPrefix13UpdateColumns
-            : RuntimeUpdateColumns.TryGetValue(table, out string[]? columns) ? columns : [];
+            : table == "import_review_rows" && prefix <= 18
+                ? RuntimeUpdateColumns["import_review_rows"]
+                    .Where(column => column is not ("suggested_tag_evidence" or "suggested_category_evidence"))
+                    .ToArray()
+                : RuntimeUpdateColumns.TryGetValue(table, out string[]? columns) ? columns : [];
 
     /// <summary>
     /// Tables runtime may delete from. Retained receipts and audit ledgers are

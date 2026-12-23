@@ -814,9 +814,20 @@ namespace argus.Server.Data.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("source_row_number");
 
+                    b.Property<JsonDocument>("SuggestedCategoryEvidence")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("suggested_category_evidence");
+
                     b.Property<Guid?>("SuggestedCategoryId")
                         .HasColumnType("uuid")
                         .HasColumnName("suggested_category_id");
+
+                    b.Property<JsonDocument>("SuggestedTagEvidence")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("suggested_tag_evidence")
+                        .HasDefaultValueSql("'{}'::jsonb");
 
                     b.Property<JsonDocument>("SuggestedTagIds")
                         .IsRequired()

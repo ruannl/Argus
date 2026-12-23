@@ -222,7 +222,7 @@ public sealed class PersistencePerformanceTests(KitFactory factory, ITestOutputH
                 {
                     HttpResponseMessage response = await SendAsync(FinanceGet("/v1/finance/categories", session, ip));
                     JsonElement body = await BodyAsync(response);
-                    return (response, body, response.StatusCode == HttpStatusCode.OK && body.GetProperty("categories").GetArrayLength() >= 20);
+                    return (response, body, response.StatusCode == HttpStatusCode.OK && body.GetProperty("categories").GetArrayLength() >= 31);
                 }));
                 query25.Add(await MeasureCallAsync("transactions.query25", round, index, counter, async () =>
                 {

@@ -3,6 +3,7 @@ import { isSnapshot, type Snapshot } from "@/app/admin/operational-health/contra
 
 import { BUDGET_IMPACT_HEADER, PRODUCT_TOKEN } from "@/lib/brand";
 import { isTransactionHealth, type TransactionHealth } from "@/lib/transaction-health";
+import type { SuggestionEvidence } from "@/lib/suggestion-evidence";
 import { markCustomer, observeCall } from "./operational-health/observations";
 import {
   isGoalEntryPage,
@@ -299,10 +300,17 @@ export type CategoryGroupCategory = {
   group_id: string | null;
 };
 
+export type SuggestedCategoryGroup = {
+  display_name: string;
+  already_exists: boolean;
+  categories: string[];
+};
+
 export type CategoryGroupSnapshot = {
   revision: string;
   groups: CategoryGroup[];
   categories: CategoryGroupCategory[];
+  suggested_groups: SuggestedCategoryGroup[];
 };
 
 export type DeleteMerchantTagResult = {
@@ -1095,6 +1103,21 @@ export async function setCategoryGroupMembership(
   );
 }
 
+export async function applySuggestedCategoryGroup(
+  sessionToken: string,
+  input: { display_name: string; expected_revision: string },
+): Promise<FinanceRequestResult<CategoryGroupSnapshot>> {
+  return financeRequest<CategoryGroupSnapshot>(
+    "category_groups.apply_suggested",
+    sessionToken,
+    "POST",
+    "/v1/finance/category-groups/suggested",
+    { display_name: input.display_name, expected_revision: input.expected_revision },
+    undefined,
+    isCategoryGroupSnapshot,
+  );
+}
+
 function isCategoryGroup(value: unknown): value is CategoryGroup {
   return (
     isRecord(value) &&
@@ -1112,6 +1135,17 @@ function isCategoryGroupCategory(value: unknown): value is CategoryGroupCategory
     value.display_name.length > 0 &&
     typeof value.is_archived === "boolean" &&
     (value.group_id === null || isCanonicalUuid(value.group_id))
+  );
+}
+
+function isSuggestedCategoryGroup(value: unknown): value is SuggestedCategoryGroup {
+  return (
+    isRecord(value) &&
+    typeof value.display_name === "string" &&
+    value.display_name.length > 0 &&
+    typeof value.already_exists === "boolean" &&
+    Array.isArray(value.categories) &&
+    value.categories.every((category) => typeof category === "string" && category.length > 0)
   );
 }
 
@@ -1136,11 +1170,16 @@ function isCategoryGroupSnapshot(value: unknown): value is CategoryGroupSnapshot
   if (
     !isCanonicalRevision(value.revision) ||
     !Array.isArray(value.groups) ||
-    !Array.isArray(value.categories)
+    !Array.isArray(value.categories) ||
+    !Array.isArray(value.suggested_groups)
   ) {
     return false;
   }
-  if (!value.groups.every(isCategoryGroup) || !value.categories.every(isCategoryGroupCategory)) {
+  if (
+    !value.groups.every(isCategoryGroup) ||
+    !value.categories.every(isCategoryGroupCategory) ||
+    !value.suggested_groups.every(isSuggestedCategoryGroup)
+  ) {
     return false;
   }
 
@@ -1833,6 +1872,8 @@ export type TransactionSuggestion = {
   suggested_tags: TransactionTagRef[];
   suggested_category?: TransactionCategoryRef | null;
   has_more_suggestions: boolean;
+  suggested_tag_evidence?: Record<string, SuggestionEvidence>;
+  suggested_category_evidence?: SuggestionEvidence | null;
 };
 
 export type TransactionPage = {
@@ -1874,6 +1915,8 @@ export type TransactionDetail = {
   has_more_suggestions: boolean;
   source_page: number | null;
   source_row_number: number;
+  suggested_tag_evidence?: Record<string, SuggestionEvidence>;
+  suggested_category_evidence?: SuggestionEvidence | null;
 };
 
 export type TransactionChanges = {
@@ -2383,6 +2426,8 @@ export type ImportReviewRow = {
   suggested_category_id: string | null;
   selected_category_id: string | null;
   category_decided: boolean;
+  suggested_tag_evidence?: Record<string, SuggestionEvidence>;
+  suggested_category_evidence?: SuggestionEvidence | null;
 };
 
 export type ImportReviewSummary = {
@@ -2418,6 +2463,16 @@ export type ImportReviewPage = {
 export type ImportReviewDetail = {
   summary: ImportReviewSummary;
   page: ImportReviewPage;
+};
+
+export type ImportReviewQuery = {
+  page?: number;
+  page_size?: number;
+  sort_direction?: "asc" | "desc";
+  duplicates?: "possible" | "exclude";
+  untagged?: boolean;
+  repeats?: "file";
+  description?: string;
 };
 
 export type ImportOpenReview = {
@@ -2862,7 +2917,7 @@ export async function getImportReview(
   sessionToken: string,
   reviewId: string,
   page = 1,
-  pageSize = 100,
+  pageSize = 200,
   sortDirection: "asc" | "desc" = "desc",
   possibleDuplicatesOnly = false,
   untaggedOnly = false,
@@ -2926,6 +2981,20 @@ export async function getImportReviewOwnership(
       return "ambiguous";
     }
   });
+}
+
+export async function queryImportReview(
+  sessionToken: string,
+  reviewId: string,
+  query: ImportReviewQuery,
+): Promise<ImportRequestResult<ImportReviewDetail>> {
+  return importRequest<ImportReviewDetail>(
+    "imports.query_review",
+    sessionToken,
+    "POST",
+    `/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}/query`,
+    query as Record<string, unknown>,
+  );
 }
 
 export async function patchImportReview(
@@ -3027,7 +3096,7 @@ export async function getImportStatement(
   sessionToken: string,
   statementId: string,
   page = 1,
-  pageSize = 100,
+  pageSize = 200,
 ): Promise<ImportRequestResult<ImportStatementDetail>> {
   return importRequest<ImportStatementDetail>(
     "imports.current",
