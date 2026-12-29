@@ -33,7 +33,15 @@ public static class StatementParser
                 cancellationToken),
             StatementSourceKind.StandardBankPdf => await pdfRunner.ParseAsync(
                 bytes,
-                new PdfChildRequestOptions(start, end, config?.Century, ImportLimits.ParserDeadlineSeconds * 1000),
+                new PdfChildRequestOptions(start, end, config?.Century, ImportLimits.ParserDeadlineSeconds * 1000, "standard_bank_pdf"),
+                cancellationToken),
+            StatementSourceKind.FnbCreditCardPdf => await pdfRunner.ParseAsync(
+                bytes,
+                new PdfChildRequestOptions(start, end, config?.Century, ImportLimits.ParserDeadlineSeconds * 1000, "fnb_credit_card_pdf"),
+                cancellationToken),
+            StatementSourceKind.FnbChequePdf => await pdfRunner.ParseAsync(
+                bytes,
+                new PdfChildRequestOptions(start, end, config?.Century, ImportLimits.ParserDeadlineSeconds * 1000, "fnb_cheque_pdf"),
                 cancellationToken),
             StatementSourceKind.GenericCsv when config is null => await RunCsvAsync(
                 admission,
@@ -70,7 +78,15 @@ public static class StatementParser
                 cancellationToken),
             StatementSourceKind.StandardBankPdf => await pdfRunner.ParseAsync(
                 bytes,
-                new PdfChildRequestOptions(start, end, config?.Century, ImportLimits.ParserDeadlineSeconds * 1000),
+                new PdfChildRequestOptions(start, end, config?.Century, ImportLimits.ParserDeadlineSeconds * 1000, "standard_bank_pdf"),
+                cancellationToken),
+            StatementSourceKind.FnbCreditCardPdf => await pdfRunner.ParseAsync(
+                bytes,
+                new PdfChildRequestOptions(start, end, config?.Century, ImportLimits.ParserDeadlineSeconds * 1000, "fnb_credit_card_pdf"),
+                cancellationToken),
+            StatementSourceKind.FnbChequePdf => await pdfRunner.ParseAsync(
+                bytes,
+                new PdfChildRequestOptions(start, end, config?.Century, ImportLimits.ParserDeadlineSeconds * 1000, "fnb_cheque_pdf"),
                 cancellationToken),
             StatementSourceKind.GenericCsv when config is null || !config.IsGeneric =>
                 throw new StatementRejectedException(ParserReasons.FormatConfirmationRequired),

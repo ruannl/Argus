@@ -50,6 +50,7 @@ public sealed record ImportReviewRowRecord(Guid RowId,
                                            string WithinFileState,
                                            bool Skip,
                                            bool Override,
+                                           bool KeepWithoutDescription,
                                            Guid[] SuggestedTagIds,
                                            Guid[] SelectedTagIds,
                                            Guid? SuggestedCategoryId,
@@ -74,6 +75,7 @@ public sealed record ImportReviewSummaryRecord(Guid Id,
                                                int SuppressedCount,
                                                int SkippedCount,
                                                int InvalidUnskippedCount,
+                                               int DescriptionDecisionCount,
                                                int WithinFilePendingCount,
                                                int PossibleDuplicateCount,
                                                int ExactOverrideCount,
@@ -164,7 +166,8 @@ public sealed record ImportDecision(Guid RowId,
                                     Guid[]? SelectedTagIds,
                                     Guid? SelectedCategoryId,
                                     bool HasSelectedCategory,
-                                    bool ResetCategoryToSuggestion);
+                                    bool ResetCategoryToSuggestion,
+                                    bool? KeepWithoutDescription = null);
 
 public sealed class ImportStoreException(string error) : Exception(error)
 {
@@ -194,6 +197,7 @@ public static class ImportErrorCodes
     public const string NoIncludedRows = "no_included_rows";
     public const string InvalidRows = "invalid_rows";
     public const string DuplicateDecisionRequired = "duplicate_decision_required";
+    public const string DescriptionDecisionRequired = "description_decision_required";
     public const string ImportDeleted = "import_deleted";
 }
 
@@ -389,6 +393,7 @@ public sealed class StatementImportStore
             counts.Suppressed,
             counts.Skipped,
             rows.Count(row => row.ValidationCodes.Length > 0 && !row.Skip),
+            CountDescriptionDecisions(rows),
             rows.Count(row => row.WithinFileState == "pending" && !row.Skip),
             counts.PossibleDuplicates,
             0,
@@ -573,6 +578,7 @@ public sealed class StatementImportStore
 
             bool skipValue = decision.Skip ?? row.Skip;
             bool overrideValue = decision.Override ?? row.Override;
+            bool keepWithoutDescriptionValue = decision.KeepWithoutDescription ?? row.KeepWithoutDescription;
             if (skipValue && overrideValue)
             {
                 throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
@@ -626,12 +632,13 @@ public sealed class StatementImportStore
                 categoryDecided = true;
             }
 
-            await UpdateRowDecisionsAsync(context, row.RowId, skipValue, overrideValue, withinFileState, selectedTagIds, selectedCategoryId, categoryDecided, cancellationToken);
+            await UpdateRowDecisionsAsync(context, row.RowId, skipValue, overrideValue, keepWithoutDescriptionValue, withinFileState, selectedTagIds, selectedCategoryId, categoryDecided, cancellationToken);
 
             byId[row.RowId] = row with
             {
                 Skip = skipValue,
                 Override = overrideValue,
+                KeepWithoutDescription = keepWithoutDescriptionValue,
                 WithinFileState = withinFileState,
                 SelectedTagIds = selectedTagIds,
                 SelectedCategoryId = selectedCategoryId,
@@ -675,6 +682,7 @@ public sealed class StatementImportStore
                 {
                     Skip = false,
                     Override = false,
+                    KeepWithoutDescription = oldRow.KeepWithoutDescription,
                     SelectedTagIds = oldRow.SelectedTagIds,
                     SuggestedCategoryId = fresh.SuggestedCategoryId,
                     SelectedCategoryId = oldRow.SelectedCategoryId,
@@ -710,6 +718,7 @@ public sealed class StatementImportStore
             SuppressedCount = counts.Suppressed,
             SkippedCount = counts.Skipped,
             InvalidUnskippedCount = updatedRows.Count(row => row.ValidationCodes.Length > 0 && !row.Skip),
+            DescriptionDecisionCount = CountDescriptionDecisions(updatedRows),
             WithinFilePendingCount = updatedRows.Count(row => row.WithinFileState == "pending" && !row.Skip),
             PossibleDuplicateCount = counts.PossibleDuplicates,
             ExactOverrideCount = counts.ExactOverrides,
@@ -731,6 +740,7 @@ public sealed class StatementImportStore
         {
             if (decision.Skip is not null ||
                 decision.Override is not null ||
+                decision.KeepWithoutDescription is not null ||
                 decision.WithinFileState is not null ||
                 decision.WithinFileGroup is not null ||
                 decision.WithinFileAction is not null ||
@@ -839,6 +849,7 @@ public sealed class StatementImportStore
             SuppressedCount = counts.Suppressed,
             SkippedCount = counts.Skipped,
             InvalidUnskippedCount = updatedRows.Count(row => row.ValidationCodes.Length > 0 && !row.Skip),
+            DescriptionDecisionCount = CountDescriptionDecisions(updatedRows),
             WithinFilePendingCount = updatedRows.Count(row => row.WithinFileState == "pending" && !row.Skip),
             PossibleDuplicateCount = counts.PossibleDuplicates,
             ExactOverrideCount = counts.ExactOverrides,
@@ -936,6 +947,7 @@ public sealed class StatementImportStore
                     {
                         Skip = false,
                         Override = false,
+                        KeepWithoutDescription = oldRow.KeepWithoutDescription,
                         SelectedTagIds = oldRow.SelectedTagIds,
                         SuggestedCategoryId = fresh.SuggestedCategoryId,
                         SelectedCategoryId = oldRow.CategoryDecided ? oldRow.SelectedCategoryId : fresh.SuggestedCategoryId,
@@ -949,6 +961,7 @@ public sealed class StatementImportStore
                 {
                     Skip = false,
                     Override = false,
+                    KeepWithoutDescription = oldRow.KeepWithoutDescription,
                     SelectedTagIds = oldRow.SelectedTagIds,
                     SuggestedCategoryId = fresh.SuggestedCategoryId,
                     SelectedCategoryId = oldRow.CategoryDecided ? oldRow.SelectedCategoryId : fresh.SuggestedCategoryId,
@@ -984,6 +997,7 @@ public sealed class StatementImportStore
             SuppressedCount = counts.Suppressed,
             SkippedCount = counts.Skipped,
             InvalidUnskippedCount = refreshed.Count(row => row.ValidationCodes.Length > 0 && !row.Skip),
+            DescriptionDecisionCount = CountDescriptionDecisions(refreshed),
             WithinFilePendingCount = refreshed.Count(row => row.WithinFileState == "pending" && !row.Skip),
             PossibleDuplicateCount = counts.PossibleDuplicates,
             ExactOverrideCount = counts.ExactOverrides,
@@ -1301,7 +1315,9 @@ public sealed class StatementImportStore
                         throw new ImportStoreException(ImportErrorCodes.ProcessingLimit);
                     }
                     double similarity = Jaccard(incomingRow.NormalizedDescription, candidate.NormalizedDescription);
-                    if (similarity >= 0.5)
+                    bool uncertainDescription = parsedRows[incomingRow.Index].Warnings.Contains(ValidationCodes.DescriptionUnavailable, StringComparer.Ordinal) ||
+                                                candidate.NormalizedDescription.Length == 0;
+                    if (similarity >= 0.5 || uncertainDescription)
                     {
                         snapshots[incomingRow.Index].NearCandidates.Add(new Candidate(candidate.Id.ToString(), "existing", candidate.StatementImportId.ToString(), candidate.Date, candidate.Cents, candidate.Description, similarity, ["near_match"]));
                     }
@@ -1330,7 +1346,11 @@ public sealed class StatementImportStore
                     throw new ImportStoreException(ImportErrorCodes.ProcessingLimit);
                 }
                 double similarity = Jaccard(first.NormalizedDescription, second.NormalizedDescription);
-                if (similarity < 0.5)
+                bool uncertainDescription = parsedRows[first.Index].Warnings.Contains(ValidationCodes.DescriptionUnavailable, StringComparer.Ordinal) ||
+                                            parsedRows[second.Index].Warnings.Contains(ValidationCodes.DescriptionUnavailable, StringComparer.Ordinal) ||
+                                            first.NormalizedDescription.Length == 0 ||
+                                            second.NormalizedDescription.Length == 0;
+                if (similarity < 0.5 && !uncertainDescription)
                 {
                     continue;
                 }
@@ -1414,6 +1434,7 @@ public sealed class StatementImportStore
                 candidates.Length,
                 snapshot.WithinFileGroup,
                 snapshot.WithinFileState,
+                false,
                 false,
                 false,
                 snapshot.SuggestedTagIds.Distinct().ToArray(),
@@ -1672,6 +1693,10 @@ public sealed class StatementImportStore
                       AND jsonb_array_length(r.validation_codes) > 0 AND r.skip = FALSE) AS "InvalidUnskippedCount",
                    (SELECT COUNT(*) FROM import_review_rows r
                     WHERE r.review_id = import_reviews.id
+                      AND r.skip = FALSE AND r.keep_without_description = FALSE
+                      AND r.warnings @> '["description_unavailable"]'::jsonb) AS "DescriptionDecisionCount",
+                   (SELECT COUNT(*) FROM import_review_rows r
+                    WHERE r.review_id = import_reviews.id
                       AND r.within_file_state = 'pending' AND r.skip = FALSE) AS "WithinFilePendingCount",
                    possible_duplicate_count AS "PossibleDuplicateCount",
                    exact_override_count AS "ExactOverrideCount",
@@ -1714,6 +1739,7 @@ public sealed class StatementImportStore
                 row.SuppressedCount,
                 row.SkippedCount,
                 row.InvalidUnskippedCount,
+                row.DescriptionDecisionCount,
                 row.WithinFilePendingCount,
                 row.PossibleDuplicateCount,
                 row.ExactOverrideCount,
@@ -1768,6 +1794,7 @@ public sealed class StatementImportStore
                    within_file_state AS "WithinFileState",
                    skip AS "Skip",
                    override AS "Override",
+                   keep_without_description AS "KeepWithoutDescription",
                    suggested_tag_ids::text AS "SuggestedTagIds",
                    selected_tag_ids::text AS "SelectedTagIds",
                    suggested_tag_evidence::text AS "SuggestedTagEvidence",
@@ -1832,6 +1859,7 @@ public sealed class StatementImportStore
         row.WithinFileState,
         row.Skip,
         row.Override,
+        row.KeepWithoutDescription,
         JsonSerializer.Deserialize<Guid[]>(row.SuggestedTagIds, _storageJson) ?? [],
         JsonSerializer.Deserialize<Guid[]>(row.SelectedTagIds, _storageJson) ?? [],
         row.SuggestedCategoryId,
@@ -1990,7 +2018,7 @@ public sealed class StatementImportStore
                 transaction_date, description, normalized_description, amount_cents, source_id_namespace,
                 source_id_value, validation_codes, warnings, duplicate_state, duplicate_reasons,
                 matching_transaction_ids, matching_import_ids, near_candidates, near_candidate_total,
-                within_file_group, within_file_state, skip, override, suggested_tag_ids, selected_tag_ids,
+                within_file_group, within_file_state, skip, override, keep_without_description, suggested_tag_ids, selected_tag_ids,
                 suggested_tag_evidence, suggested_category_id, suggested_category_evidence,
                 selected_category_id, category_decided, created_at, updated_at)
             SELECT t.row_id, t.review_id, t.customer_id, t.source_line, t.source_page, t.source_row_number,
@@ -1999,7 +2027,7 @@ public sealed class StatementImportStore
                    CAST(t.validation_codes AS jsonb), CAST(t.warnings AS jsonb), t.duplicate_state,
                    CAST(t.duplicate_reasons AS jsonb), CAST(t.matching_transaction_ids AS jsonb),
                    CAST(t.matching_import_ids AS jsonb), CAST(t.near_candidates AS jsonb),
-                   t.near_candidate_total, t.within_file_group, t.within_file_state, t.skip, t.override,
+                   t.near_candidate_total, t.within_file_group, t.within_file_state, t.skip, t.override, t.keep_without_description,
                    CAST(t.suggested_tag_ids AS jsonb), CAST(t.selected_tag_ids AS jsonb),
                    CAST(t.suggested_tag_evidence AS jsonb), t.suggested_category_id,
                    CAST(t.suggested_category_evidence AS jsonb), t.selected_category_id,
@@ -2030,6 +2058,7 @@ public sealed class StatementImportStore
                 CAST({batch.Select(row => row.WithinFileState).ToArray()} AS text[]),
                 CAST({batch.Select(row => row.Skip).ToArray()} AS boolean[]),
                 CAST({batch.Select(row => row.Override).ToArray()} AS boolean[]),
+                CAST({batch.Select(row => row.KeepWithoutDescription).ToArray()} AS boolean[]),
                 CAST({batch.Select(row => JsonSerializer.Serialize(row.SuggestedTagIds, _storageJson)).ToArray()} AS text[]),
                 CAST({batch.Select(row => JsonSerializer.Serialize(row.SelectedTagIds, _storageJson)).ToArray()} AS text[]),
                 CAST({batch.Select(row => JsonSerializer.Serialize(row.SuggestedTagEvidence ?? new Dictionary<Guid, SuggestionEvidence>(), _storageJson)).ToArray()} AS text[]),
@@ -2044,7 +2073,7 @@ public sealed class StatementImportStore
                 transaction_date, description, normalized_description, amount_cents, source_id_namespace,
                 source_id_value, validation_codes, warnings, duplicate_state, duplicate_reasons,
                 matching_transaction_ids, matching_import_ids, near_candidates, near_candidate_total,
-                within_file_group, within_file_state, skip, override, suggested_tag_ids, selected_tag_ids,
+                within_file_group, within_file_state, skip, override, keep_without_description, suggested_tag_ids, selected_tag_ids,
                 suggested_tag_evidence, suggested_category_id, suggested_category_evidence,
                 selected_category_id, category_decided, created_at, updated_at)
             """, cancellationToken);
@@ -2077,6 +2106,7 @@ public sealed class StatementImportStore
         WithinFileState = row.WithinFileState,
         Skip = row.Skip,
         Override = row.Override,
+        KeepWithoutDescription = row.KeepWithoutDescription,
         SuggestedTagIds = ToJsonDocument(row.SuggestedTagIds),
         SelectedTagIds = ToJsonDocument(row.SelectedTagIds),
         SuggestedTagEvidence = ToJsonDocument(row.SuggestedTagEvidence ?? new Dictionary<Guid, SuggestionEvidence>()),
@@ -2223,6 +2253,7 @@ public sealed class StatementImportStore
                                                       Guid rowId,
                                                       bool skip,
                                                       bool overrideValue,
+                                                      bool keepWithoutDescription,
                                                       string withinFileState,
                                                       Guid[] selectedTagIds,
                                                       Guid? selectedCategoryId,
@@ -2234,6 +2265,7 @@ public sealed class StatementImportStore
             UPDATE import_review_rows
             SET skip = {skip},
                 override = {overrideValue},
+                keep_without_description = {keepWithoutDescription},
                 within_file_state = {withinFileState},
                 selected_tag_ids = CAST({selectedTagsJson} AS jsonb),
                 selected_category_id = {selectedCategoryId},
@@ -2463,6 +2495,12 @@ public sealed class StatementImportStore
             (row.DuplicateState is not ("suppressed" or "suppressed_within_file") || row.Override) &&
             row.SelectedCategoryId is not null);
 
+    private static int CountDescriptionDecisions(IReadOnlyList<ImportReviewRowRecord> rows) =>
+        rows.Count(row =>
+            !row.Skip &&
+            !row.KeepWithoutDescription &&
+            row.Warnings.Contains(ValidationCodes.DescriptionUnavailable, StringComparer.Ordinal));
+
     private static string ComputeSummaryHash(Guid reviewId,
                                              int version,
                                              IReadOnlyList<ImportReviewRowRecord> rows,
@@ -2494,6 +2532,7 @@ public sealed class StatementImportStore
             Add(row.RowId.ToString("N"));
             Add(row.Skip ? "1" : "0");
             Add(row.Override ? "1" : "0");
+            Add(row.KeepWithoutDescription ? "1" : "0");
             Add(row.WithinFileState);
             Add(row.DuplicateState);
             Add(string.Join(',', row.DuplicateReasons.Order(StringComparer.Ordinal)));
@@ -2630,6 +2669,12 @@ public sealed class StatementImportStore
         if (rows.Any(row => row.ValidationCodes.Length > 0 && !row.Skip))
         {
             throw new ImportStoreException(ImportErrorCodes.InvalidRows);
+        }
+        if (rows.Any(row => !row.Skip &&
+                           !row.KeepWithoutDescription &&
+                           row.Warnings.Contains(ValidationCodes.DescriptionUnavailable, StringComparer.Ordinal)))
+        {
+            throw new ImportStoreException(ImportErrorCodes.DescriptionDecisionRequired);
         }
         if (rows.Any(row => row.WithinFileState == "pending" && !row.Skip))
         {
@@ -2872,6 +2917,8 @@ public sealed class StatementImportStore
         {
             StatementSourceKind.Fnb => ["fnb_csv", "fnb_zip"],
             StatementSourceKind.StandardBankPdf => ["standard_bank_pdf"],
+            StatementSourceKind.FnbCreditCardPdf => ["fnb_credit_card_pdf"],
+            StatementSourceKind.FnbChequePdf => ["fnb_cheque_pdf"],
             _ => ["generic_csv"],
         };
         int boundedLimit = Math.Clamp(limit, 1, 10);
@@ -3628,6 +3675,7 @@ public sealed class StatementImportStore
         public int SuppressedCount { get; set; }
         public int SkippedCount { get; set; }
         public int InvalidUnskippedCount { get; set; }
+        public int DescriptionDecisionCount { get; set; }
         public int WithinFilePendingCount { get; set; }
         public int PossibleDuplicateCount { get; set; }
         public int ExactOverrideCount { get; set; }
@@ -3664,6 +3712,7 @@ public sealed class StatementImportStore
         public string WithinFileState { get; set; } = string.Empty;
         public bool Skip { get; set; }
         public bool Override { get; set; }
+        public bool KeepWithoutDescription { get; set; }
         public string SuggestedTagIds { get; set; } = "[]";
         public string SelectedTagIds { get; set; } = "[]";
         public string SuggestedTagEvidence { get; set; } = "{}";

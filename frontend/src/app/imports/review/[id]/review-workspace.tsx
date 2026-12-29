@@ -74,6 +74,8 @@ const VALIDATION_MESSAGES: Record<string, string> = {
   multiple_amounts: "More than one flow column is populated.",
   invalid_field_count: "Field count does not match the header.",
   empty_description: "Description is empty; the display fallback is not identity.",
+  description_unavailable: "Description is unavailable from the extracted statement text.",
+  date_before_coverage: "Before the confirmed coverage start; kept at its printed date.",
   description_too_long: "Description is too long.",
   invalid_sign: "Amount sign conflicts with the selected direction.",
   identity_conflict: "Identity conflict.",
@@ -90,9 +92,20 @@ function possibleDuplicate(row: ImportReviewRow): boolean {
   );
 }
 
+function descriptionUnavailable(row: ImportReviewRow): boolean {
+  return row.warnings.includes("description_unavailable");
+}
+
+function descriptionDecisionPending(row: ImportReviewRow): boolean {
+  return !row.skip && descriptionUnavailable(row) && row.keep_without_description !== true;
+}
+
 function blockingReason(row: ImportReviewRow): string | null {
   if (row.validation_codes.length > 0 && !row.skip) {
     return "Invalid row: mark it skipped or fix the source before importing.";
+  }
+  if (descriptionDecisionPending(row)) {
+    return "Description unavailable: keep it without the description or skip it.";
   }
   if (row.within_file_state === "pending" && !row.skip) {
     return "Repeated row: choose keep-all, skip-all, or a per-row decision.";
@@ -150,6 +163,8 @@ function decideRow(row: ImportReviewRow, decision: ImportReviewDecision): Import
     ...row,
     skip: decision.skip ?? row.skip,
     override: decision.override ?? row.override,
+    keep_without_description:
+      decision.keep_without_description ?? row.keep_without_description ?? false,
     within_file_state: decision.within_file_state ?? row.within_file_state,
     selected_tag_ids: decision.selected_tag_ids ?? row.selected_tag_ids,
     selected_category_id: selectedCategoryId,
@@ -273,6 +288,9 @@ export default function ReviewWorkspace({
   const tagsById = new Map(tagList.map((tag) => [tag.id, tag]));
   const totalPages = Math.max(1, Math.ceil(viewTotal / viewPageSize));
   const invalidUnskipped = summary.invalid_unskipped_count > 0;
+  const descriptionPendingCount =
+    summary.description_decision_count ?? rows.filter(descriptionDecisionPending).length;
+  const descriptionPending = descriptionPendingCount > 0;
   const pendingGroups = summary.within_file_pending_count > 0;
   const hasReviewedOutcome = summary.imported_count > 0 || summary.suppressed_count > 0;
   const includedCount = summary.imported_count;
@@ -292,6 +310,7 @@ export default function ReviewWorkspace({
     !mutationBlocked &&
     !viewPending &&
     !invalidUnskipped &&
+    !descriptionPending &&
     !pendingGroups &&
     hasReviewedOutcome;
   const commitBlockers: string[] = [];
@@ -305,6 +324,13 @@ export default function ReviewWorkspace({
       `${summary.invalid_unskipped_count} invalid row${
         summary.invalid_unskipped_count === 1 ? "" : "s"
       } must be marked as skipped before committing.`,
+    );
+  }
+  if (descriptionPending) {
+    commitBlockers.push(
+      `${descriptionPendingCount} row${
+        descriptionPendingCount === 1 ? "" : "s"
+      } without a readable description need a keep-without-description decision or must be skipped before committing.`,
     );
   }
   if (pendingGroups) {
@@ -824,6 +850,14 @@ export default function ReviewWorkspace({
     });
   }
 
+  function toggleKeepWithoutDescription(row: ImportReviewRow) {
+    patch(
+      { row_id: row.row_id, keep_without_description: row.keep_without_description !== true },
+      undefined,
+      { membershipChange: possibleOnly },
+    );
+  }
+
   function groupDecision(row: ImportReviewRow, action: "keep_all" | "skip_all") {
     if (!row.within_file_group) return;
     patch(
@@ -1298,6 +1332,16 @@ export default function ReviewWorkspace({
           Invalid rows must be marked as skipped before committing.
         </p>
       ) : null}
+      {descriptionPending ? (
+        <p
+          className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm font-semibold text-warning-ink"
+          role="alert"
+        >
+          {descriptionPendingCount} row{descriptionPendingCount === 1 ? "" : "s"} without a readable
+          description need a “Keep without description” decision or must be skipped before
+          committing.
+        </p>
+      ) : null}
       {pendingGroups ? (
         <p className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm font-semibold text-warning-ink">
           Every repeated-row group needs a keep-all, skip-all, or per-row decision.
@@ -1574,12 +1618,12 @@ export default function ReviewWorkspace({
                   and below. */}
                 <col className="w-[4.5rem]" />
                 <col className="w-[6rem]" />
-                <col className="w-[22rem]" />
+                <col className="w-[18.5rem]" />
                 <col className="w-[6rem]" />
-                <col className="w-[9.5rem]" />
-                <col className="w-[10.5rem]" />
+                <col className="w-[9rem]" />
+                <col className="w-[10rem]" />
                 <col className="w-[5.5rem]" />
-                <col className="w-[6rem]" />
+                <col className="w-[10.5rem]" />
               </colgroup>
               <thead className={TABLE_HEAD_CLASS}>
                 <tr>
@@ -1867,6 +1911,18 @@ export default function ReviewWorkspace({
                         </td>
                         <td data-label="Actions" className={TD_CLASS}>
                           <div className="flex flex-col items-end gap-2">
+                            {descriptionUnavailable(row) ? (
+                              <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+                                <input
+                                  aria-label={`Keep row ${rowNumber} without description`}
+                                  checked={row.keep_without_description === true}
+                                  disabled={busy || row.skip}
+                                  onChange={() => toggleKeepWithoutDescription(row)}
+                                  type="checkbox"
+                                />
+                                Keep without description
+                              </label>
+                            ) : null}
                             <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink">
                               <input
                                 aria-label={`Skip row ${rowNumber}`}

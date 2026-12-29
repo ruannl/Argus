@@ -548,6 +548,7 @@ public sealed class ImportReviewRowConfiguration : IEntityTypeConfiguration<Impo
         builder.Property(row => row.WithinFileState).HasColumnType("text").HasDefaultValue("none").IsRequired();
         builder.Property(row => row.Skip).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
         builder.Property(row => row.Override).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
+        builder.Property(row => row.KeepWithoutDescription).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
         builder.Property(row => row.SuggestedTagIds).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();
         builder.Property(row => row.SuggestedTagEvidence).HasColumnType("jsonb").HasDefaultValueSql("'{}'::jsonb").IsRequired();
         builder.Property(row => row.SelectedTagIds).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();

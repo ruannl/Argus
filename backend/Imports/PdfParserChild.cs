@@ -21,7 +21,7 @@ public static class PdfParserChild
     {
         try
         {
-            var work = Task.Run(() => ReadAndParseAsync(input, parser ?? ((bytes, options) => StandardBankPdfParser.Parse(bytes, options.StartDate, options.EndDate, options.Century))));
+            var work = Task.Run(() => ReadAndParseAsync(input, parser ?? ParseDefault));
             var deadline = hardDeadline ?? TimeSpan.FromSeconds(ImportLimits.ParserDeadlineSeconds);
             var completed = await Task.WhenAny(work, Task.Delay(deadline));
             if (completed != work)
@@ -51,6 +51,14 @@ public static class PdfParserChild
             _ = error;
         }
     }
+
+    private static ParsedStatement ParseDefault(byte[] bytes, PdfChildRequestOptions options) =>
+        options.SourceKind switch
+        {
+            "fnb_credit_card_pdf" => FnbCreditCardPdfParser.Parse(bytes, options.StartDate, options.EndDate),
+            "fnb_cheque_pdf" => FnbChequePdfParser.Parse(bytes, options.StartDate, options.EndDate),
+            _ => StandardBankPdfParser.Parse(bytes, options.StartDate, options.EndDate, options.Century),
+        };
 
     private static async Task<PdfChildResponse> ReadAndParseAsync(Stream input, Func<byte[], PdfChildRequestOptions, ParsedStatement> parser)
     {

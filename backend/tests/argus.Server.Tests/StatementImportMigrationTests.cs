@@ -175,7 +175,7 @@ public sealed class StatementImportMigrationTests(KitFactory factory) : IClassFi
 
             Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM import_reviews")));
             Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM import_review_rows")));
-            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT suggested_category_id IS NULL AND selected_category_id IS NULL AND category_decided = FALSE FROM import_review_rows"))!);
+            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT suggested_category_id IS NULL AND selected_category_id IS NULL AND category_decided = FALSE AND keep_without_description = FALSE FROM import_review_rows"))!);
         }
         finally
         {

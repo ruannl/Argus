@@ -2285,6 +2285,7 @@ export type ImportErrorKind =
   | "encrypted_pdf"
   | "text_pdf_required"
   | "unsupported_layout"
+  | "budget_facility_unsupported"
   | "processing_limit"
   | "format_confirmation_required"
   | "pdf_import_deferred"
@@ -2303,6 +2304,7 @@ export type ImportErrorKind =
   | "no_included_rows"
   | "invalid_rows"
   | "duplicate_decision_required"
+  | "description_decision_required"
   | "rate_limited"
   | "unavailable";
 
@@ -2317,7 +2319,7 @@ export type ImportRequestResult<T> =
     };
 
 export type ImportParserConfig = {
-  format?: "fnb" | "standard_bank" | "generic" | null;
+  format?: "fnb" | "standard_bank" | "fnb_credit_card" | "fnb_cheque" | "generic" | null;
   header_line?: number | null;
   delimiter?: string | null;
   date_format?: string | null;
@@ -2339,7 +2341,8 @@ export type ImportParserConfig = {
 
 export type ImportParseOptions = {
   financial_account_id: string;
-  source_kind: "fnb" | "generic_csv" | "standard_bank_pdf";
+  source_kind:
+    "fnb" | "generic_csv" | "standard_bank_pdf" | "fnb_credit_card_pdf" | "fnb_cheque_pdf";
   parser_config?: ImportParserConfig | null;
   start_date?: string | null;
   end_date?: string | null;
@@ -2421,6 +2424,7 @@ export type ImportReviewRow = {
   within_file_state: string;
   skip: boolean;
   override: boolean;
+  keep_without_description?: boolean;
   suggested_tag_ids: string[];
   selected_tag_ids: string[];
   suggested_category_id: string | null;
@@ -2444,6 +2448,7 @@ export type ImportReviewSummary = {
   suppressed_count: number;
   skipped_count: number;
   invalid_unskipped_count: number;
+  description_decision_count?: number;
   within_file_pending_count: number;
   possible_duplicate_count: number;
   exact_override_count: number;
@@ -2494,6 +2499,7 @@ export type ImportReviewDecision = {
   row_id: string;
   skip?: boolean;
   override?: boolean;
+  keep_without_description?: boolean;
   within_file_state?: "keep" | "skip";
   within_file_group?: string;
   within_file_action?: "keep_all" | "skip_all";
@@ -2576,6 +2582,7 @@ const IMPORT_ERROR_KINDS = new Set<string>([
   "encrypted_pdf",
   "text_pdf_required",
   "unsupported_layout",
+  "budget_facility_unsupported",
   "processing_limit",
   "format_confirmation_required",
   "pdf_import_deferred",
@@ -2594,6 +2601,7 @@ const IMPORT_ERROR_KINDS = new Set<string>([
   "no_included_rows",
   "invalid_rows",
   "duplicate_decision_required",
+  "description_decision_required",
   "rate_limited",
 ]);
 
@@ -2628,6 +2636,8 @@ function isImportReviewSummary(value: unknown): value is ImportReviewSummary {
     typeof value.suppressed_count === "number" &&
     typeof value.skipped_count === "number" &&
     typeof value.invalid_unskipped_count === "number" &&
+    (value.description_decision_count === undefined ||
+      typeof value.description_decision_count === "number") &&
     typeof value.within_file_pending_count === "number" &&
     typeof value.possible_duplicate_count === "number" &&
     typeof value.exact_override_count === "number" &&
@@ -2728,6 +2738,7 @@ const COMMIT_ERROR_STATUSES: Partial<Record<ImportErrorKind, readonly number[]>>
   invalid_rows: [400],
   no_included_rows: [400],
   duplicate_decision_required: [400],
+  description_decision_required: [400],
   processing_limit: [400],
   file_too_large: [413],
   unsupported_format: [415],

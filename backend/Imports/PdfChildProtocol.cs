@@ -6,7 +6,8 @@ namespace argus.Server.Imports;
 public sealed record PdfChildRequestOptions(DateOnly? StartDate,
                                             DateOnly? EndDate,
                                             int? Century,
-                                            int DeadlineMilliseconds);
+                                            int DeadlineMilliseconds,
+                                            string? SourceKind = null);
 
 public sealed record PdfChildRow(Guid RowId,
                                  int SourceLine,
@@ -70,6 +71,8 @@ public static class PdfChildProtocol
         var format = statement.Format switch
         {
             "standard_bank_pdf" => StatementFormat.StandardBankPdf,
+            "fnb_credit_card_pdf" => StatementFormat.FnbCreditCardPdf,
+            "fnb_cheque_pdf" => StatementFormat.FnbChequePdf,
             _ => throw new StatementRejectedException(ParserReasons.UnsupportedLayout),
         };
 

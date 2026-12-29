@@ -25,8 +25,10 @@ commands with the working directory inside the relevant tree.
 │   ├── Transactions/         filter/action/limit contracts, fault seam, shared DTOs
 │   ├── Finance/              merchant-key, alias/history and tag-token suggestion helpers shared with imports
 │   ├── Imports/              bounded FNB/generic CSV parsers, production
-│   │                         Standard Bank PDF profile/guard, identity and
-│   │                         fingerprint code, and the PDF parser/child runner
+│   │                         Standard Bank PDF, FNB Private Wealth credit-card
+│   │                         and FNB Fusion cheque PDF profiles/guards, identity
+│   │                         and fingerprint code, and the PDF parser/child
+│   │                         runner
 │   ├── Security/             argon2id, tokens, policy, rate limiter, HIBP
 │   ├── Budgets/              strict plan JSON, amounts, revisions and error codes
 │   ├── Http/                 error bodies, trust checks, account, finance, budget,

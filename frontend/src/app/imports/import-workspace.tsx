@@ -40,13 +40,15 @@ const ERROR_MESSAGES: Record<string, string> = {
   invalid_request: "That request could not be accepted.",
   file_too_large: "That statement is larger than the 10 MB limit.",
   unsupported_format:
-    "That file type is not supported. Use an FNB CSV/ZIP, a Standard Bank PDF, or a mapped CSV.",
+    "That file type is not supported. Use an FNB CSV/ZIP, a Standard Bank PDF, an FNB Private Wealth Credit Card PDF, an FNB Fusion Private Wealth Cheque PDF, or a mapped CSV.",
   unsupported_encoding: "That CSV is not valid UTF-8. Re-export it as UTF-8.",
   unsafe_archive: "That archive is unsafe or does not contain exactly one root-level CSV.",
   encrypted_pdf: "That PDF requires a password or uses unsupported protection.",
   text_pdf_required:
     "That PDF is not a supported text-based statement. Scanned or image-only PDFs, and unrecognised images, are outside the MVP.",
   unsupported_layout: "That statement layout is not recognised.",
+  budget_facility_unsupported:
+    "That statement includes Budget Facility activity, which is not supported. No records were changed.",
   processing_limit: "That statement exceeds a processing limit.",
   format_confirmation_required: "Confirm the mapping and dates before continuing.",
   pdf_import_deferred:
@@ -60,6 +62,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   account_archived: "That financial account is archived. Restore it in Settings.",
   invalid_rows: "Invalid rows must be skipped before committing.",
   duplicate_decision_required: "Resolve every repeated-row group before committing.",
+  description_decision_required:
+    "Rows without a readable description need a keep-without-description decision or must be skipped before committing.",
   no_included_rows: "Include at least one valid row before committing.",
   tag_unavailable: "A selected tag is unavailable.",
   rate_limited: "Too many requests. Try again in a few minutes.",
@@ -92,6 +96,8 @@ function isPdfFile(file: File): boolean {
 
 function sourceKindLabel(kind: string): string {
   if (kind === "standard_bank_pdf") return "Standard Bank PDF";
+  if (kind === "fnb_credit_card_pdf") return "FNB Private Wealth Credit Card PDF";
+  if (kind === "fnb_cheque_pdf") return "FNB Fusion Private Wealth Cheque PDF";
   if (kind === "generic_csv") return "Generic CSV";
   return "FNB CSV or ZIP";
 }
@@ -133,7 +139,13 @@ export default function ImportWorkspace({
   }
 
   function chooseFile(file: File | null) {
-    if (file && isPdfFile(file) && sourceKind !== "standard_bank_pdf") {
+    if (
+      file &&
+      isPdfFile(file) &&
+      sourceKind !== "standard_bank_pdf" &&
+      sourceKind !== "fnb_credit_card_pdf" &&
+      sourceKind !== "fnb_cheque_pdf"
+    ) {
       setSourceKind("standard_bank_pdf");
       setCentury("2000");
     }
@@ -398,6 +410,12 @@ export default function ImportWorkspace({
                         >
                           <option value="fnb">FNB CSV or ZIP</option>
                           <option value="standard_bank_pdf">Standard Bank PDF</option>
+                          <option value="fnb_credit_card_pdf">
+                            FNB Private Wealth Credit Card PDF
+                          </option>
+                          <option value="fnb_cheque_pdf">
+                            FNB Fusion Private Wealth Cheque PDF
+                          </option>
                           <option value="generic_csv">Generic CSV with mapping</option>
                         </select>
                       </label>
@@ -493,8 +511,12 @@ export default function ImportWorkspace({
                           </p>
                           <p className="mt-1 text-sm text-muted">
                             This workspace accepts ZAR statements only. Confirm that the coverage
-                            dates are inclusive. Rows outside the coverage period stay invalid until
-                            you adjust the dates or skip them.
+                            dates are inclusive.{" "}
+                            {inspect.detected_source_kind === "fnb_credit_card_pdf"
+                              ? "Credit-card transactions dated before the start keep their printed date and are flagged in review; dates after the end stay invalid. Missing descriptions need an explicit keep-without-description decision."
+                              : inspect.detected_source_kind === "fnb_cheque_pdf"
+                                ? "Rows outside the coverage period stay invalid until you adjust the dates or skip them. Missing descriptions need an explicit keep-without-description decision."
+                                : "Rows outside the coverage period stay invalid until you adjust the dates or skip them."}
                           </p>
                         </div>
 
@@ -669,6 +691,11 @@ export default function ImportWorkspace({
                                 {row.validation_codes.length > 0 ? (
                                   <span className="text-xs font-semibold text-warning-ink sm:col-span-3">
                                     {row.validation_codes.join(", ")}
+                                  </span>
+                                ) : null}
+                                {row.warnings.length > 0 ? (
+                                  <span className="text-xs font-medium text-muted sm:col-span-3">
+                                    {row.warnings.join(", ")}
                                   </span>
                                 ) : null}
                               </div>

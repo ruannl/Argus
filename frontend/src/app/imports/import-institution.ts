@@ -3,7 +3,12 @@
 export type KnownBank = "fnb" | "standardbank";
 
 export function statementBank(kind: string): KnownBank | null {
-  if (kind === "fnb_csv" || kind === "fnb_zip") {
+  if (
+    kind === "fnb_csv" ||
+    kind === "fnb_zip" ||
+    kind === "fnb_credit_card_pdf" ||
+    kind === "fnb_cheque_pdf"
+  ) {
     return "fnb";
   }
   if (kind === "standard_bank_pdf") {

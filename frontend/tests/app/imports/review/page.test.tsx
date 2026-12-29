@@ -650,6 +650,92 @@ describe("import review page", () => {
     expect(testRouter.refresh).not.toHaveBeenCalled();
   });
 
+  it("requires an explicit keep-without-description decision before committing", async () => {
+    const user = userEvent.setup();
+    const unreadableRow = {
+      ...rows[0],
+      row_id: "row-9",
+      source_line: 2,
+      source_row_number: 1,
+      raw_values: { date: "09 Mar", description: "No description", amount: "-40.00" },
+      transaction_date: "2026-03-26",
+      description: "No description",
+      amount: "-40.00",
+      validation_codes: [],
+      warnings: ["description_unavailable", "date_before_coverage"],
+      duplicate_state: "none",
+      duplicate_reasons: [],
+      matching_import_ids: [],
+      near_candidates: [],
+      near_candidate_total: 0,
+      within_file_group: null,
+      within_file_state: "none",
+      skip: false,
+      override: false,
+      keep_without_description: false,
+      suggested_tag_ids: [],
+      selected_tag_ids: [],
+      suggested_category_id: null,
+      selected_category_id: null,
+      category_decided: false,
+    };
+    const descriptionSummary = {
+      ...summary,
+      source_kind: "fnb_credit_card_pdf",
+      total_rows: 1,
+      imported_count: 1,
+      suppressed_count: 0,
+      skipped_count: 0,
+      invalid_unskipped_count: 0,
+      description_decision_count: 1,
+      within_file_pending_count: 0,
+      possible_duplicate_count: 0,
+      exact_override_count: 0,
+    };
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: {
+        summary: descriptionSummary,
+        page: { rows: [unreadableRow], total: 1, page: 1, page_size: 50 },
+      },
+    });
+    vi.mocked(patchImportReviewAction).mockResolvedValue({
+      ok: true,
+      message: "Review updated.",
+      review: { ...descriptionSummary, version: 4, description_decision_count: 0 },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    expect(
+      screen.getByText(/without a readable description need a “Keep without description” decision/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Before the confirmed coverage start; kept at its printed date."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Commit import" })).toBeDisabled();
+
+    const keep = screen.getByRole("checkbox", { name: "Keep row 1 without description" });
+    expect(keep).not.toBeChecked();
+    await user.click(keep);
+
+    await waitFor(() =>
+      expect(patchImportReviewAction).toHaveBeenCalledWith(
+        "review-id",
+        3,
+        [{ row_id: "row-9", keep_without_description: true }],
+        undefined,
+      ),
+    );
+    expect(screen.getByRole("checkbox", { name: "Keep row 1 without description" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Commit import" })).toBeEnabled();
+  });
+
   it("starts invalid and suppressed rows skipped and includes a suppressed row when unticked", async () => {
     const user = userEvent.setup();
     const defaultSkippedRows = rows.map((row) =>

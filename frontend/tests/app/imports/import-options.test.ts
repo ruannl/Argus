@@ -71,6 +71,13 @@ describe("import upload options", () => {
       buildUploadOptions("standard_bank_pdf", "account", "", "", false, {}, "inspect")
         .parser_config,
     ).toEqual({ format: "standard_bank" });
+    expect(
+      buildUploadOptions("fnb_credit_card_pdf", "account", "", "", false, {}, "inspect")
+        .parser_config,
+    ).toEqual({ format: "fnb_credit_card" });
+    expect(
+      buildUploadOptions("fnb_cheque_pdf", "account", "", "", false, {}, "inspect").parser_config,
+    ).toEqual({ format: "fnb_cheque" });
   });
 
   it("sends a valid PDF century and omits an invalid one", () => {

@@ -3465,4 +3465,663 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         }
     }
 
+
+    private static IEnumerable<string> RowWarnings(JsonElement row) =>
+        row.GetProperty("warnings").EnumerateArray().Select(item => item.GetString()!).ToArray();
+
+    private static readonly string[] _fnbCardPrivacyCanaries =
+    [
+        "4000 0000 0000 0000",
+        "4000 00** **** 0001",
+        "4000 00** **** 0002",
+        "SYNTHETIC CANARY HOLDER",
+        "1 CANARY STREET",
+        "CANARY-0099",
+    ];
+
+    private static readonly string[] _fnbChequePrivacyCanaries =
+    [
+        FnbChequePdfFixture.AccountCanary,
+        FnbChequePdfFixture.HolderCanary,
+        FnbChequePdfFixture.AddressCanary,
+        FnbChequePdfFixture.ReferenceCanary,
+        FnbChequePdfFixture.FooterCanary,
+        "R999",
+        "FNB VERIFICATION STAMP",
+        "Verification Date",
+    ];
+
+    [Fact]
+    public async Task FnbCreditCardAprilPdfRequiresDescriptionDecisionsAndPreservesDetail()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Credit card");
+        var file = FnbCreditCardPdfFixture.BuildAprilLike();
+
+        var inspect = await InspectAsync(session, accountId, file, "fnb_credit_card_pdf");
+        Assert.Equal("fnb_credit_card_pdf", inspect.GetProperty("detected_source_kind").GetString());
+        Assert.Equal(JsonValueKind.Null, inspect.GetProperty("proposed_start_date").ValueKind);
+        Assert.Equal(JsonValueKind.Null, inspect.GetProperty("proposed_end_date").ValueKind);
+        Assert.Equal(13, inspect.GetProperty("preview").GetArrayLength());
+        Assert.True(inspect.GetProperty("can_prepare").GetBoolean());
+        string inspectText = inspect.GetRawText();
+        foreach (string canary in _fnbCardPrivacyCanaries)
+        {
+            Assert.DoesNotContain(canary, inspectText, StringComparison.Ordinal);
+            Assert.False(Factory.LogCapture.Contains(canary));
+        }
+
+        var review = await PrepareAsync(session, accountId, file, new DateOnly(2026, 4, 1), new DateOnly(2026, 4, 7), "fnb_credit_card_pdf");
+        var summary = review.GetProperty("summary");
+        var reviewId = summary.GetProperty("id").GetGuid();
+        Assert.Equal("fnb_credit_card_pdf", summary.GetProperty("source_kind").GetString());
+        Assert.Equal(13, summary.GetProperty("total_rows").GetInt32());
+        Assert.Equal(13, summary.GetProperty("imported_count").GetInt32());
+        Assert.Equal(0, summary.GetProperty("skipped_count").GetInt32());
+        Assert.Equal(0, summary.GetProperty("invalid_unskipped_count").GetInt32());
+        Assert.Equal(5, summary.GetProperty("description_decision_count").GetInt32());
+
+        JsonElement[] initialRows = Rows(review);
+        Assert.Equal(13, initialRows.Length);
+        Assert.Equal(9, initialRows.Count(row => row.GetProperty("amount").GetString()!.StartsWith("-", StringComparison.Ordinal)));
+        Assert.Equal(4, initialRows.Count(row => !row.GetProperty("amount").GetString()!.StartsWith("-", StringComparison.Ordinal)));
+        JsonElement[] cancellationPair = initialRows
+            .Where(row => row.GetProperty("transaction_date").GetString() == "2026-04-07" &&
+                          row.GetProperty("description").GetString()!.StartsWith("Synthetic Loan", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal(2, cancellationPair.Length);
+        Assert.Contains(cancellationPair, row => row.GetProperty("amount").GetString() == "5000.00");
+        Assert.Contains(cancellationPair, row => row.GetProperty("amount").GetString() == "-5000.00");
+        Assert.All(initialRows, row => Assert.Equal(0, row.GetProperty("validation_codes").GetArrayLength()));
+        Assert.Equal(6, initialRows.Count(row => RowWarnings(row).Contains(ValidationCodes.DateBeforeCoverage)));
+        Assert.Equal(5, initialRows.Count(row => RowWarnings(row).Contains(ValidationCodes.DescriptionUnavailable)));
+        Assert.DoesNotContain(initialRows, row => row.GetProperty("description").GetString()!.Contains("Foreign", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(initialRows, row => row.GetProperty("amount").GetString() == "5.85");
+
+        string reviewText = review.GetRawText();
+        foreach (string canary in _fnbCardPrivacyCanaries)
+        {
+            Assert.DoesNotContain(canary, reviewText, StringComparison.Ordinal);
+            Assert.False(Factory.LogCapture.Contains(canary));
+        }
+        Assert.Equal(0L, await CountWhereAsync(
+            "import_review_rows",
+            $"customer_id = '{customerId}' AND (raw_values::text LIKE '%CANARY%' OR description LIKE '%CANARY%' OR warnings::text LIKE '%CANARY%' OR raw_values::text LIKE '%4000 0000%' OR raw_values::text LIKE '%00**%')"));
+
+        var blocked = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(CommitBody(review)), session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, blocked.StatusCode);
+        Assert.Equal("description_decision_required", await ErrorKindAsync(blocked));
+        Assert.Equal(0L, await CountRowsAsync("statement_imports"));
+        Assert.Equal(0L, await CountRowsAsync("transactions"));
+
+        var decisions = initialRows
+            .Where(row => RowWarnings(row).Contains(ValidationCodes.DescriptionUnavailable))
+            .Select(row => new { row_id = row.GetProperty("row_id").GetGuid(), keep_without_description = true })
+            .ToArray();
+        var patchedResponse = await SendAsync(Patch(
+            $"{ReviewsPath}/{reviewId}",
+            Json(new { expected_review_version = Version(review), decisions }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, patchedResponse.StatusCode);
+        var patched = await BodyAsync(patchedResponse);
+        Assert.Equal(0, patched.GetProperty("description_decision_count").GetInt32());
+        var reread = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+        Assert.All(
+            Rows(reread).Where(row => RowWarnings(row).Contains(ValidationCodes.DescriptionUnavailable)),
+            row => Assert.True(row.GetProperty("keep_without_description").GetBoolean()));
+
+        object patchedCommit = CommitBody(patched);
+        var commit = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(patchedCommit), session: session));
+        Assert.Equal(HttpStatusCode.Created, commit.StatusCode);
+        var committed = await BodyAsync(commit);
+        Assert.Equal(13L, await CountRowsAsync("transactions"));
+        Assert.Equal(1L, await CountRowsAsync("statement_imports"));
+        Assert.Equal("fnb_credit_card_pdf", committed.GetProperty("statement").GetProperty("source_type").GetString());
+        Assert.Equal("2026-04-01", committed.GetProperty("statement").GetProperty("start_date").GetString());
+        Assert.Equal("2026-04-07", committed.GetProperty("statement").GetProperty("end_date").GetString());
+        Assert.Equal(5L, await CountWhereAsync("transactions", $"customer_id = '{customerId}' AND transaction_date = DATE '2026-03-09'"));
+        Assert.Equal(1L, await CountWhereAsync("transactions", $"customer_id = '{customerId}' AND transaction_date = DATE '2026-03-26'"));
+        Assert.Equal("No description", await StringScalarAsync($"SELECT description FROM transactions WHERE customer_id = '{customerId}' AND transaction_date = DATE '2026-03-26'"));
+        Assert.Equal("Synthetic Bill", await StringScalarAsync($"SELECT description FROM transactions WHERE customer_id = '{customerId}' AND transaction_date = DATE '2026-03-09' AND amount = -100.89 LIMIT 1"));
+        string committedText = committed.GetRawText();
+        foreach (string canary in _fnbCardPrivacyCanaries)
+        {
+            Assert.DoesNotContain(canary, committedText, StringComparison.Ordinal);
+            Assert.False(Factory.LogCapture.Contains(canary));
+        }
+
+        var replay = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(patchedCommit), session: session));
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.True((await BodyAsync(replay)).GetProperty("replayed").GetBoolean());
+        Assert.Equal(13L, await CountRowsAsync("transactions"));
+        Assert.Equal(1L, await CountRowsAsync("statement_imports"));
+
+        var repeatReview = await PrepareAsync(session, accountId, file, new DateOnly(2026, 4, 1), new DateOnly(2026, 4, 7), "fnb_credit_card_pdf");
+        Assert.Equal(0, Summary(repeatReview).GetProperty("imported_count").GetInt32());
+        Assert.Equal(13, Summary(repeatReview).GetProperty("suppressed_count").GetInt32());
+        var repeatBlocked = await SendAsync(Post(
+            $"{ReviewsPath}/{Summary(repeatReview).GetProperty("id").GetGuid()}/commit",
+            Json(CommitBody(repeatReview)),
+            session: session));
+        Assert.Equal(HttpStatusCode.Conflict, repeatBlocked.StatusCode);
+        Assert.Equal("statement_repeat", await ErrorKindAsync(repeatBlocked));
+        Assert.Equal(13L, await CountRowsAsync("transactions"));
+    }
+
+    [Fact]
+    public async Task FnbCreditCardEarlierDateStaysTrueAndDoesNotWidenCoverage()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Credit card");
+        var file = FnbCreditCardPdfFixture.BuildMayLike();
+        var confirmedStart = new DateOnly(2026, 4, 7);
+        var confirmedEnd = new DateOnly(2026, 5, 7);
+
+        var review = await PrepareAsync(session, accountId, file, confirmedStart, confirmedEnd, "fnb_credit_card_pdf");
+        var summary = review.GetProperty("summary");
+        Assert.Equal(29, summary.GetProperty("total_rows").GetInt32());
+        Assert.Equal(29, summary.GetProperty("imported_count").GetInt32());
+        Assert.Equal(1, summary.GetProperty("description_decision_count").GetInt32());
+
+        JsonElement[] initialRows = Rows(review);
+        var earlier = Assert.Single(initialRows, row => row.GetProperty("transaction_date").GetString() == "2026-04-06");
+        Assert.Equal("-19.90", earlier.GetProperty("amount").GetString());
+        Assert.Equal(0, earlier.GetProperty("validation_codes").GetArrayLength());
+        Assert.Contains(ValidationCodes.DateBeforeCoverage, RowWarnings(earlier));
+        Assert.Equal(1, initialRows.Count(row => RowWarnings(row).Contains(ValidationCodes.DateBeforeCoverage)));
+
+        var decision = initialRows
+            .Where(row => RowWarnings(row).Contains(ValidationCodes.DescriptionUnavailable))
+            .Select(row => new { row_id = row.GetProperty("row_id").GetGuid(), keep_without_description = true })
+            .ToArray();
+        var patchedResponse = await SendAsync(Patch(
+            $"{ReviewsPath}/{summary.GetProperty("id").GetGuid()}",
+            Json(new { expected_review_version = Version(review), decisions = decision }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, patchedResponse.StatusCode);
+        var patched = await BodyAsync(patchedResponse);
+        var commit = await SendAsync(Post(
+            $"{ReviewsPath}/{summary.GetProperty("id").GetGuid()}/commit",
+            Json(CommitBody(patched)),
+            session: session));
+        Assert.Equal(HttpStatusCode.Created, commit.StatusCode);
+
+        Assert.Equal(29L, await CountRowsAsync("transactions"));
+        Assert.Equal(1L, await CountWhereAsync("transactions", $"customer_id = '{customerId}' AND transaction_date = DATE '2026-04-06'"));
+
+        var transactionPage = await BodyAsync(await SendAsync(Post(
+            "/v1/finance/transactions/query",
+            Json(new
+            {
+                filters = new
+                {
+                    financial_account_id = accountId,
+                    start_date = "2026-04-06",
+                    end_date = "2026-04-06",
+                },
+            }),
+            session: session)));
+        var listed = Assert.Single(transactionPage.GetProperty("transactions").EnumerateArray());
+        Assert.Equal("2026-04-06", listed.GetProperty("transaction_date").GetString());
+        Assert.Equal("-19.90", listed.GetProperty("amount").GetString());
+
+        var history = await BodyAsync(await SendAsync(Get($"{ImportsPath}?limit=10", session: session)));
+        var historyItem = Assert.Single(
+            history.GetProperty("items").EnumerateArray(),
+            item => item.GetProperty("source_type").GetString() == "fnb_credit_card_pdf");
+        Assert.Equal("2026-04-07", historyItem.GetProperty("start_date").GetString());
+        Assert.Equal("2026-05-07", historyItem.GetProperty("end_date").GetString());
+
+        var reportResponse = await SendAsync(Post(
+            "/v1/finance/reports/query",
+            Json(new
+            {
+                view = "overview",
+                period = new { mode = "custom", start_date = "2026-04-06", end_date = "2026-04-06" },
+                filters = (object?)null,
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, reportResponse.StatusCode);
+        var report = await BodyAsync(reportResponse);
+        var coverage = report.GetProperty("coverage").GetProperty("current");
+        Assert.Equal(1, coverage.GetProperty("total_days").GetInt64());
+        Assert.Equal(0, coverage.GetProperty("covered_days").GetInt64());
+        Assert.Equal(1, coverage.GetProperty("gaps").GetProperty("total").GetInt64());
+    }
+
+    [Fact]
+    public async Task FnbCreditCardUnreadableDescriptionRowMayBeSkippedInstead()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Credit card");
+        var review = await PrepareAsync(
+            session,
+            accountId,
+            FnbCreditCardPdfFixture.BuildMayLike(),
+            new DateOnly(2026, 4, 7),
+            new DateOnly(2026, 5, 7),
+            "fnb_credit_card_pdf");
+        var summary = review.GetProperty("summary");
+        var reviewId = summary.GetProperty("id").GetGuid();
+        Assert.Equal(1, summary.GetProperty("description_decision_count").GetInt32());
+        var unreadable = Assert.Single(Rows(review), row => RowWarnings(row).Contains(ValidationCodes.DescriptionUnavailable));
+
+        var patchedResponse = await SendAsync(Patch(
+            $"{ReviewsPath}/{reviewId}",
+            Json(new
+            {
+                expected_review_version = Version(review),
+                decisions = new[]
+                {
+                    new { row_id = unreadable.GetProperty("row_id").GetGuid(), skip = true },
+                },
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, patchedResponse.StatusCode);
+        var patched = await BodyAsync(patchedResponse);
+        Assert.Equal(0, patched.GetProperty("description_decision_count").GetInt32());
+        Assert.Equal(1, patched.GetProperty("skipped_count").GetInt32());
+
+        var commit = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(CommitBody(patched)), session: session));
+        Assert.Equal(HttpStatusCode.Created, commit.StatusCode);
+        Assert.Equal(28L, await CountRowsAsync("transactions"));
+    }
+
+    [Fact]
+    public async Task FnbCreditCardUnsupportedStatementsAreRefusedWithoutPersisting()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Credit card");
+        var options = Json(new
+        {
+            financial_account_id = accountId,
+            source_kind = "fnb_credit_card_pdf",
+            start_date = "2026-04-01",
+            end_date = "2026-04-07",
+            currency = "ZAR",
+            confirm_zar = true,
+        });
+
+        var budget = await SendAsync(MultipartPost(ReviewsPath, FnbCreditCardPdfFixture.BuildAprilLike("budget-row"), options, session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, budget.StatusCode);
+        Assert.Equal("budget_facility_unsupported", await ErrorKindAsync(budget));
+
+        var budgetSummary = await SendAsync(MultipartPost(InspectPath, FnbCreditCardPdfFixture.BuildAprilLike("budget-summary"), Json(new { financial_account_id = accountId, source_kind = "fnb_credit_card_pdf", }), session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, budgetSummary.StatusCode);
+        Assert.Equal("budget_facility_unsupported", await ErrorKindAsync(budgetSummary));
+
+        foreach (string variant in new[] { "missing-page", "missing-transactions", "bad-card-total", "bad-closing" })
+        {
+            var refused = await SendAsync(MultipartPost(ReviewsPath, FnbCreditCardPdfFixture.BuildAprilLike(variant), options, session: session));
+            Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+            Assert.Equal("unsupported_layout", await ErrorKindAsync(refused));
+        }
+
+        Assert.Equal(0L, await CountRowsAsync("import_reviews"));
+        Assert.Equal(0L, await CountRowsAsync("statement_imports"));
+        Assert.Equal(0L, await CountRowsAsync("transactions"));
+    }
+
+    [Fact]
+    public async Task FnbChequeDecemberPdfRequiresDescriptionDecisionsAndPreservesDetail()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Cheque");
+        var file = FnbChequePdfFixture.BuildDecemberLike();
+
+        var inspect = await InspectAsync(session, accountId, file, "fnb_cheque_pdf");
+        Assert.Equal("fnb_cheque_pdf", inspect.GetProperty("detected_source_kind").GetString());
+        Assert.Equal("2025-12-11", inspect.GetProperty("proposed_start_date").GetString());
+        Assert.Equal("2026-01-10", inspect.GetProperty("proposed_end_date").GetString());
+        Assert.Equal("fnb_cheque", inspect.GetProperty("mapping").GetProperty("format").GetString());
+        Assert.Equal(20, inspect.GetProperty("preview").GetArrayLength());
+        Assert.True(inspect.GetProperty("preview_truncated").GetBoolean());
+        Assert.True(inspect.GetProperty("can_prepare").GetBoolean());
+        Assert.Empty(inspect.GetProperty("previous_imports").EnumerateArray());
+        string inspectText = inspect.GetRawText();
+        foreach (string canary in _fnbChequePrivacyCanaries)
+        {
+            Assert.DoesNotContain(canary, inspectText, StringComparison.Ordinal);
+            Assert.False(Factory.LogCapture.Contains(canary));
+        }
+
+        var review = await PrepareAsync(
+            session,
+            accountId,
+            file,
+            new DateOnly(2025, 12, 11),
+            new DateOnly(2026, 1, 10),
+            "fnb_cheque_pdf");
+        var summary = review.GetProperty("summary");
+        var reviewId = summary.GetProperty("id").GetGuid();
+        Assert.Equal("fnb_cheque_pdf", summary.GetProperty("source_kind").GetString());
+        Assert.Equal(77, summary.GetProperty("total_rows").GetInt32());
+        Assert.Equal(77, summary.GetProperty("imported_count").GetInt32());
+        Assert.Equal(0, summary.GetProperty("skipped_count").GetInt32());
+        Assert.Equal(0, summary.GetProperty("invalid_unskipped_count").GetInt32());
+        Assert.Equal(4, summary.GetProperty("description_decision_count").GetInt32());
+
+        JsonElement[] initialRows = Rows(review);
+        Assert.Equal(77, initialRows.Length);
+        Assert.Equal(72, initialRows.Count(row => row.GetProperty("amount").GetString()!.StartsWith("-", StringComparison.Ordinal)));
+        Assert.Equal(5, initialRows.Count(row => !row.GetProperty("amount").GetString()!.StartsWith("-", StringComparison.Ordinal)));
+        Assert.All(initialRows, row => Assert.Equal(0, row.GetProperty("validation_codes").GetArrayLength()));
+        Assert.Equal(4, initialRows.Count(row => RowWarnings(row).Contains(ValidationCodes.DescriptionUnavailable)));
+        Assert.Equal(3, initialRows.Count(row => row.GetProperty("description").GetString() == "No description"));
+        var cardPurchase = Assert.Single(
+            initialRows,
+            row => RowWarnings(row).Contains(ValidationCodes.DescriptionUnavailable) &&
+                   row.GetProperty("description").GetString()!.StartsWith("SYNTHCARD", StringComparison.Ordinal));
+        Assert.Equal("2025-12-21", cardPurchase.GetProperty("transaction_date").GetString());
+        Assert.Equal("SYNTHCARD 19 Dec", cardPurchase.GetProperty("description").GetString());
+        Assert.Equal("-220.68", cardPurchase.GetProperty("amount").GetString());
+        Assert.DoesNotContain(initialRows, row => row.GetProperty("description").GetString()!.Contains("Closing Balance", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(initialRows, row => row.GetProperty("description").GetString()!.Contains("Turnover", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(initialRows, row => row.GetProperty("description").GetString()!.Contains("No. Credit", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(initialRows, row => row.GetProperty("transaction_date").GetString() == "2025-12-12");
+        Assert.Contains(initialRows, row => row.GetProperty("transaction_date").GetString() == "2026-01-10");
+        Assert.DoesNotContain(initialRows, row => row.GetProperty("raw_values").TryGetProperty("balance", out _));
+
+        string reviewText = review.GetRawText();
+        foreach (string canary in _fnbChequePrivacyCanaries)
+        {
+            Assert.DoesNotContain(canary, reviewText, StringComparison.Ordinal);
+            Assert.False(Factory.LogCapture.Contains(canary));
+        }
+        Assert.Equal(0L, await CountWhereAsync(
+            "import_review_rows",
+            $"customer_id = '{customerId}' AND (raw_values::text LIKE '%00000000000%' OR raw_values::text LIKE '%SYNTHETIC CANARY HOLDER%' OR raw_values::text LIKE '%SYNTHETIC-VODS-0001%' OR description LIKE '%00000000000%' OR description LIKE '%SYNTHETIC CANARY HOLDER%' OR warnings::text LIKE '%SYNTHETIC CANARY HOLDER%')"));
+
+        var blocked = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(CommitBody(review)), session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, blocked.StatusCode);
+        Assert.Equal("description_decision_required", await ErrorKindAsync(blocked));
+        Assert.Equal(0L, await CountRowsAsync("statement_imports"));
+        Assert.Equal(0L, await CountRowsAsync("transactions"));
+
+        var decisions = initialRows
+            .Where(row => RowWarnings(row).Contains(ValidationCodes.DescriptionUnavailable))
+            .Select(row => new { row_id = row.GetProperty("row_id").GetGuid(), keep_without_description = true })
+            .ToArray();
+        var patchedResponse = await SendAsync(Patch(
+            $"{ReviewsPath}/{reviewId}",
+            Json(new { expected_review_version = Version(review), decisions }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, patchedResponse.StatusCode);
+        var patched = await BodyAsync(patchedResponse);
+        Assert.Equal(0, patched.GetProperty("description_decision_count").GetInt32());
+        Assert.Equal(0, patched.GetProperty("skipped_count").GetInt32());
+
+        object patchedCommit = CommitBody(patched);
+        var commit = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(patchedCommit), session: session));
+        Assert.Equal(HttpStatusCode.Created, commit.StatusCode);
+        var committed = await BodyAsync(commit);
+        Assert.Equal(77L, await CountRowsAsync("transactions"));
+        Assert.Equal(1L, await CountRowsAsync("statement_imports"));
+        Assert.Equal("fnb_cheque_pdf", committed.GetProperty("statement").GetProperty("source_type").GetString());
+        Assert.Equal("2025-12-11", committed.GetProperty("statement").GetProperty("start_date").GetString());
+        Assert.Equal("2026-01-10", committed.GetProperty("statement").GetProperty("end_date").GetString());
+        Assert.Equal(3L, await CountWhereAsync("transactions", $"customer_id = '{customerId}' AND description = 'No description'"));
+        Assert.Equal(1L, await CountWhereAsync(
+            "transactions",
+            $"customer_id = '{customerId}' AND transaction_date = DATE '2025-12-21' AND amount = -220.68 AND description = 'SYNTHCARD 19 Dec'"));
+        Assert.Equal(2L, await CountWhereAsync(
+            "transactions",
+            $"customer_id = '{customerId}' AND transaction_date = DATE '2025-12-15' AND ABS(amount) = 69.00"));
+        Assert.Equal(0L, await CountWhereAsync(
+            "transactions",
+            $"customer_id = '{customerId}' AND (description LIKE '%00000000000%' OR description LIKE '%CANARY%' OR description LIKE '%SYNTHETIC-VODS-0001%')"));
+        string committedText = committed.GetRawText();
+        foreach (string canary in _fnbChequePrivacyCanaries)
+        {
+            Assert.DoesNotContain(canary, committedText, StringComparison.Ordinal);
+            Assert.False(Factory.LogCapture.Contains(canary));
+        }
+
+        var replay = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(patchedCommit), session: session));
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.True((await BodyAsync(replay)).GetProperty("replayed").GetBoolean());
+        Assert.Equal(77L, await CountRowsAsync("transactions"));
+        Assert.Equal(1L, await CountRowsAsync("statement_imports"));
+
+        var repeatReview = await PrepareAsync(
+            session,
+            accountId,
+            file,
+            new DateOnly(2025, 12, 11),
+            new DateOnly(2026, 1, 10),
+            "fnb_cheque_pdf");
+        Assert.Equal(0, Summary(repeatReview).GetProperty("imported_count").GetInt32());
+        Assert.Equal(77, Summary(repeatReview).GetProperty("suppressed_count").GetInt32());
+        var repeatBlocked = await SendAsync(Post(
+            $"{ReviewsPath}/{Summary(repeatReview).GetProperty("id").GetGuid()}/commit",
+            Json(CommitBody(repeatReview)),
+            session: session));
+        Assert.Equal(HttpStatusCode.Conflict, repeatBlocked.StatusCode);
+        Assert.Equal("statement_repeat", await ErrorKindAsync(repeatBlocked));
+        Assert.Equal(77L, await CountRowsAsync("transactions"));
+    }
+
+    [Fact]
+    public async Task FnbChequeStampedAndUnstampedCopiesSuppressSameOccurrences()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Cheque");
+        var unstampedFile = FnbChequePdfFixture.Build(FnbChequePdfFixture.MaySpec(stamped: false));
+        var stampedFile = FnbChequePdfFixture.Build(FnbChequePdfFixture.MaySpec(stamped: true));
+        var start = new DateOnly(2026, 4, 11);
+        var end = new DateOnly(2026, 5, 11);
+
+        var firstReview = await PrepareAsync(session, accountId, unstampedFile, start, end, "fnb_cheque_pdf");
+        Assert.Equal(75, Summary(firstReview).GetProperty("total_rows").GetInt32());
+        var keepDecisions = Rows(firstReview)
+            .Where(row => RowWarnings(row).Contains(ValidationCodes.DescriptionUnavailable))
+            .Select(row => new { row_id = row.GetProperty("row_id").GetGuid(), keep_without_description = true })
+            .ToArray();
+        Assert.Equal(4, keepDecisions.Length);
+        var firstPatchedResponse = await SendAsync(Patch(
+            $"{ReviewsPath}/{Summary(firstReview).GetProperty("id").GetGuid()}",
+            Json(new { expected_review_version = Version(firstReview), decisions = keepDecisions }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, firstPatchedResponse.StatusCode);
+        var firstPatched = await BodyAsync(firstPatchedResponse);
+        var firstCommit = await SendAsync(Post(
+            $"{ReviewsPath}/{Summary(firstReview).GetProperty("id").GetGuid()}/commit",
+            Json(CommitBody(firstPatched)),
+            session: session));
+        Assert.Equal(HttpStatusCode.Created, firstCommit.StatusCode);
+        Assert.Equal(75L, await CountRowsAsync("transactions"));
+
+        var stampedInspect = await InspectAsync(session, accountId, stampedFile, "fnb_cheque_pdf");
+        Assert.Equal("2026-04-11", stampedInspect.GetProperty("proposed_start_date").GetString());
+        Assert.Equal("2026-05-11", stampedInspect.GetProperty("proposed_end_date").GetString());
+        var previous = Assert.Single(stampedInspect.GetProperty("previous_imports").EnumerateArray());
+        Assert.Equal("fnb_cheque_pdf", previous.GetProperty("source_type").GetString());
+        Assert.Equal("2026-04-11", previous.GetProperty("start_date").GetString());
+        Assert.Equal("2026-05-11", previous.GetProperty("end_date").GetString());
+        string stampInspectText = stampedInspect.GetRawText();
+        foreach (string canary in _fnbChequePrivacyCanaries)
+        {
+            Assert.DoesNotContain(canary, stampInspectText, StringComparison.Ordinal);
+            Assert.False(Factory.LogCapture.Contains(canary));
+        }
+
+        var stampedReview = await PrepareAsync(session, accountId, stampedFile, start, end, "fnb_cheque_pdf");
+        Assert.Equal(0, Summary(stampedReview).GetProperty("imported_count").GetInt32());
+        Assert.Equal(75, Summary(stampedReview).GetProperty("suppressed_count").GetInt32());
+        Assert.Equal(0, Summary(stampedReview).GetProperty("description_decision_count").GetInt32());
+        string stampedReviewText = stampedReview.GetRawText();
+        foreach (string canary in _fnbChequePrivacyCanaries)
+        {
+            Assert.DoesNotContain(canary, stampedReviewText, StringComparison.Ordinal);
+            Assert.False(Factory.LogCapture.Contains(canary));
+        }
+        var repeatBlocked = await SendAsync(Post(
+            $"{ReviewsPath}/{Summary(stampedReview).GetProperty("id").GetGuid()}/commit",
+            Json(CommitBody(stampedReview)),
+            session: session));
+        Assert.Equal(HttpStatusCode.Conflict, repeatBlocked.StatusCode);
+        Assert.Equal("statement_repeat", await ErrorKindAsync(repeatBlocked));
+        Assert.Equal(75L, await CountRowsAsync("transactions"));
+        Assert.Equal(1L, await CountRowsAsync("statement_imports"));
+    }
+
+    [Fact]
+    public async Task FnbChequeMissingDescriptionMatchIsFlaggedAsPossibleDuplicate()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Cheque");
+        var start = new DateOnly(2026, 4, 11);
+        var end = new DateOnly(2026, 5, 11);
+        var readable = new FnbChequePdfFixture.FnbChequeStatementSpec(
+            start,
+            end,
+            end,
+            [new FnbChequePdfFixture.FnbChequeRowSpec("01 May", "Synthetic Readable", null, -10_000)]);
+        var first = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(readable), start, end, "fnb_cheque_pdf");
+        var firstCommit = await SendAsync(Post(
+            $"{ReviewsPath}/{Summary(first).GetProperty("id").GetGuid()}/commit",
+            Json(CommitBody(first)),
+            session: session));
+        Assert.Equal(HttpStatusCode.Created, firstCommit.StatusCode);
+        Assert.Equal(1L, await CountRowsAsync("transactions"));
+
+        var unreadable = new FnbChequePdfFixture.FnbChequeStatementSpec(
+            start,
+            end,
+            end,
+            [new FnbChequePdfFixture.FnbChequeRowSpec("01 May", null, null, -10_000)]);
+        var second = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(unreadable), start, end, "fnb_cheque_pdf");
+        var summary = Summary(second);
+        Assert.Equal(1, summary.GetProperty("imported_count").GetInt32());
+        Assert.Equal(1, summary.GetProperty("description_decision_count").GetInt32());
+        Assert.Equal(1, summary.GetProperty("possible_duplicate_count").GetInt32());
+        var row = Assert.Single(Rows(second));
+        Assert.Equal("none", row.GetProperty("duplicate_state").GetString());
+        Assert.Equal("No description", row.GetProperty("description").GetString());
+        Assert.Contains(ValidationCodes.DescriptionUnavailable, RowWarnings(row));
+        Assert.True(row.GetProperty("near_candidates").GetArrayLength() > 0);
+        Assert.Equal("existing", row.GetProperty("near_candidates")[0].GetProperty("source").GetString());
+    }
+
+    [Fact]
+    public async Task FnbChequeRepeatedUnreadableRowsRequireExplicitDecisions()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Cheque");
+        var start = new DateOnly(2026, 4, 11);
+        var end = new DateOnly(2026, 5, 11);
+        var repeated = new FnbChequePdfFixture.FnbChequeStatementSpec(
+            start,
+            end,
+            end,
+            [
+                new FnbChequePdfFixture.FnbChequeRowSpec("01 May", null, null, -1_000),
+                new FnbChequePdfFixture.FnbChequeRowSpec("01 May", null, null, -1_000),
+            ]);
+        var review = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(repeated), start, end, "fnb_cheque_pdf");
+        var reviewId = Summary(review).GetProperty("id").GetGuid();
+        JsonElement[] rows = Rows(review);
+        Assert.Equal(2, rows.Length);
+        Assert.All(rows, row =>
+        {
+            Assert.Equal("pending", row.GetProperty("within_file_state").GetString());
+            Assert.Contains(ValidationCodes.DescriptionUnavailable, RowWarnings(row));
+        });
+
+        var descriptionBlocked = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(CommitBody(review)), session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, descriptionBlocked.StatusCode);
+        Assert.Equal("description_decision_required", await ErrorKindAsync(descriptionBlocked));
+
+        var keepResponse = await SendAsync(Patch(
+            $"{ReviewsPath}/{reviewId}",
+            Json(new
+            {
+                expected_review_version = Version(review),
+                decisions = rows.Select(row => new
+                {
+                    row_id = row.GetProperty("row_id").GetGuid(),
+                    keep_without_description = true,
+                }).ToArray(),
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, keepResponse.StatusCode);
+        var kept = await BodyAsync(keepResponse);
+        Assert.Equal(0, kept.GetProperty("description_decision_count").GetInt32());
+        var repeatBlocked = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(CommitBody(kept)), session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, repeatBlocked.StatusCode);
+        Assert.Equal("duplicate_decision_required", await ErrorKindAsync(repeatBlocked));
+
+        var keepAllResponse = await SendAsync(Patch(
+            $"{ReviewsPath}/{reviewId}",
+            Json(new
+            {
+                expected_review_version = Version(kept),
+                decisions = new[]
+                {
+                    new
+                    {
+                        row_id = rows[0].GetProperty("row_id").GetGuid(),
+                        within_file_group = rows[0].GetProperty("within_file_group").GetString(),
+                        within_file_action = "keep_all",
+                    },
+                },
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, keepAllResponse.StatusCode);
+        var resolved = await BodyAsync(keepAllResponse);
+        var commit = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(CommitBody(resolved)), session: session));
+        Assert.Equal(HttpStatusCode.Created, commit.StatusCode);
+        Assert.Equal(2, (await BodyAsync(commit)).GetProperty("statement").GetProperty("imported_count").GetInt32());
+        Assert.Equal(2L, await CountRowsAsync("transactions"));
+    }
+
+    [Fact]
+    public async Task FnbChequeUnsupportedStatementsAreRefusedWithoutPersisting()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Cheque");
+        var options = Json(new
+        {
+            financial_account_id = accountId,
+            source_kind = "fnb_cheque_pdf",
+            start_date = "2025-12-11",
+            end_date = "2026-01-10",
+            currency = "ZAR",
+            confirm_zar = true,
+        });
+
+        foreach (string variant in new[]
+        {
+            "missing-page",
+            "missing-transactions",
+            "missing-period",
+            "bad-date",
+            "bad-amount",
+            "bad-totals",
+            "dropped-row",
+            "wrong-product",
+            "unknown-line",
+        })
+        {
+            var refused = await SendAsync(MultipartPost(
+                ReviewsPath,
+                FnbChequePdfFixture.BuildDecemberLike(variant),
+                options,
+                session: session));
+            Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+            Assert.Equal("unsupported_layout", await ErrorKindAsync(refused));
+        }
+
+        var inspectRefused = await SendAsync(MultipartPost(
+            InspectPath,
+            FnbChequePdfFixture.BuildDecemberLike("bad-totals"),
+            Json(new { financial_account_id = accountId, source_kind = "fnb_cheque_pdf", }),
+            session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, inspectRefused.StatusCode);
+        Assert.Equal("unsupported_layout", await ErrorKindAsync(inspectRefused));
+
+        Assert.Equal(0L, await CountRowsAsync("import_reviews"));
+        Assert.Equal(0L, await CountRowsAsync("statement_imports"));
+        Assert.Equal(0L, await CountRowsAsync("transactions"));
+    }
 }

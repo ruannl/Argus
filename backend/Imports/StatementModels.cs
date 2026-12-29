@@ -4,6 +4,8 @@ public enum StatementSourceKind
 {
     Fnb,
     StandardBankPdf,
+    FnbCreditCardPdf,
+    FnbChequePdf,
     GenericCsv,
 }
 
@@ -12,6 +14,8 @@ public enum StatementFormat
     FnbCsv,
     FnbZip,
     StandardBankPdf,
+    FnbCreditCardPdf,
+    FnbChequePdf,
     GenericCsv,
 }
 
@@ -28,6 +32,12 @@ public static class StatementSourceKinds
                 return true;
             case "standard_bank_pdf":
                 kind = StatementSourceKind.StandardBankPdf;
+                return true;
+            case "fnb_credit_card_pdf":
+                kind = StatementSourceKind.FnbCreditCardPdf;
+                return true;
+            case "fnb_cheque_pdf":
+                kind = StatementSourceKind.FnbChequePdf;
                 return true;
             case "generic_csv":
                 kind = StatementSourceKind.GenericCsv;
@@ -53,6 +63,8 @@ public static class ValidationCodes
     public const string DescriptionTooLong = "description_too_long";
     public const string InvalidSign = "invalid_sign";
     public const string IdentityConflict = "identity_conflict";
+    public const string DescriptionUnavailable = "description_unavailable";
+    public const string DateBeforeCoverage = "date_before_coverage";
 }
 
 public static class ParserReasons
@@ -65,6 +77,7 @@ public static class ParserReasons
     public const string EncryptedPdf = "encrypted_pdf";
     public const string TextPdfRequired = "text_pdf_required";
     public const string UnsupportedLayout = "unsupported_layout";
+    public const string BudgetFacilityUnsupported = "budget_facility_unsupported";
     public const string ProcessingLimit = "processing_limit";
     public const string FormatConfirmationRequired = "format_confirmation_required";
     public const string ImportBusy = "import_busy";
@@ -146,6 +159,8 @@ public sealed record ParsedStatement(StatementFormat Format,
         StatementFormat.FnbCsv => "fnb_csv",
         StatementFormat.FnbZip => "fnb_zip",
         StatementFormat.StandardBankPdf => "standard_bank_pdf",
+        StatementFormat.FnbCreditCardPdf => "fnb_credit_card_pdf",
+        StatementFormat.FnbChequePdf => "fnb_cheque_pdf",
         _ => "generic_csv",
     };
 }

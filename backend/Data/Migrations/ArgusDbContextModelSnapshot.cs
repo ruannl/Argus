@@ -18,7 +18,7 @@ namespace argus.Server.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -729,6 +729,12 @@ namespace argus.Server.Data.Migrations
                         .HasColumnType("text")
                         .HasDefaultValue("none")
                         .HasColumnName("duplicate_state");
+
+                    b.Property<bool>("KeepWithoutDescription")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("keep_without_description");
 
                     b.Property<JsonDocument>("MatchingImportIds")
                         .IsRequired()

@@ -168,7 +168,7 @@ public static class DatabaseIsolationContract
                 "raw_values", "transaction_date", "description", "normalized_description", "amount_cents",
                 "duplicate_state", "duplicate_reasons", "matching_transaction_ids", "matching_import_ids",
                 "near_candidates", "near_candidate_total", "within_file_group", "within_file_state",
-                "skip", "override", "suggested_tag_ids", "selected_tag_ids", "suggested_category_id",
+                "skip", "override", "keep_without_description", "suggested_tag_ids", "selected_tag_ids", "suggested_category_id",
                 "suggested_tag_evidence", "suggested_category_evidence",
                 "selected_category_id", "category_decided", "validation_codes", "warnings", "updated_at",
             ],
@@ -186,14 +186,29 @@ public static class DatabaseIsolationContract
             ["category_group_state"] = ["revision", "updated_at"],
         };
 
-    public static string[] RuntimeUpdateColumnsFor(string table, int prefix) =>
-        table == "savings_goals" && prefix <= 13
-            ? SavingsGoalPrefix13UpdateColumns
-            : table == "import_review_rows" && prefix <= 18
-                ? RuntimeUpdateColumns["import_review_rows"]
-                    .Where(column => column is not ("suggested_tag_evidence" or "suggested_category_evidence"))
-                    .ToArray()
-                : RuntimeUpdateColumns.TryGetValue(table, out string[]? columns) ? columns : [];
+    public static string[] RuntimeUpdateColumnsFor(string table, int prefix)
+    {
+        if (table == "savings_goals" && prefix <= 13)
+        {
+            return SavingsGoalPrefix13UpdateColumns;
+        }
+        if (table == "import_review_rows")
+        {
+            IEnumerable<string> reviewColumns = RuntimeUpdateColumns["import_review_rows"];
+            if (prefix <= 18)
+            {
+                reviewColumns = reviewColumns.Where(column => column is not ("suggested_tag_evidence" or "suggested_category_evidence"));
+            }
+            if (prefix <= 20)
+            {
+                reviewColumns = reviewColumns.Where(column => column is not "keep_without_description");
+            }
+
+            return reviewColumns.ToArray();
+        }
+
+        return RuntimeUpdateColumns.TryGetValue(table, out string[]? columns) ? columns : [];
+    }
 
     /// <summary>
     /// Tables runtime may delete from. Retained receipts and audit ledgers are

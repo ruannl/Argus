@@ -241,6 +241,7 @@ public sealed class ImportReviewRow
     public string WithinFileState { get; set; } = "none";
     public bool Skip { get; set; }
     public bool Override { get; set; }
+    public bool KeepWithoutDescription { get; set; }
     public JsonDocument SuggestedTagIds { get; set; } = JsonDocument.Parse("[]");
     public JsonDocument SuggestedTagEvidence { get; set; } = JsonDocument.Parse("{}");
     public JsonDocument SelectedTagIds { get; set; } = JsonDocument.Parse("[]");
