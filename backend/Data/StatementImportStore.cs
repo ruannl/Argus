@@ -693,7 +693,14 @@ public sealed class StatementImportStore
                     decision.ReplaceTransactionId is not Guid requestedReplaceId ||
                     decision.Skip == true ||
                     decision.Override == true ||
-                    !IsValidReplacementTarget(row, requestedReplaceId))
+                    !await IsValidReplacementTargetAsync(
+                        context,
+                        customerId,
+                        accountId.Value,
+                        summary.SourceKind,
+                        row,
+                        requestedReplaceId,
+                        cancellationToken))
                 {
                     throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
                 }
@@ -1134,12 +1141,23 @@ public sealed class StatementImportStore
             }
             else if (oldRow.ReplaceTransactionId is not null)
             {
+                Guid? retainedReplace = oldRow.ReplaceTransactionId is Guid currentTarget &&
+                    await IsValidReplacementTargetAsync(
+                        context,
+                        customerId,
+                        accountId.Value,
+                        summary.SourceKind,
+                        fresh,
+                        currentTarget,
+                        cancellationToken)
+                    ? currentTarget
+                    : null;
                 string withinState = fresh.WithinFileGroup is null ? "none" : oldRow.WithinFileGroup == fresh.WithinFileGroup && oldRow.WithinFileState is "keep" or "skip" ? oldRow.WithinFileState : fresh.WithinFileState;
                 refreshedRow = fresh with
                 {
                     Skip = false,
                     Override = false,
-                    ReplaceTransactionId = oldRow.ReplaceTransactionId,
+                    ReplaceTransactionId = retainedReplace,
                     KeepWithoutDescription = oldRow.KeepWithoutDescription,
                     SelectedTagIds = oldRow.SelectedTagIds,
                     SuggestedCategoryId = fresh.SuggestedCategoryId,
@@ -2574,6 +2592,7 @@ public sealed class StatementImportStore
                 within_file_group = {row.WithinFileGroup},
                 within_file_state = {row.WithinFileState},
                 override = {row.Override},
+                replace_transaction_id = {row.ReplaceTransactionId},
                 suggested_tag_ids = CAST({suggestedTagIds} AS jsonb),
                 suggested_tag_evidence = CAST({suggestedTagEvidence} AS jsonb),
                 suggested_category_id = {row.SuggestedCategoryId},
@@ -2799,10 +2818,35 @@ public sealed class StatementImportStore
         ImportNearCandidateRecord? candidate = row.NearCandidates.FirstOrDefault(candidate =>
             string.Equals(candidate.Source, "existing", StringComparison.Ordinal) &&
             string.Equals(candidate.CandidateId, target, StringComparison.Ordinal) &&
-            candidate.ExistingDescriptionUnavailable);
+            candidate.ExistingDescriptionUnavailable &&
+            candidate.Reasons.Contains(AmbiguousDescriptionMatch, StringComparer.Ordinal));
 
         return candidate is not null &&
                !string.Equals(row.Description, candidate.Description, StringComparison.Ordinal);
+    }
+
+    private static async Task<bool> IsValidReplacementTargetAsync(ArgusDbContext context,
+                                                                  Guid customerId,
+                                                                  Guid accountId,
+                                                                  string sourceKind,
+                                                                  ImportReviewRowRecord row,
+                                                                  Guid replaceTransactionId,
+                                                                  CancellationToken cancellationToken)
+    {
+        if (!IsValidReplacementTarget(row, replaceTransactionId))
+        {
+            return false;
+        }
+
+        return await context.Transactions
+            .AsNoTracking()
+            .AnyAsync(transaction =>
+                transaction.CustomerId == customerId &&
+                transaction.FinancialAccountId == accountId &&
+                transaction.Id == replaceTransactionId &&
+                transaction.SourceType == sourceKind &&
+                transaction.DescriptionUnavailable,
+                cancellationToken);
     }
 
     private static string ComputeSummaryHash(Guid reviewId,
@@ -3011,7 +3055,14 @@ public sealed class StatementImportStore
         foreach (ImportReviewRowRecord replacementRow in replacementRows)
         {
             if (replacementRow.ReplaceTransactionId is not Guid target ||
-                !IsValidReplacementTarget(replacementRow, target))
+                !await IsValidReplacementTargetAsync(
+                    context,
+                    customerId,
+                    accountId.Value,
+                    review.SourceKind,
+                    replacementRow,
+                    target,
+                    cancellationToken))
             {
                 throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
             }
@@ -3080,7 +3131,7 @@ public sealed class StatementImportStore
         }, _storageJson);
         var createdAt = DateTime.UtcNow;
         await ApplyDescriptionReplacementsAsync(
-            context, customerId, accountId.Value, replacementRows, createdAt, cancellationToken);
+            context, customerId, accountId.Value, review.SourceKind, replacementRows, createdAt, cancellationToken);
 
         context.StatementImports.Add(new StatementImport
         {
@@ -3850,6 +3901,7 @@ public sealed class StatementImportStore
     private static async Task ApplyDescriptionReplacementsAsync(ArgusDbContext context,
                                                                  Guid customerId,
                                                                  Guid accountId,
+                                                                 string sourceKind,
                                                                  IReadOnlyList<ImportReviewRowRecord> replacementRows,
                                                                  DateTime updatedAt,
                                                                  CancellationToken cancellationToken)
@@ -3878,6 +3930,7 @@ public sealed class StatementImportStore
                 WHERE customer_id = {customerId}
                   AND financial_account_id = {accountId}
                   AND id = {targetId}
+                  AND source_type = {sourceKind}
                   AND description_unavailable = TRUE
                 """, cancellationToken);
             if (updated != 1)

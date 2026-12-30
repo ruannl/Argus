@@ -4081,4 +4081,111 @@ describe("import review page", () => {
     expect(screen.getByRole("button", { name: "Included as distinct" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Commit import" })).toBeEnabled();
   });
+
+  it("requires an explicit replacement target when multiple existing descriptions match", async () => {
+    const user = userEvent.setup();
+    const ambiguousRow = {
+      ...rows[0],
+      row_id: "row-multi-ambiguous",
+      raw_values: { date: "09 Mar", description: "Synthetic Readable Now", amount: "-100.00" },
+      transaction_date: "2026-05-01",
+      description: "Synthetic Readable Now",
+      warnings: [],
+      duplicate_state: "none",
+      duplicate_reasons: ["near_match", "ambiguous_description_match"],
+      near_candidates: [
+        {
+          candidate_id: "candidate-one",
+          source: "existing",
+          import_id: "import-one",
+          transaction_date: "2026-05-01",
+          amount: "-100.00",
+          description: "SYNTHCARD ONE",
+          similarity: 0.1,
+          reasons: ["near_match", "ambiguous_description_match"],
+          existing_description_unavailable: true,
+        },
+        {
+          candidate_id: "candidate-two",
+          source: "existing",
+          import_id: "import-two",
+          transaction_date: "2026-05-01",
+          amount: "-100.00",
+          description: "SYNTHCARD TWO",
+          similarity: 0.2,
+          reasons: ["near_match", "ambiguous_description_match"],
+          existing_description_unavailable: true,
+        },
+      ],
+      near_candidate_total: 2,
+      skip: false,
+      override: false,
+      replace_transaction_id: null,
+    };
+    const ambiguousSummary = {
+      ...summary,
+      source_kind: "fnb_cheque_pdf",
+      total_rows: 1,
+      imported_count: 1,
+      suppressed_count: 0,
+      skipped_count: 0,
+      invalid_unskipped_count: 0,
+      description_decision_count: 0,
+      ambiguous_match_pending_count: 1,
+      within_file_pending_count: 0,
+      possible_duplicate_count: 2,
+      exact_override_count: 0,
+    };
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: {
+        summary: ambiguousSummary,
+        page: { rows: [ambiguousRow], total: 1, page: 1, page_size: 50 },
+      },
+    });
+    vi.mocked(patchImportReviewAction).mockResolvedValue({
+      ok: true,
+      message: "Review updated.",
+      review: {
+        ...ambiguousSummary,
+        version: 4,
+        ambiguous_match_pending_count: 0,
+        suppressed_count: 1,
+        imported_count: 0,
+      },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Replace existing description" }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Choose replacement target" }));
+    expect(
+      screen.getByRole("button", { name: "Replace existing description SYNTHCARD ONE" }),
+    ).toBeInTheDocument();
+    const second = screen.getByRole("button", {
+      name: "Replace existing description SYNTHCARD TWO",
+    });
+    await user.click(second);
+    await waitFor(() =>
+      expect(patchImportReviewAction).toHaveBeenCalledWith(
+        "review-id",
+        3,
+        [
+          {
+            row_id: "row-multi-ambiguous",
+            replace_existing_description: true,
+            replace_transaction_id: "candidate-two",
+          },
+        ],
+        undefined,
+      ),
+    );
+  });
 });

@@ -36,8 +36,10 @@ public static class MigrationCatalog
 
     public const string AmbiguousDescriptionResolutionEfId = "20261230072527_0024_ambiguous_description_resolution";
 
+    public const string ConservativeFnbAmbiguityUpgradeEfId = "20261230074926_0025_conservative_fnb_ambiguity_upgrade";
+
     public static readonly IReadOnlyList<string> EfIds =
-        [.. LegacyMigrations.All.Select(migration => migration.EfId), CustomerRowSecurityEfId, SalaryCyclesEfId, SavingsGoalsEfId, SavingsGoalLedgerEfId, CategoryBudgetPlansEfId, CategoryGroupsEfId, DefaultCategoryBackfillEfId, DefaultCategoryRevisionEfId, ReviewSuggestionEvidenceEfId, DefaultCategoryAdditionsEfId, ReviewDescriptionDecisionEfId, FilteredMerchantKeyEfId, ImportSourceFilenameEfId, AmbiguousDescriptionResolutionEfId];
+        [.. LegacyMigrations.All.Select(migration => migration.EfId), CustomerRowSecurityEfId, SalaryCyclesEfId, SavingsGoalsEfId, SavingsGoalLedgerEfId, CategoryBudgetPlansEfId, CategoryGroupsEfId, DefaultCategoryBackfillEfId, DefaultCategoryRevisionEfId, ReviewSuggestionEvidenceEfId, DefaultCategoryAdditionsEfId, ReviewDescriptionDecisionEfId, FilteredMerchantKeyEfId, ImportSourceFilenameEfId, AmbiguousDescriptionResolutionEfId, ConservativeFnbAmbiguityUpgradeEfId];
 
     public static readonly IReadOnlyList<string> LegacyNames =
         LegacyMigrations.All.Select(migration => migration.LegacyName).ToArray();
@@ -46,7 +48,7 @@ public static class MigrationCatalog
 
     public const int FirstIsolationPrefix = 11;
 
-    public const int LatestPrefix = 24;
+    public const int LatestPrefix = 25;
 
     public static bool IsLegacyEfId(string id) =>
         LegacyMigrations.OrderForEfId(id) is not null;

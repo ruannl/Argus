@@ -1,3 +1,5 @@
+using System.Text.Json;
+using argus.Server.Data;
 using argus.Server.Imports;
 using Npgsql;
 
@@ -176,6 +178,117 @@ public sealed class StatementImportMigrationTests(KitFactory factory) : IClassFi
             Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM import_reviews")));
             Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM import_review_rows")));
             Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT suggested_category_id IS NULL AND selected_category_id IS NULL AND category_decided = FALSE AND keep_without_description = FALSE FROM import_review_rows"))!);
+        }
+        finally
+        {
+            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+        }
+    }
+
+    [Fact]
+    public async Task PopulatedPrefix23UpgradeReclassifiesFnbProvenanceAndOpenReview()
+    {
+        var schema = "migration_amb_" + Guid.NewGuid().ToString("N");
+        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
+        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
+        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        try
+        {
+            string ownerUrl = DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema);
+            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.ImportSourceFilenameEfId);
+
+            Guid customerId = Guid.NewGuid();
+            Guid accountId = Guid.NewGuid();
+            Guid categoryId = Guid.NewGuid();
+            Guid statementId = Guid.NewGuid();
+            Guid reviewId = Guid.NewGuid();
+            Guid rowId = Guid.NewGuid();
+            Guid chequeTransactionId = Guid.NewGuid();
+            Guid cardTransactionId = Guid.NewGuid();
+            Guid receiptId = Guid.NewGuid();
+            Guid operationId = Guid.NewGuid();
+            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
+            {
+                await PersistenceTestSupport.ExecuteAsync(connection, $"""
+                    INSERT INTO customers (id, canonical_email, password_hash, email_verified_at, subscriber_activated_at, created_at, updated_at)
+                    VALUES ('{customerId}', 'prefix23-amb-{Guid.NewGuid():N}@example.test', 'hash', NOW(), NOW(), NOW(), NOW());
+                    INSERT INTO financial_accounts (id, customer_id, display_name, currency, created_at, updated_at)
+                    VALUES ('{accountId}', '{customerId}', 'Cheque', 'ZAR', NOW(), NOW());
+                    INSERT INTO categories (id, customer_id, display_name, normalized_name, kind, is_system, is_default, created_at, updated_at)
+                    VALUES ('{categoryId}', '{customerId}', 'Groceries', 'groceries', 'Expense', FALSE, FALSE, NOW(), NOW());
+                    INSERT INTO statement_imports (
+                        id, customer_id, financial_account_id, source_type, statement_label,
+                        statement_fingerprint, start_date, end_date, created_at, updated_at)
+                    VALUES (
+                        '{statementId}', '{customerId}', '{accountId}', 'fnb_cheque_pdf', 'Legacy FNB',
+                        'legacy-fnb-fingerprint', DATE '2026-04-11', DATE '2026-05-11', NOW(), NOW());
+                    INSERT INTO transactions (
+                        id, customer_id, financial_account_id, statement_import_id, transaction_date,
+                        description, normalized_description, amount, category_id, source_type,
+                        source_row_number, identity_key, occurrence_index, created_at, updated_at)
+                    VALUES
+                        ('{chequeTransactionId}', '{customerId}', '{accountId}', '{statementId}', DATE '2026-05-01',
+                         'SYNTHCARD 01 May', 'synthcard 01 may', -100.00, '{categoryId}', 'fnb_cheque_pdf',
+                         1, 'legacy-cheque-identity', 1, NOW(), NOW()),
+                        ('{cardTransactionId}', '{customerId}', '{accountId}', '{statementId}', DATE '2026-05-01',
+                         'Custom card entry', 'custom card entry', -100.00, '{categoryId}', 'fnb_credit_card_pdf',
+                         2, 'legacy-card-identity', 1, NOW(), NOW());
+                    INSERT INTO import_reviews (
+                        id, customer_id, financial_account_id, source_kind, parser_config,
+                        start_date, end_date, version, status, expires_at, account_import_version,
+                        duplicate_policy_version, statement_fingerprint, summary_hash,
+                        total_rows, imported_count, suppressed_count, skipped_count,
+                        possible_duplicate_count, exact_override_count, payload_bytes,
+                        created_at, updated_at)
+                    VALUES (
+                        '{reviewId}', '{customerId}', '{accountId}', 'fnb_cheque_pdf', jsonb_build_object(),
+                        DATE '2026-04-11', DATE '2026-05-11', 1, 'Prepared', NOW() + INTERVAL '1 day', 0,
+                        1, 'legacy-review-fingerprint', 'legacy-review-hash', 1, 1, 0, 0, 0, 0, 200, NOW(), NOW());
+                    INSERT INTO import_review_rows (
+                        row_id, review_id, customer_id, source_line, source_row_number,
+                        raw_values, transaction_date, description, normalized_description, amount_cents,
+                        validation_codes, warnings, created_at, updated_at)
+                    VALUES (
+                        '{rowId}', '{reviewId}', '{customerId}', 1, 1,
+                        jsonb_build_object('date', '01 May', 'description', 'Synthetic Readable Now', 'amount', '-100.00'),
+                        DATE '2026-05-01', 'Synthetic Readable Now', 'synthetic readable now', -10000,
+                        '[]'::jsonb, '[]'::jsonb, NOW(), NOW());
+                    INSERT INTO import_commit_receipts (
+                        id, customer_id, operation_id, financial_account_id, request_digest, state,
+                        statement_import_id, result, created_at, updated_at)
+                    VALUES (
+                        '{receiptId}', '{customerId}', '{operationId}', '{accountId}', 'legacy-request-digest', 'Committed',
+                        '{statementId}', jsonb_build_object('statement_import_id', '{statementId}'), NOW(), NOW());
+                    """);
+            }
+
+            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
+
+            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
+            {
+                Assert.Equal(
+                    2L,
+                    Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection,
+                        $"SELECT COUNT(*) FROM transactions WHERE description_unavailable AND id IN ('{chequeTransactionId}', '{cardTransactionId}')")));
+                string reasonsJson = (string)(await PersistenceTestSupport.ScalarAsync(connection,
+                    $"SELECT duplicate_reasons::text FROM import_review_rows WHERE row_id = '{rowId}'"))!;
+                string candidatesJson = (string)(await PersistenceTestSupport.ScalarAsync(connection,
+                    $"SELECT near_candidates::text FROM import_review_rows WHERE row_id = '{rowId}'"))!;
+                Assert.Contains("ambiguous_description_match", reasonsJson, StringComparison.Ordinal);
+                using JsonDocument candidates = JsonDocument.Parse(candidatesJson);
+                Assert.Equal(1, candidates.RootElement.GetArrayLength());
+                JsonElement candidate = candidates.RootElement[0];
+                Assert.Equal(chequeTransactionId.ToString(), candidate.GetProperty("candidateId").GetString());
+                Assert.True(candidate.GetProperty("existingDescriptionUnavailable").GetBoolean());
+                Assert.Contains("ambiguous_description_match",
+                    candidate.GetProperty("reasons").EnumerateArray().Select(item => item.GetString()));
+                Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection,
+                    $"SELECT near_candidate_total FROM import_review_rows WHERE row_id = '{rowId}'")));
+                Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection,
+                    $"SELECT COUNT(*) FROM import_commit_receipts WHERE id = '{receiptId}' AND state = 'Committed'")));
+                Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection,
+                    $"SELECT COUNT(*) FROM import_review_rows WHERE review_id = '{reviewId}'")));
+            }
         }
         finally
         {

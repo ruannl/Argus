@@ -297,13 +297,10 @@ public sealed class FnbChequePdfTests(ITestOutputHelper output)
             }
         }
 
+        Assert.True(saw75, "expected the 11 April-11 May 2026 75-row private cheque-account specimen");
         Assert.True(saw77, "expected the 77-row private cheque-account specimen");
         Assert.True(saw111, "expected the 111-row private cheque-account specimen");
-        Assert.True(parsed >= 2, "expected at least two supported private cheque-account statements");
-        _output.WriteLine($"PASS: private cheque aggregate checks passed (75-row specimen present={saw75}, 77-row present={saw77}, 111-row present={saw111}); row-by-row sequence comparison NOT RUN (no authorized expected sequence supplied).");
-        if (!saw75)
-        {
-            _output.WriteLine("NOT RUN: the 11 April-11 May 2026 75-row private cheque specimen was not available.");
-        }
+        Assert.True(parsed >= 3, "expected all three supported private cheque-account statements");
+        _output.WriteLine("PASS: private cheque aggregate checks passed for the 75-row, 77-row and 111-row specimens; per-specimen date/amount sequence comparison NOT RUN (no authorized expected sequences supplied).");
     }
 }

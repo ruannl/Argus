@@ -303,6 +303,6 @@ public sealed class FnbCreditCardPdfTests(ITestOutputHelper output)
         Assert.True(sawAprilLike, "expected the 13-row private credit-card specimen");
         Assert.True(sawMayLike, "expected the 29-row private credit-card specimen");
         Assert.True(parsed >= 2, "expected at least the two supported private credit-card statements");
-        _output.WriteLine("PASS: private credit-card aggregate checks passed for the 13-row and 29-row specimens; row-by-row sequence comparison NOT RUN (no authorized expected sequence supplied).");
+        _output.WriteLine("PASS: private credit-card aggregate checks passed for the 13-row and 29-row specimens; per-specimen date/amount sequence comparison NOT RUN (no authorized expected sequences supplied).");
     }
 }

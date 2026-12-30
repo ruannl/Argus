@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using argus.Server.Data;
 using argus.Server.Imports;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -4391,6 +4392,7 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         var (session, _) = await NewCustomerAsync();
         var blankAccount = await CreateAccountAsync(session, "Cheque blank");
         var literalAccount = await CreateAccountAsync(session, "Cheque literal");
+        var neverEditedAccount = await CreateAccountAsync(session, "Cheque never edited");
         var start = new DateOnly(2026, 4, 11);
         var end = new DateOnly(2026, 5, 11);
 
@@ -4497,6 +4499,35 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         Assert.Equal("no description", await StringScalarAsync("SELECT normalized_description FROM transactions ORDER BY created_at DESC LIMIT 1"));
         string literalIdentity = (await StringScalarAsync("SELECT identity_key FROM transactions ORDER BY created_at DESC LIMIT 1"))!;
         Assert.NotEqual(blankIdentity, literalIdentity);
+
+        var neverSpec = new FnbChequePdfFixture.FnbChequeStatementSpec(
+            start,
+            end,
+            end,
+            [new FnbChequePdfFixture.FnbChequeRowSpec("01 May", null, null, -10_000)]);
+        var neverReview = await PrepareAsync(session, neverEditedAccount, FnbChequePdfFixture.Build(neverSpec), start, end, "fnb_cheque_pdf");
+        var neverRow = Assert.Single(Rows(neverReview));
+        var neverKeep = await SendAsync(Patch(
+            $"{ReviewsPath}/{Summary(neverReview).GetProperty("id").GetGuid()}",
+            Json(new
+            {
+                expected_review_version = Version(neverReview),
+                decisions = new[]
+                {
+                    new { row_id = neverRow.GetProperty("row_id").GetGuid(), keep_without_description = true },
+                },
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, neverKeep.StatusCode);
+        var neverKept = await BodyAsync(neverKeep);
+        var neverCommit = await SendAsync(Post(
+            $"{ReviewsPath}/{Summary(neverReview).GetProperty("id").GetGuid()}/commit",
+            Json(CommitBody(neverKept)),
+            session: session));
+        Assert.Equal(HttpStatusCode.Created, neverCommit.StatusCode);
+        string neverIdentity = (await StringScalarAsync("SELECT identity_key FROM transactions ORDER BY created_at DESC LIMIT 1"))!;
+        Assert.Equal(blankIdentity, neverIdentity);
+        Assert.Equal(string.Empty, await StringScalarAsync("SELECT normalized_description FROM transactions ORDER BY created_at DESC LIMIT 1"));
     }
 
     [Fact]
@@ -4645,7 +4676,7 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
     [Fact]
     public async Task FnbChequeReadableCopyCanReplaceExistingCustomDescription()
     {
-        var (session, _) = await NewCustomerAsync();
+        var (session, customerId) = await NewCustomerAsync();
         var accountId = await CreateAccountAsync(session, "Cheque");
         var start = new DateOnly(2026, 4, 11);
         var end = new DateOnly(2026, 5, 11);
@@ -4671,6 +4702,15 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         var kept = await BodyAsync(keep);
         var firstCommit = await SendAsync(Post($"{ReviewsPath}/{Summary(first).GetProperty("id").GetGuid()}/commit", Json(CommitBody(kept)), session: session));
         Assert.Equal(HttpStatusCode.Created, firstCommit.StatusCode);
+        Guid existingTransactionId = Guid.Parse((await StringScalarAsync("SELECT id::text FROM transactions LIMIT 1"))!);
+        string categoryBefore = (await StringScalarAsync("SELECT category_id::text FROM transactions LIMIT 1"))!;
+        var tagResponse = await SendAsync(Post("/v1/finance/merchant-tags", Json(new { display_name = "Preserved tag" }), session: session));
+        Assert.Equal(HttpStatusCode.Created, tagResponse.StatusCode);
+        Guid tagId = (await BodyAsync(tagResponse)).GetProperty("id").GetGuid();
+        await ExecuteSqlAsync($"""
+            INSERT INTO transaction_merchant_tags (customer_id, transaction_id, merchant_tag_id, assigned_at)
+            VALUES ('{customerId}', '{existingTransactionId}', '{tagId}', NOW());
+            """);
         string oldIdentity = (await StringScalarAsync("SELECT identity_key FROM transactions LIMIT 1"))!;
         Assert.Equal("synthcard 01 may", await StringScalarAsync("SELECT normalized_description FROM transactions LIMIT 1"));
 
@@ -4712,6 +4752,8 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         Assert.Equal("synthetic readable now", await StringScalarAsync("SELECT normalized_description FROM transactions LIMIT 1"));
         Assert.Equal("false", await StringScalarAsync("SELECT description_unavailable::text FROM transactions LIMIT 1"));
         Assert.NotEqual(oldIdentity, (await StringScalarAsync("SELECT identity_key FROM transactions LIMIT 1"))!);
+        Assert.Equal(categoryBefore, await StringScalarAsync("SELECT category_id::text FROM transactions LIMIT 1"));
+        Assert.Equal(1L, await CountWhereAsync("transaction_merchant_tags", $"transaction_id = '{existingTransactionId}' AND merchant_tag_id = '{tagId}'"));
 
         var replay = await SendAsync(Post($"{ReviewsPath}/{secondId}/commit", Json(CommitBody(replaced)), session: session));
         Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
@@ -4745,6 +4787,367 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         Assert.Equal(1, Summary(second).GetProperty("possible_duplicate_count").GetInt32());
         var commit = await SendAsync(Post($"{ReviewsPath}/{Summary(second).GetProperty("id").GetGuid()}/commit", Json(CommitBody(second)), session: session));
         Assert.Equal(HttpStatusCode.Created, commit.StatusCode);
+        Assert.Equal(2L, await CountRowsAsync("transactions"));
+    }
+
+    [Fact]
+    public async Task FnbChequeReplacementRequiresMatchingProfileAndExactCandidate()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Cheque mixed");
+        var categories = await BodyAsync(await SendAsync(Get("/v1/finance/categories", session: session)));
+        Guid categoryId = categories.GetProperty("categories").EnumerateArray()
+            .First(item => item.GetProperty("display_name").GetString() == "Groceries")
+            .GetProperty("id").GetGuid();
+        Guid cardStatementId = Guid.NewGuid();
+        Guid chequeStatementId = Guid.NewGuid();
+        Guid cardTransactionId = Guid.NewGuid();
+        Guid chequeTransactionId = Guid.NewGuid();
+        await ExecuteSqlAsync($"""
+            INSERT INTO statement_imports (
+                id, customer_id, financial_account_id, source_type, statement_label,
+                statement_fingerprint, start_date, end_date, created_at, updated_at)
+            VALUES
+                ('{cardStatementId}', '{customerId}', '{accountId}', 'fnb_credit_card_pdf', 'Card seed',
+                 'seed-card-fingerprint', DATE '2026-04-11', DATE '2026-05-11', NOW(), NOW()),
+                ('{chequeStatementId}', '{customerId}', '{accountId}', 'fnb_cheque_pdf', 'Cheque seed',
+                 'seed-cheque-fingerprint', DATE '2026-04-11', DATE '2026-05-11', NOW(), NOW());
+            INSERT INTO transactions (
+                id, customer_id, financial_account_id, statement_import_id, transaction_date,
+                description, normalized_description, amount, category_id, source_type,
+                source_row_number, identity_key, occurrence_index, description_unavailable, created_at, updated_at)
+            VALUES
+                ('{cardTransactionId}', '{customerId}', '{accountId}', '{cardStatementId}', DATE '2026-05-01',
+                 'SYNTHCARD CARD 01 May', 'synthcard card 01 may', -100.00, '{categoryId}', 'fnb_credit_card_pdf',
+                 1, 'seed-card-identity', 1, TRUE, NOW(), NOW()),
+                ('{chequeTransactionId}', '{customerId}', '{accountId}', '{chequeStatementId}', DATE '2026-05-01',
+                 'SYNTHCARD CHEQUE 01 May', 'synthcard cheque 01 may', -100.00, '{categoryId}', 'fnb_cheque_pdf',
+                 1, 'seed-cheque-identity', 1, TRUE, NOW(), NOW());
+            """);
+
+        var start = new DateOnly(2026, 4, 11);
+        var end = new DateOnly(2026, 5, 11);
+        var spec = new FnbChequePdfFixture.FnbChequeStatementSpec(
+            start,
+            end,
+            end,
+            [new FnbChequePdfFixture.FnbChequeRowSpec("01 May", "Synthetic Readable Now", null, -10_000)]);
+        var review = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(spec), start, end, "fnb_cheque_pdf");
+        var reviewId = Summary(review).GetProperty("id").GetGuid();
+        var row = Assert.Single(Rows(review));
+        JsonElement[] candidates = row.GetProperty("near_candidates").EnumerateArray().ToArray();
+        JsonElement cardCandidate = candidates.Single(candidate =>
+            candidate.GetProperty("description").GetString() == "SYNTHCARD CARD 01 May");
+        JsonElement chequeCandidate = candidates.Single(candidate =>
+            candidate.GetProperty("description").GetString() == "SYNTHCARD CHEQUE 01 May");
+        Assert.DoesNotContain("ambiguous_description_match", cardCandidate.GetProperty("reasons").EnumerateArray().Select(item => item.GetString()));
+        Assert.Contains("ambiguous_description_match", chequeCandidate.GetProperty("reasons").EnumerateArray().Select(item => item.GetString()));
+
+        var wrong = await SendAsync(Patch(
+            $"{ReviewsPath}/{reviewId}",
+            Json(new
+            {
+                expected_review_version = Version(review),
+                decisions = new[]
+                {
+                    new
+                    {
+                        row_id = row.GetProperty("row_id").GetGuid(),
+                        replace_existing_description = true,
+                        replace_transaction_id = cardCandidate.GetProperty("candidate_id").GetGuid(),
+                    },
+                },
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, wrong.StatusCode);
+        Assert.Equal("invalid_request", await ErrorKindAsync(wrong));
+        Assert.Equal("SYNTHCARD CARD 01 May", await StringScalarAsync($"SELECT description FROM transactions WHERE id = '{cardTransactionId}'"));
+        var afterWrong = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+        Assert.Equal(JsonValueKind.Null, Assert.Single(Rows(afterWrong)).GetProperty("replace_transaction_id").ValueKind);
+
+        var correct = await SendAsync(Patch(
+            $"{ReviewsPath}/{reviewId}",
+            Json(new
+            {
+                expected_review_version = Version(review),
+                decisions = new[]
+                {
+                    new
+                    {
+                        row_id = row.GetProperty("row_id").GetGuid(),
+                        replace_existing_description = true,
+                        replace_transaction_id = chequeCandidate.GetProperty("candidate_id").GetGuid(),
+                    },
+                },
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, correct.StatusCode);
+        var replaced = await BodyAsync(correct);
+        var commit = await SendAsync(Post($"{ReviewsPath}/{reviewId}/commit", Json(CommitBody(replaced)), session: session));
+        Assert.Equal(HttpStatusCode.Created, commit.StatusCode);
+        Assert.Equal(2L, await CountRowsAsync("transactions"));
+        Assert.Equal("SYNTHCARD CARD 01 May", await StringScalarAsync($"SELECT description FROM transactions WHERE id = '{cardTransactionId}'"));
+        Assert.Equal("true", await StringScalarAsync($"SELECT description_unavailable::text FROM transactions WHERE id = '{cardTransactionId}'"));
+        Assert.Equal("Synthetic Readable Now", await StringScalarAsync($"SELECT description FROM transactions WHERE id = '{chequeTransactionId}'"));
+        Assert.Equal("false", await StringScalarAsync($"SELECT description_unavailable::text FROM transactions WHERE id = '{chequeTransactionId}'"));
+    }
+
+    [Fact]
+    public async Task RefreshClearsReplacementAfterTargetDeletion()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Cheque refresh deleted");
+        var start = new DateOnly(2026, 4, 11);
+        var end = new DateOnly(2026, 5, 11);
+        var firstSpec = new FnbChequePdfFixture.FnbChequeStatementSpec(
+            start,
+            end,
+            end,
+            [new FnbChequePdfFixture.FnbChequeRowSpec("01 May", null, null, -10_000)]);
+        var first = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(firstSpec), start, end, "fnb_cheque_pdf");
+        var firstId = Summary(first).GetProperty("id").GetGuid();
+        var firstRow = Assert.Single(Rows(first));
+        var keep = await SendAsync(Patch(
+            $"{ReviewsPath}/{firstId}",
+            Json(new
+            {
+                expected_review_version = Version(first),
+                decisions = new[]
+                {
+                    new { row_id = firstRow.GetProperty("row_id").GetGuid(), keep_without_description = true },
+                },
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
+        var kept = await BodyAsync(keep);
+        var firstCommit = await SendAsync(Post($"{ReviewsPath}/{firstId}/commit", Json(CommitBody(kept)), session: session));
+        Assert.Equal(HttpStatusCode.Created, firstCommit.StatusCode);
+        Guid targetId = Guid.Parse((await StringScalarAsync("SELECT id::text FROM transactions LIMIT 1"))!);
+
+        var secondSpec = new FnbChequePdfFixture.FnbChequeStatementSpec(
+            start,
+            end,
+            end,
+            [new FnbChequePdfFixture.FnbChequeRowSpec("01 May", "Synthetic Readable Now", null, -10_000)]);
+        var second = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(secondSpec), start, end, "fnb_cheque_pdf");
+        var secondId = Summary(second).GetProperty("id").GetGuid();
+        var secondRow = Assert.Single(Rows(second));
+        var select = await SendAsync(Patch(
+            $"{ReviewsPath}/{secondId}",
+            Json(new
+            {
+                expected_review_version = Version(second),
+                decisions = new[]
+                {
+                    new
+                    {
+                        row_id = secondRow.GetProperty("row_id").GetGuid(),
+                        replace_existing_description = true,
+                        replace_transaction_id = targetId,
+                    },
+                },
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, select.StatusCode);
+        var selected = await BodyAsync(select);
+        await ExecuteSqlAsync($"DELETE FROM transactions WHERE id = '{targetId}'");
+
+        var refresh = await SendAsync(Post(
+            $"{ReviewsPath}/{secondId}/refresh",
+            Json(new { expected_review_version = selected.GetProperty("version").GetInt32() }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, refresh.StatusCode);
+        var refreshed = await BodyAsync(refresh);
+        Assert.Equal(0, refreshed.GetProperty("ambiguous_match_pending_count").GetInt32());
+        var reread = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{secondId}", session: session)));
+        var refreshedRow = Assert.Single(Rows(reread));
+        Assert.Equal(JsonValueKind.Null, refreshedRow.GetProperty("replace_transaction_id").ValueKind);
+        var commit = await SendAsync(Post($"{ReviewsPath}/{secondId}/commit", Json(CommitBody(refreshed)), session: session));
+        Assert.Equal(HttpStatusCode.Created, commit.StatusCode);
+        Assert.Equal(1L, await CountRowsAsync("transactions"));
+    }
+
+    [Fact]
+    public async Task RefreshClearsReplacementAfterCompetingReplacement()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Cheque refresh competing");
+        var start = new DateOnly(2026, 4, 11);
+        var end = new DateOnly(2026, 5, 11);
+        var firstSpec = new FnbChequePdfFixture.FnbChequeStatementSpec(
+            start,
+            end,
+            end,
+            [new FnbChequePdfFixture.FnbChequeRowSpec("01 May", null, null, -10_000)]);
+        var first = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(firstSpec), start, end, "fnb_cheque_pdf");
+        var firstId = Summary(first).GetProperty("id").GetGuid();
+        var firstRow = Assert.Single(Rows(first));
+        var keep = await SendAsync(Patch(
+            $"{ReviewsPath}/{firstId}",
+            Json(new
+            {
+                expected_review_version = Version(first),
+                decisions = new[]
+                {
+                    new { row_id = firstRow.GetProperty("row_id").GetGuid(), keep_without_description = true },
+                },
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
+        var kept = await BodyAsync(keep);
+        var firstCommit = await SendAsync(Post($"{ReviewsPath}/{firstId}/commit", Json(CommitBody(kept)), session: session));
+        Assert.Equal(HttpStatusCode.Created, firstCommit.StatusCode);
+        Guid targetId = Guid.Parse((await StringScalarAsync("SELECT id::text FROM transactions LIMIT 1"))!);
+
+        var readableSpec = new FnbChequePdfFixture.FnbChequeStatementSpec(
+            start,
+            end,
+            end,
+            [new FnbChequePdfFixture.FnbChequeRowSpec("01 May", "Synthetic Readable Now", null, -10_000)]);
+        var reviewA = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(readableSpec), start, end, "fnb_cheque_pdf");
+        var reviewB = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(readableSpec), start, end, "fnb_cheque_pdf");
+        var idA = Summary(reviewA).GetProperty("id").GetGuid();
+        var idB = Summary(reviewB).GetProperty("id").GetGuid();
+        var rowA = Assert.Single(Rows(reviewA));
+        var rowB = Assert.Single(Rows(reviewB));
+        var selectA = await SendAsync(Patch(
+            $"{ReviewsPath}/{idA}",
+            Json(new
+            {
+                expected_review_version = Version(reviewA),
+                decisions = new[]
+                {
+                    new
+                    {
+                        row_id = rowA.GetProperty("row_id").GetGuid(),
+                        replace_existing_description = true,
+                        replace_transaction_id = targetId,
+                    },
+                },
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, selectA.StatusCode);
+        var selectedA = await BodyAsync(selectA);
+        var selectB = await SendAsync(Patch(
+            $"{ReviewsPath}/{idB}",
+            Json(new
+            {
+                expected_review_version = Version(reviewB),
+                decisions = new[]
+                {
+                    new
+                    {
+                        row_id = rowB.GetProperty("row_id").GetGuid(),
+                        replace_existing_description = true,
+                        replace_transaction_id = targetId,
+                    },
+                },
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, selectB.StatusCode);
+        var selectedB = await BodyAsync(selectB);
+        var commitA = await SendAsync(Post($"{ReviewsPath}/{idA}/commit", Json(CommitBody(selectedA)), session: session));
+        Assert.Equal(HttpStatusCode.Created, commitA.StatusCode);
+        Assert.Equal("Synthetic Readable Now", await StringScalarAsync($"SELECT description FROM transactions WHERE id = '{targetId}'"));
+
+        var refreshB = await SendAsync(Post(
+            $"{ReviewsPath}/{idB}/refresh",
+            Json(new { expected_review_version = selectedB.GetProperty("version").GetInt32() }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, refreshB.StatusCode);
+        var refreshedB = await BodyAsync(refreshB);
+        Assert.Equal(0, refreshedB.GetProperty("ambiguous_match_pending_count").GetInt32());
+        var rereadB = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{idB}", session: session)));
+        var rowBAfter = Assert.Single(Rows(rereadB));
+        Assert.Equal(JsonValueKind.Null, rowBAfter.GetProperty("replace_transaction_id").ValueKind);
+        Assert.Equal("suppressed", rowBAfter.GetProperty("duplicate_state").GetString());
+        Assert.Equal("Synthetic Readable Now", await StringScalarAsync($"SELECT description FROM transactions WHERE id = '{targetId}'"));
+        Assert.Equal(1L, await CountRowsAsync("transactions"));
+    }
+
+    [Fact]
+    public async Task UpgradedOldFnbReviewRequiresReclassificationBeforeCommitAndReplaysReceipt()
+    {
+        var (session, _) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Cheque upgrade");
+        var start = new DateOnly(2026, 4, 11);
+        var end = new DateOnly(2026, 5, 11);
+        var firstSpec = new FnbChequePdfFixture.FnbChequeStatementSpec(
+            start,
+            end,
+            end,
+            [new FnbChequePdfFixture.FnbChequeRowSpec("01 May", null, "SYNTHCARD 01 May", -10_000)]);
+        var first = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(firstSpec), start, end, "fnb_cheque_pdf");
+        var firstId = Summary(first).GetProperty("id").GetGuid();
+        var firstRow = Assert.Single(Rows(first));
+        var keep = await SendAsync(Patch(
+            $"{ReviewsPath}/{firstId}",
+            Json(new
+            {
+                expected_review_version = Version(first),
+                decisions = new[]
+                {
+                    new { row_id = firstRow.GetProperty("row_id").GetGuid(), keep_without_description = true },
+                },
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
+        var kept = await BodyAsync(keep);
+        var firstCommit = await SendAsync(Post($"{ReviewsPath}/{firstId}/commit", Json(CommitBody(kept)), session: session));
+        Assert.Equal(HttpStatusCode.Created, firstCommit.StatusCode);
+
+        var secondSpec = new FnbChequePdfFixture.FnbChequeStatementSpec(
+            start,
+            end,
+            end,
+            [new FnbChequePdfFixture.FnbChequeRowSpec("01 May", "Synthetic Readable Now", null, -10_000)]);
+        var second = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(secondSpec), start, end, "fnb_cheque_pdf");
+        var secondId = Summary(second).GetProperty("id").GetGuid();
+        var secondRow = Assert.Single(Rows(second));
+        await ExecuteSqlAsync($"""
+            UPDATE import_review_rows
+            SET near_candidates = '[]'::jsonb,
+                near_candidate_total = 0,
+                duplicate_reasons = '[]'::jsonb
+            WHERE row_id = '{secondRow.GetProperty("row_id").GetGuid()}';
+            UPDATE import_reviews
+            SET possible_duplicate_count = 0
+            WHERE id = '{secondId}';
+            """);
+        await using (var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(TestEnvironment.RequireTestDatabaseUrl()))
+        {
+            await PersistenceTestSupport.ExecuteAsync(connection, FnbAmbiguityUpgradeSql.UpgradeSql);
+        }
+
+        var upgraded = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{secondId}", session: session)));
+        var upgradedRow = Assert.Single(Rows(upgraded));
+        Assert.Contains("ambiguous_description_match", upgradedRow.GetProperty("duplicate_reasons").EnumerateArray().Select(item => item.GetString()));
+        Assert.Equal(1, upgraded.GetProperty("summary").GetProperty("ambiguous_match_pending_count").GetInt32());
+        var blocked = await SendAsync(Post($"{ReviewsPath}/{secondId}/commit", Json(CommitBody(upgraded)), session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, blocked.StatusCode);
+        Assert.Equal("duplicate_decision_required", await ErrorKindAsync(blocked));
+        Assert.Equal(1L, await CountRowsAsync("transactions"));
+        Assert.Equal(1L, await CountRowsAsync("statement_imports"));
+
+        var includeResponse = await SendAsync(Patch(
+            $"{ReviewsPath}/{secondId}",
+            Json(new
+            {
+                expected_review_version = upgraded.GetProperty("summary").GetProperty("version").GetInt32(),
+                decisions = new[]
+                {
+                    new { row_id = upgradedRow.GetProperty("row_id").GetGuid(), @override = true },
+                },
+            }),
+            session: session));
+        Assert.Equal(HttpStatusCode.OK, includeResponse.StatusCode);
+        var included = await BodyAsync(includeResponse);
+        var commit = await SendAsync(Post($"{ReviewsPath}/{secondId}/commit", Json(CommitBody(included)), session: session));
+        Assert.Equal(HttpStatusCode.Created, commit.StatusCode);
+        Assert.Equal(2L, await CountRowsAsync("transactions"));
+        var replay = await SendAsync(Post($"{ReviewsPath}/{secondId}/commit", Json(CommitBody(included)), session: session));
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.True((await BodyAsync(replay)).GetProperty("replayed").GetBoolean());
         Assert.Equal(2L, await CountRowsAsync("transactions"));
     }
 }

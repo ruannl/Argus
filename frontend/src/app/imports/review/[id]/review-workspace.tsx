@@ -119,14 +119,13 @@ function ambiguousMatchPending(row: ImportReviewRow): boolean {
   );
 }
 
-function replacementCandidate(row: ImportReviewRow): ImportNearCandidate | null {
-  return (
-    row.near_candidates.find(
-      (candidate) =>
-        candidate.source === "existing" &&
-        candidate.existing_description_unavailable === true &&
-        candidate.description !== row.description,
-    ) ?? null
+function replacementCandidates(row: ImportReviewRow): ImportNearCandidate[] {
+  return row.near_candidates.filter(
+    (candidate) =>
+      candidate.source === "existing" &&
+      candidate.existing_description_unavailable === true &&
+      candidate.reasons.includes("ambiguous_description_match") &&
+      candidate.description !== row.description,
   );
 }
 
@@ -2205,19 +2204,28 @@ export default function ReviewWorkspace({
                                         ? "Included as distinct"
                                         : "Include as distinct"}
                                     </button>
-                                    {replacementCandidate(row) ? (
+                                    {replacementCandidates(row).length === 1 ? (
                                       <button
                                         className="rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink"
                                         disabled={busy || row.skip}
                                         onClick={() =>
                                           replaceExistingDescription(
                                             row,
-                                            replacementCandidate(row)!,
+                                            replacementCandidates(row)[0],
                                           )
                                         }
                                         type="button"
                                       >
                                         Replace existing description
+                                      </button>
+                                    ) : replacementCandidates(row).length > 1 ? (
+                                      <button
+                                        className="rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink"
+                                        disabled={busy || row.skip}
+                                        onClick={() => setExpandedRowId(row.row_id)}
+                                        type="button"
+                                      >
+                                        Choose replacement target
                                       </button>
                                     ) : null}
                                   </>
@@ -2643,13 +2651,30 @@ export default function ReviewWorkspace({
                                             ? "The existing transaction will receive this row's description when you commit; this row will not be imported separately."
                                             : "The existing transaction had no readable extracted description. Choose Skip row, Include as distinct, or Replace existing description before committing."}
                                         </p>
-                                        {replacementCandidate(row) ? (
-                                          <p className="mt-2 text-xs text-muted">
-                                            Existing description: “
-                                            {replacementCandidate(row)!.description}”{" · "}New
-                                            description: “{row.description}”
-                                          </p>
-                                        ) : null}
+                                        {replacementCandidates(row).map((candidate) => (
+                                          <div
+                                            className="mt-2 rounded-lg border border-line bg-page p-2 text-xs text-muted"
+                                            key={candidate.candidate_id}
+                                          >
+                                            <p>
+                                              Existing description: “{candidate.description}” · New
+                                              description: “{row.description}”
+                                            </p>
+                                            {!row.replace_transaction_id ? (
+                                              <button
+                                                aria-label={`Replace existing description ${candidate.description}`}
+                                                className="mt-2 rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
+                                                disabled={busy || row.skip}
+                                                onClick={() =>
+                                                  replaceExistingDescription(row, candidate)
+                                                }
+                                                type="button"
+                                              >
+                                                Replace this existing description
+                                              </button>
+                                            ) : null}
+                                          </div>
+                                        ))}
                                       </>
                                     ) : null}
                                     {row.matching_import_ids.length > 0 ? (

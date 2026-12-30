@@ -173,7 +173,10 @@ grants the runtime `UPDATE` on the transaction description, normalized
 description, identity, occurrence and description-unavailable columns needed for
 an explicit customer-approved replacement of an existing transaction's custom
 description, plus `replace_transaction_id` on review rows. The transaction
-attributes remain protected by the same customer RLS policy.
+attributes remain protected by the same customer RLS policy. Migration 0025 is
+data-only: it conservatively marks pre-existing FNB PDF transaction descriptions
+as unavailable and reclassifies still-prepared FNB PDF reviews (adding missing
+same-profile near matches and ambiguity markers) without changing table grants.
 
 Two no-argument owner-owned `SECURITY DEFINER` functions perform the existing
 cleanup duties:

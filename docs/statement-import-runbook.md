@@ -137,12 +137,19 @@ with an unavailable description on either side is flagged as an uncertain match
 even when the first copy had secondary text. Both FNB PDF profiles block commit
 on such a match until the customer chooses to skip the incoming row, import it
 as a distinct transaction, or replace the existing transaction's custom
-description with the readable incoming description. Replacement updates the
-existing transaction description, matching text, source-description uncertainty
-and identity without importing a second transaction and without changing its
-category or tags. Readable near matches remain advisory warnings, distinct
-repeated rows still require a within-file group decision, and other formats keep
-their existing near-match policy.
+description with the readable incoming description. The replacement choice is
+bound to one exact same-profile candidate; when several existing records qualify
+the review requires an explicit target choice, and server validation checks the
+selected transaction's profile, customer, account and unavailable-description
+state before updating. Replacement updates the existing transaction description,
+matching text, source-description uncertainty and identity without importing a
+second transaction and without changing its category or tags. Readable near
+matches remain advisory warnings, distinct repeated rows still require a
+within-file group decision, and other formats keep their existing near-match
+policy. Migration 0025 treats pre-existing FNB PDF transaction provenance
+conservatively as description-unavailable and reclassifies still-prepared FNB
+reviews (adding missing same-profile near candidates and ambiguity markers), so
+an upgraded review blocks commit until the decision is resolved.
 
 ### Standard Bank PDF extraction
 
@@ -814,10 +821,11 @@ review is separate.
 
 Opt-in private specimen checks run only when `ARGUS_PRIVATE_FNB_CARD_PDF_DIR` or
 `ARGUS_PRIVATE_FNB_CHEQUE_PDF_DIR` points at an authorized private folder. They
-publish only pass/fail and row counts. Row-by-row date/amount sequence comparison
-requires an authorized expected sequence and is marked `NOT RUN` when that
-material or the required specimen is absent; aggregate checks alone do not claim
-sequence accuracy.
+publish only pass/fail and row counts. The cheque check requires the 75-row,
+77-row and 111-row specimens; the 77/111 rows alone do not satisfy the accepted
+75-row evidence. Per-specimen date/amount sequence comparison requires an
+authorized expected sequence and is marked `NOT RUN` when that material is
+absent; aggregate checks alone do not claim sequence accuracy.
 
 `413 file_too_large`; `415 unsupported_format`; `400 invalid_request`,
 `unsupported_encoding`, `unsafe_archive`, `encrypted_pdf`, `text_pdf_required`,
