@@ -30,7 +30,8 @@ public static class FnbChequePdfFixture
         DateOnly StatementDate,
         IReadOnlyList<FnbChequeRowSpec> Rows,
         bool Stamped = false,
-        string Variant = "valid");
+        string Variant = "valid",
+        bool SeparateClosingPage = false);
 
     public static FnbChequeStatementSpec DecemberSpec(bool stamped = false) =>
         BuildSpec(
@@ -59,6 +60,19 @@ public static class FnbChequePdfFixture
             debitCount: 107,
             stamped);
 
+    public static FnbChequeStatementSpec AugustSpec(bool stamped = false)
+    {
+        FnbChequeStatementSpec spec = BuildSpec(
+            new DateOnly(2026, 7, 11),
+            new DateOnly(2026, 8, 11),
+            new DateOnly(2026, 8, 11),
+            creditCount: 16,
+            debitCount: 119,
+            stamped);
+
+        return spec with { SeparateClosingPage = true };
+    }
+
     public static byte[] BuildDecemberLike(string variant = "valid") =>
         Build(DecemberSpec() with { Variant = variant });
 
@@ -67,6 +81,9 @@ public static class FnbChequePdfFixture
 
     public static byte[] BuildJuneLike(string variant = "valid") =>
         Build(JuneSpec() with { Variant = variant });
+
+    public static byte[] BuildAugustLike(string variant = "valid") =>
+        Build(AugustSpec() with { Variant = variant });
 
     private static FnbChequeStatementSpec BuildSpec(DateOnly periodStart,
                                                     DateOnly periodEnd,
@@ -185,7 +202,8 @@ public static class FnbChequePdfFixture
         int page2Count = Math.Min(60, remainingAfterPage1);
         int page3Count = remainingAfterPage1 - page2Count;
         int transactionPages = page3Count > 0 ? 3 : 2;
-        int totalPages = 3;
+        bool separateClosingPage = spec.SeparateClosingPage;
+        int totalPages = separateClosingPage ? transactionPages + 1 : 3;
 
         long printedCreditCents = spec.Rows.Where(row => row.AmountCents > 0).Sum(row => row.AmountCents);
         long printedDebitCents = spec.Rows.Where(row => row.AmountCents < 0).Sum(row => -row.AmountCents);
@@ -252,8 +270,9 @@ public static class FnbChequePdfFixture
                 int startIndex = pageNumber == 2 ? page1Count : page1Count + page2Count;
                 int pageRowCount = pageNumber == 2 ? page2Count : (pageNumber == 3 ? page3Count : 0);
                 bool hasRows = pageRowCount > 0 && pageNumber <= transactionPages;
-                bool hasClosing = hasRows && pageNumber == transactionPages && !missingTransactions;
-                bool legalOnly = !hasRows && !(pageNumber == 2 && pageOneHasClosing);
+                bool closingPage = separateClosingPage && pageNumber == totalPages;
+                bool hasClosing = !separateClosingPage && hasRows && pageNumber == transactionPages && !missingTransactions;
+                bool legalOnly = !hasRows && !closingPage && !(pageNumber == 2 && pageOneHasClosing);
                 if (hasRows)
                 {
                     double headingY = pageNumber == 2 ? 821.8 : 732.0;
@@ -295,6 +314,24 @@ public static class FnbChequePdfFixture
                                 page.Add(legal with { Y = closingY - 80 - (700 - legal.Y) * 2 });
                             }
                         }
+                    }
+                }
+                else if (closingPage)
+                {
+                    double closingY = 820.0;
+                    if (!missingClosing)
+                    {
+                        AddClosingAndTurnover(
+                            page,
+                            closingY,
+                            printedCreditCount,
+                            printedCreditCents,
+                            printedDebitCount,
+                            printedDebitCents);
+                    }
+                    foreach (PdfText legal in legalText)
+                    {
+                        page.Add(legal with { Y = closingY - 78 - (700 - legal.Y) * 2 });
                     }
                 }
                 else if (legalOnly)

@@ -115,6 +115,36 @@ public sealed class FnbChequePdfTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void ClosingAndTurnoverOnHeaderlessContinuationPageParses()
+    {
+        ParsedStatement result = FnbChequePdfParser.Parse(FnbChequePdfFixture.BuildAugustLike(), null, null);
+
+        Assert.Equal(StatementFormat.FnbChequePdf, result.Format);
+        Assert.Equal(new DateOnly(2026, 7, 11), result.ProposedStartDate);
+        Assert.Equal(new DateOnly(2026, 8, 11), result.ProposedEndDate);
+        Assert.Equal(135, result.Rows.Count);
+        Assert.Equal(16, result.Rows.Count(row => row.AmountCents > 0));
+        Assert.Equal(119, result.Rows.Count(row => row.AmountCents < 0));
+        Assert.Contains(result.Rows, row => row.SourcePage == 1);
+        Assert.Contains(result.Rows, row => row.SourcePage == 2);
+        Assert.Contains(result.Rows, row => row.SourcePage == 3);
+        Assert.DoesNotContain(result.Rows, row => row.SourcePage == 4);
+        Assert.DoesNotContain(result.Rows, row => row.Description.Contains("Prime Lending Rate", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(result.Rows, row => row.Description.Contains("contact us", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(result.Rows, row => row.Description.Contains("Closing Balance", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(result.Rows, row => row.Description.Contains("Turnover", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void HeaderlessContinuationPageWithoutClosingBalanceIsRefused()
+    {
+        var exception = Assert.Throws<StatementRejectedException>(() =>
+            FnbChequePdfParser.Parse(FnbChequePdfFixture.BuildAugustLike("missing-closing"), null, null));
+
+        Assert.Equal(ParserReasons.UnsupportedLayout, exception.Reason);
+    }
+
+    [Fact]
     public void PrintedPeriodIsProposedAndCoverageMismatchesRemainValidationErrors()
     {
         var spec = new FnbChequePdfFixture.FnbChequeStatementSpec(
@@ -247,6 +277,7 @@ public sealed class FnbChequePdfTests(ITestOutputHelper output)
         bool saw75 = false;
         bool saw77 = false;
         bool saw111 = false;
+        bool saw135 = false;
         foreach (string path in Directory.GetFiles(folder, "*.pdf"))
         {
             try
@@ -285,6 +316,16 @@ public sealed class FnbChequePdfTests(ITestOutputHelper output)
                     Assert.Contains(result.Rows, row => row.SourcePage == 2);
                     Assert.Contains(result.Rows, row => row.SourcePage == 3);
                 }
+                else if (result.Rows.Count == 135)
+                {
+                    saw135 = true;
+                    Assert.Equal(16, result.Rows.Count(row => row.AmountCents > 0));
+                    Assert.Equal(119, result.Rows.Count(row => row.AmountCents < 0));
+                    Assert.Contains(result.Rows, row => row.SourcePage == 1);
+                    Assert.Contains(result.Rows, row => row.SourcePage == 2);
+                    Assert.Contains(result.Rows, row => row.SourcePage == 3);
+                    Assert.DoesNotContain(result.Rows, row => row.SourcePage == 4);
+                }
                 else
                 {
                     Assert.Fail("a private cheque-account statement produced an unexpected row count");
@@ -301,6 +342,7 @@ public sealed class FnbChequePdfTests(ITestOutputHelper output)
         Assert.True(saw77, "expected the 77-row private cheque-account specimen");
         Assert.True(saw111, "expected the 111-row private cheque-account specimen");
         Assert.True(parsed >= 3, "expected all three supported private cheque-account statements");
-        _output.WriteLine("PASS: private cheque aggregate checks passed for the 75-row, 77-row and 111-row specimens; per-specimen date/amount sequence comparison NOT RUN (no authorized expected sequences supplied).");
+        _output.WriteLine(
+            $"PASS: private cheque aggregate checks passed for the 75-row, 77-row and 111-row specimens{(saw135 ? " plus the 135-row continuation-page specimen" : string.Empty)}; per-specimen date/amount sequence comparison NOT RUN (no authorized expected sequences supplied).");
     }
 }

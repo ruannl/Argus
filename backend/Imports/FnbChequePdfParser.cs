@@ -196,10 +196,17 @@ public static class FnbChequePdfParser
             }
             if (!hasTable)
             {
-                throw new StatementRejectedException(ParserReasons.UnsupportedLayout);
+                // A statement can put Closing Balance and the turnover summary
+                // on a continuation page without repeating the table heading.
+                // Reject any other headerless page, and reject transaction rows
+                // on it below, rather than accepting arbitrary content.
+                if (!lines.Any(IsClosingBalanceLine))
+                {
+                    throw new StatementRejectedException(ParserReasons.UnsupportedLayout);
+                }
             }
 
-            ParseTransactionPage(lines, page.Number, pageCount, summary, start, end, state);
+            ParseTransactionPage(lines, page.Number, pageCount, summary, start, end, state, headerExpected: hasTable);
         }
 
         if (summary is null ||
@@ -297,9 +304,10 @@ public static class FnbChequePdfParser
                                              StatementSummary summary,
                                              DateOnly? start,
                                              DateOnly? end,
-                                             TransactionState state)
+                                             TransactionState state,
+                                             bool headerExpected = true)
     {
-        double bodyTop = ValidateTransactionHeader(lines);
+        double bodyTop = headerExpected ? ValidateTransactionHeader(lines) : double.PositiveInfinity;
 
         foreach (PdfLine line in lines)
         {
@@ -328,13 +336,15 @@ public static class FnbChequePdfParser
             {
                 if (hasLeftDate)
                 {
+                    if (!headerExpected)
+                    {
+                        throw new StatementRejectedException(ParserReasons.UnsupportedLayout);
+                    }
                     ProcessTransactionRow(tokens, dateTokens, line, pageNumber, summary, start, end, state);
                     continue;
                 }
 
-                string text = StatementText.CollapseWhitespace(line.Text);
-                if (text.StartsWith("Closing Balance", StringComparison.OrdinalIgnoreCase) &&
-                    ValidateClosingBalanceLine(tokens))
+                if (IsClosingBalanceLine(line))
                 {
                     state.ClosingSeen = true;
                     continue;
@@ -486,6 +496,10 @@ public static class FnbChequePdfParser
             throw new StatementRejectedException(ParserReasons.ProcessingLimit);
         }
     }
+
+    private static bool IsClosingBalanceLine(PdfLine line) =>
+        StatementText.CollapseWhitespace(line.Text).StartsWith("Closing Balance", StringComparison.OrdinalIgnoreCase) &&
+        ValidateClosingBalanceLine(line.Words);
 
     private static bool ValidateClosingBalanceLine(IReadOnlyList<PdfWord> tokens)
     {

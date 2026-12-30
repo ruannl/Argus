@@ -31,7 +31,7 @@ acceptance and publication remain separate decisions.
 | FNB ZIP           | Exactly one root-level `.csv` entry                                                                          | No nested paths, directories, extra entries, traversal, or expansion beyond 10 MB.                                                                                                                                                                                                                                                                                                      |
 | Standard Bank PDF | Standard Bank 612x792 text statement with the one approved masthead asset and the documented metadata/table/postamble forms | AES-256 V5/R6 with an empty user password is accepted, including the originals' disabled text-copy bit; no owner password is supplied. Exactly one approved fixed masthead image per page; other images and layouts reject. Balances, available balance and summary values are ignored and never stored. No OCR or arbitrary Standard Bank layouts. |
 | FNB Private Wealth Credit Card PDF | Supplied 595.2x841.92 text layout: summary page plus transaction pages with card groups, Straight Facility and Budget Facility columns, and a printed statement date | Straight Facility activity only; any non-zero Budget Facility amount refuses as `budget_facility_unsupported`. Card dates resolve against the printed statement date; no coverage period is proposed, so the customer confirms coverage. A transaction before the confirmed start keeps its true date with a `date_before_coverage` warning; a transaction after the end remains `date_outside_period`. Missing primary descriptions are flagged `description_unavailable` and need an optional customer description, an explicit keep-without-description decision, or a skip before commit. Card/account identifiers and metadata are never returned, stored or logged. No OCR, card-by-card splitting, or other card layouts. |
-| FNB Fusion Private Wealth Cheque PDF | Supplied 595.2x841.92 text layout with and without the FNB verification stamp: summary page, posted transaction table across pages, closing/turnover footer and optional legal-only pages | Posted dates come from the transaction row and resolve against the printed statement date; the printed statement period is proposed for confirmation. Rows outside customer-confirmed coverage remain `date_outside_period`. Printed credit/debit turnover counts and sums must equal the extracted rows. Balances, accrued charge columns, summaries, stamps and legal text are never transactions. Missing primary descriptions are flagged `description_unavailable` and need an optional customer description, an explicit keep-without-description decision, or a skip before commit. Account, personal, stamp and verification-reference metadata are never returned, stored or logged. No OCR or other FNB layouts. |
+| FNB Fusion Private Wealth Cheque PDF | Supplied 595.2x841.92 text layout with and without the FNB verification stamp: summary page, posted transaction table across pages, closing/turnover footer or continuation page and optional legal-only pages | Posted dates come from the transaction row and resolve against the printed statement date; the printed statement period is proposed for confirmation. Rows outside customer-confirmed coverage remain `date_outside_period`. Printed credit/debit turnover counts and sums must equal the extracted rows. Balances, accrued charge columns, summaries, stamps and legal text are never transactions. Missing primary descriptions are flagged `description_unavailable` and need an optional customer description, an explicit keep-without-description decision, or a skip before commit. Account, personal, stamp and verification-reference metadata are never returned, stored or logged. No OCR or other FNB layouts. |
 | Generic CSV       | Customer-confirmed header line, delimiter, columns, date format, decimal/thousands separators, and sign mode | Columns are addressed by zero-based index. Mapping and coverage changes require a new review. The FNB preamble shape is excluded independently of the selected delimiter, including quoted metadata labels; a header line inside it is rejected. A boundary requires a recognized transaction header or an explicit FNB title, so ordinary description-first data is not misclassified. |
 
 ### FNB Private Wealth Credit Card PDF extraction
@@ -85,8 +85,10 @@ flows keep their existing empty-description warning behavior.
 ### FNB Fusion Private Wealth Cheque PDF extraction
 
 The cheque-account profile requires the selectable text layer and the supplied
-three-page FNB Fusion text layout, with or without the FNB verification stamp.
-Every page's printed `Page N of M` marker must match the document, and the
+FNB Fusion text layout, with or without the FNB verification stamp. Closing
+Balance and the turnover summary may appear at the bottom of the last table
+page or on a continuation page that does not repeat the table heading. Every
+page's printed `Page N of M` marker must match the document, and the
 product title, printed statement period, statement date and summary anchors
 must be present. The parser accepts both stamped and unstamped copies as bank
 statement inputs; the stamp adds no authenticity, ownership or transaction
@@ -109,8 +111,10 @@ turnover labels, stamps and legal text are never transactions, and balances are
 not imported or reconciled.
 
 Every page marked by the document must be present, and a table page cannot start
-after the closing/turnover footer or appear as legal-only text. The parser
-compares the extracted credit and debit row counts and exact cent totals with
+after the closing/turnover footer or appear as legal-only text. A continuation
+page without table headings is accepted only when it has a valid Closing
+Balance line and no transaction rows before it; after the turnover summary it
+may carry legal text. The parser compares the extracted credit and debit row counts and exact cent totals with
 the printed `No. Credit Transactions` and `No. Debit Transactions` turnover
 figures. Missing pages, malformed dates or amounts, unexplained table lines,
 turnover mismatches and unsupported layouts refuse as `unsupported_layout`
@@ -829,7 +833,8 @@ Opt-in private specimen checks run only when `ARGUS_PRIVATE_FNB_CARD_PDF_DIR` or
 `ARGUS_PRIVATE_FNB_CHEQUE_PDF_DIR` points at an authorized private folder. They
 publish only pass/fail and row counts. The cheque check requires the 75-row,
 77-row and 111-row specimens; the 77/111 rows alone do not satisfy the accepted
-75-row evidence. Per-specimen date/amount sequence comparison requires an
+75-row evidence, and it also accepts a 135-row continuation-page specimen when
+present. Per-specimen date/amount sequence comparison requires an
 authorized expected sequence and is marked `NOT RUN` when that material is
 absent; aggregate checks alone do not claim sequence accuracy.
 
