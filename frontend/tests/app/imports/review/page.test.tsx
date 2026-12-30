@@ -3900,6 +3900,7 @@ describe("import review page", () => {
           similarity: 0.2,
           reasons: ["near_match", "ambiguous_description_match"],
           existing_description_unavailable: true,
+          existing_description_replaceable: true,
         },
       ],
       near_candidate_total: 1,
@@ -4007,7 +4008,7 @@ describe("import review page", () => {
         undefined,
       ),
     );
-    expect(screen.getByText("Replaces existing description")).toBeInTheDocument();
+    expect(screen.getByText(/Replaces existing description/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Commit import" })).toBeEnabled();
   });
 
@@ -4028,6 +4029,7 @@ describe("import review page", () => {
           similarity: 0.2,
           reasons: ["near_match", "ambiguous_description_match"],
           existing_description_unavailable: true,
+          existing_description_replaceable: true,
         },
       ],
       near_candidate_total: 1,
@@ -4104,6 +4106,7 @@ describe("import review page", () => {
           similarity: 0.1,
           reasons: ["near_match", "ambiguous_description_match"],
           existing_description_unavailable: true,
+          existing_description_replaceable: true,
         },
         {
           candidate_id: "candidate-two",
@@ -4115,6 +4118,7 @@ describe("import review page", () => {
           similarity: 0.2,
           reasons: ["near_match", "ambiguous_description_match"],
           existing_description_unavailable: true,
+          existing_description_replaceable: true,
         },
       ],
       near_candidate_total: 2,
@@ -4167,10 +4171,10 @@ describe("import review page", () => {
     ).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Choose replacement target" }));
     expect(
-      screen.getByRole("button", { name: "Replace existing description SYNTHCARD ONE" }),
+      screen.getByRole("button", { name: /Replace existing description SYNTHCARD ONE/ }),
     ).toBeInTheDocument();
     const second = screen.getByRole("button", {
-      name: "Replace existing description SYNTHCARD TWO",
+      name: /Replace existing description SYNTHCARD TWO/,
     });
     await user.click(second);
     await waitFor(() =>
@@ -4186,6 +4190,144 @@ describe("import review page", () => {
         ],
         undefined,
       ),
+    );
+  });
+
+  it("distinguishes identical fallback replacement targets by reference and marks the chosen target", async () => {
+    const user = userEvent.setup();
+    const ambiguousRow = {
+      ...rows[0],
+      row_id: "row-identical-targets",
+      raw_values: { date: "09 Mar", description: "Synthetic Readable Now", amount: "-100.00" },
+      transaction_date: "2026-05-01",
+      description: "Synthetic Readable Now",
+      warnings: [],
+      duplicate_state: "none",
+      duplicate_reasons: ["near_match", "ambiguous_description_match"],
+      near_candidates: [
+        {
+          candidate_id: "candidate-alpha",
+          source: "existing",
+          import_id: "import-alpha",
+          transaction_date: "2026-05-01",
+          amount: "-100.00",
+          description: "No description",
+          similarity: 0.1,
+          reasons: ["near_match", "ambiguous_description_match"],
+          existing_description_unavailable: true,
+          existing_description_replaceable: true,
+        },
+        {
+          candidate_id: "candidate-beta",
+          source: "existing",
+          import_id: "import-beta",
+          transaction_date: "2026-05-01",
+          amount: "-100.00",
+          description: "No description",
+          similarity: 0.2,
+          reasons: ["near_match", "ambiguous_description_match"],
+          existing_description_unavailable: true,
+          existing_description_replaceable: true,
+        },
+      ],
+      near_candidate_total: 2,
+      skip: false,
+      override: false,
+      replace_transaction_id: null,
+    };
+    const ambiguousSummary = {
+      ...summary,
+      source_kind: "fnb_cheque_pdf",
+      total_rows: 1,
+      imported_count: 1,
+      suppressed_count: 0,
+      skipped_count: 0,
+      invalid_unskipped_count: 0,
+      description_decision_count: 0,
+      ambiguous_match_pending_count: 1,
+      within_file_pending_count: 0,
+      possible_duplicate_count: 2,
+      exact_override_count: 0,
+    };
+    const updatedSummary = {
+      ...ambiguousSummary,
+      version: 4,
+      ambiguous_match_pending_count: 0,
+      imported_count: 0,
+      suppressed_count: 1,
+    };
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: {
+        summary: ambiguousSummary,
+        page: { rows: [ambiguousRow], total: 1, page: 1, page_size: 50 },
+      },
+    });
+    vi.mocked(patchImportReviewAction).mockResolvedValue({
+      ok: true,
+      message: "Review updated.",
+      review: updatedSummary,
+    });
+    vi.mocked(queryImportReviewAction).mockResolvedValue({
+      ok: true,
+      review: {
+        summary: updatedSummary,
+        page: {
+          rows: [
+            {
+              ...ambiguousRow,
+              replace_transaction_id: "candidate-beta",
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 50,
+        },
+      },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Choose replacement target" }));
+    expect(
+      screen.getAllByText(/Existing description: “No description” · New description:/),
+    ).toHaveLength(2);
+    expect(
+      screen.getByText(/Reference: import import-alpha · 2026-05-01 · -100.00/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Reference: import import-beta · 2026-05-01 · -100.00/),
+    ).toBeInTheDocument();
+    const beta = screen.getByRole("button", {
+      name: "Replace existing description No description import import-beta · 2026-05-01 · -100.00",
+    });
+    await user.click(beta);
+    await waitFor(() =>
+      expect(patchImportReviewAction).toHaveBeenCalledWith(
+        "review-id",
+        3,
+        [
+          {
+            row_id: "row-identical-targets",
+            replace_existing_description: true,
+            replace_transaction_id: "candidate-beta",
+          },
+        ],
+        undefined,
+      ),
+    );
+    expect(screen.getByText("Chosen replacement target")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Chosen target: import import-beta · 2026-05-01 · -100.00/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Replaces existing description/)).toHaveAttribute(
+      "title",
+      "import import-beta · 2026-05-01 · -100.00",
     );
   });
 });

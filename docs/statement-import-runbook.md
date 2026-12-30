@@ -146,10 +146,16 @@ matching text, source-description uncertainty and identity without importing a
 second transaction and without changing its category or tags. Readable near
 matches remain advisory warnings, distinct repeated rows still require a
 within-file group decision, and other formats keep their existing near-match
-policy. Migration 0025 treats pre-existing FNB PDF transaction provenance
-conservatively as description-unavailable and reclassifies still-prepared FNB
-reviews (adding missing same-profile near candidates and ambiguity markers), so
-an upgraded review blocks commit until the decision is resolved.
+policy. Provenance is tracked separately as readable, unavailable or unknown:
+migration 0025 preserves known-readable transactions (including readable rows
+created with schema 0024), treats unknown legacy FNB PDF descriptions as
+unavailable only for duplicate decisions, and reclassifies still-prepared FNB
+reviews by adding the ambiguity marker without expanding their stored candidate
+lists or inflating totals. Unknown-provenance matches require skip or
+include-as-distinct and never authorise overwriting the existing description;
+only known-unavailable transactions can be selected for replacement. A bounded
+Refresh duplicates run loads current visible candidates and recomputes totals and
+payload accounting when an upgraded review has no visible candidate list.
 
 ### Standard Bank PDF extraction
 

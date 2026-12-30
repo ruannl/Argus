@@ -26,7 +26,8 @@ public sealed record ImportNearCandidateRecord(string CandidateId,
                                                string Description,
                                                double Similarity,
                                                string[] Reasons,
-                                               bool ExistingDescriptionUnavailable = false);
+                                               bool ExistingDescriptionUnavailable = false,
+                                               bool ExistingDescriptionReplaceable = false);
 
 public sealed record ImportReviewRowRecord(Guid RowId,
                                            int SourceLine,
@@ -1516,7 +1517,8 @@ public sealed class StatementImportStore
                         match.Description,
                         0,
                         ["stable_id_changed"],
-                        match.DescriptionUnavailable || match.NormalizedDescription.Length == 0));
+                        match.DescriptionUnavailable || match.NormalizedDescription.Length == 0,
+                        false));
                 }
             }
         }
@@ -1551,6 +1553,9 @@ public sealed class StatementImportStore
                         bool ambiguous = SupportsAmbiguousDescriptionResolution(sourceKind) &&
                                         string.Equals(candidate.SourceType, sourceKind, StringComparison.Ordinal) &&
                                         uncertainDescription;
+                        bool replaceable = ambiguous &&
+                                           existingUnavailable &&
+                                           string.Equals(candidate.DescriptionProvenance, "unavailable", StringComparison.Ordinal);
                         string[] reasons = ambiguous
                             ? ["near_match", AmbiguousDescriptionMatch]
                             : ["near_match"];
@@ -1568,7 +1573,8 @@ public sealed class StatementImportStore
                             candidate.Description,
                             similarity,
                             reasons,
-                            existingUnavailable));
+                            existingUnavailable,
+                            replaceable));
                     }
                 }
             }
@@ -1613,8 +1619,8 @@ public sealed class StatementImportStore
                     snapshots[first.Index].Reasons.Add(AmbiguousDescriptionMatch);
                     snapshots[second.Index].Reasons.Add(AmbiguousDescriptionMatch);
                 }
-                snapshots[first.Index].NearCandidates.Add(new Candidate(second.RowId.ToString(), "review", null, second.Date, second.Cents, second.Description, similarity, reasons, false));
-                snapshots[second.Index].NearCandidates.Add(new Candidate(first.RowId.ToString(), "review", null, first.Date, first.Cents, first.Description, similarity, reasons, false));
+                snapshots[first.Index].NearCandidates.Add(new Candidate(second.RowId.ToString(), "review", null, second.Date, second.Cents, second.Description, similarity, reasons, false, false));
+                snapshots[second.Index].NearCandidates.Add(new Candidate(first.RowId.ToString(), "review", null, first.Date, first.Cents, first.Description, similarity, reasons, false, false));
             }
         }
 
@@ -1670,7 +1676,8 @@ public sealed class StatementImportStore
                 candidate.Description,
                 Math.Round(candidate.Similarity, 3),
                 candidate.Reasons,
-                candidate.ExistingDescriptionUnavailable)).ToArray();
+                candidate.ExistingDescriptionUnavailable,
+                candidate.ExistingDescriptionReplaceable)).ToArray();
             rows.Add(new ImportReviewRowRecord(
                 snapshot.Row.RowId,
                 snapshot.Row.SourceLine,
@@ -2430,6 +2437,7 @@ public sealed class StatementImportStore
         var sourceIdNamespaces = new string?[count];
         var sourceIdValues = new string?[count];
         var descriptionUnavailable = new bool[count];
+        var descriptionProvenance = new string[count];
         for (int index = 0; index < count; index++)
         {
             ImportReviewRowRecord row = batch[index];
@@ -2453,6 +2461,7 @@ public sealed class StatementImportStore
             sourceIdNamespaces[index] = row.SourceIdNamespace;
             sourceIdValues[index] = row.SourceIdValue;
             descriptionUnavailable[index] = row.Warnings.Contains(ValidationCodes.DescriptionUnavailable, StringComparer.Ordinal);
+            descriptionProvenance[index] = descriptionUnavailable[index] ? "unavailable" : "readable";
         }
 
         await context.Database.ExecuteSqlInterpolatedAsync($"""
@@ -2460,11 +2469,11 @@ public sealed class StatementImportStore
                 id, customer_id, financial_account_id, statement_import_id, transaction_date,
                 description, normalized_description, amount, category_id, category_confirmed, source_type,
                 source_page, source_row_number, identity_key, occurrence_index, identity_version,
-                source_id_namespace, source_id_value, description_unavailable, is_hidden_by_user, version, created_at, updated_at)
+                source_id_namespace, source_id_value, description_unavailable, description_provenance, is_hidden_by_user, version, created_at, updated_at)
             SELECT t.id, t.customer_id, t.financial_account_id, t.statement_import_id, t.transaction_date,
                    t.description, t.normalized_description, t.amount, t.category_id, t.category_confirmed, t.source_type,
                    t.source_page, t.source_row_number, t.identity_key, t.occurrence_index, t.identity_version,
-                   t.source_id_namespace, t.source_id_value, t.description_unavailable, t.is_hidden_by_user, t.version, t.created_at, t.updated_at
+                   t.source_id_namespace, t.source_id_value, t.description_unavailable, t.description_provenance, t.is_hidden_by_user, t.version, t.created_at, t.updated_at
             FROM unnest(
                 CAST({ids} AS uuid[]),
                 CAST({Enumerable.Repeat(customerId, count).ToArray()} AS uuid[]),
@@ -2485,6 +2494,7 @@ public sealed class StatementImportStore
                 CAST({sourceIdNamespaces} AS text[]),
                 CAST({sourceIdValues} AS text[]),
                 CAST({descriptionUnavailable} AS boolean[]),
+                CAST({descriptionProvenance} AS text[]),
                 CAST({Enumerable.Repeat(false, count).ToArray()} AS boolean[]),
                 CAST({Enumerable.Repeat(1, count).ToArray()} AS integer[]),
                 CAST({Enumerable.Repeat(createdAt, count).ToArray()} AS timestamptz[]),
@@ -2493,7 +2503,7 @@ public sealed class StatementImportStore
                 id, customer_id, financial_account_id, statement_import_id, transaction_date,
                 description, normalized_description, amount, category_id, category_confirmed, source_type,
                 source_page, source_row_number, identity_key, occurrence_index, identity_version,
-                source_id_namespace, source_id_value, description_unavailable, is_hidden_by_user, version, created_at, updated_at)
+                source_id_namespace, source_id_value, description_unavailable, description_provenance, is_hidden_by_user, version, created_at, updated_at)
             """, cancellationToken);
     }
 
@@ -2684,6 +2694,7 @@ public sealed class StatementImportStore
                 transaction.SourceIdValue,
                 transaction.SourceType,
                 transaction.DescriptionUnavailable,
+                transaction.DescriptionProvenance,
                 transaction.StatementImportId))
             .ToListAsync(cancellationToken);
         if (rows.Count > 20_000)
@@ -2819,6 +2830,7 @@ public sealed class StatementImportStore
             string.Equals(candidate.Source, "existing", StringComparison.Ordinal) &&
             string.Equals(candidate.CandidateId, target, StringComparison.Ordinal) &&
             candidate.ExistingDescriptionUnavailable &&
+            candidate.ExistingDescriptionReplaceable &&
             candidate.Reasons.Contains(AmbiguousDescriptionMatch, StringComparer.Ordinal));
 
         return candidate is not null &&
@@ -2845,7 +2857,8 @@ public sealed class StatementImportStore
                 transaction.FinancialAccountId == accountId &&
                 transaction.Id == replaceTransactionId &&
                 transaction.SourceType == sourceKind &&
-                transaction.DescriptionUnavailable,
+                transaction.DescriptionUnavailable &&
+                transaction.DescriptionProvenance == "unavailable",
                 cancellationToken);
     }
 
@@ -3923,6 +3936,7 @@ public sealed class StatementImportStore
                 SET description = {row.Description},
                     normalized_description = {row.NormalizedDescription},
                     description_unavailable = FALSE,
+                    description_provenance = 'readable',
                     identity_key = {identityKey},
                     occurrence_index = (SELECT occurrence FROM next),
                     version = version + 1,
@@ -4031,6 +4045,7 @@ public sealed class StatementImportStore
                                       string? Value,
                                       string SourceType,
                                       bool DescriptionUnavailable,
+                                      string DescriptionProvenance,
                                       Guid StatementImportId);
 
     private sealed record Candidate(string CandidateId,
@@ -4041,7 +4056,8 @@ public sealed class StatementImportStore
                                     string Description,
                                     double Similarity,
                                     string[] Reasons,
-                                    bool ExistingDescriptionUnavailable);
+                                    bool ExistingDescriptionUnavailable,
+                                    bool ExistingDescriptionReplaceable);
 
     private sealed class MutableSnapshot(ParsedStatementRow row)
     {

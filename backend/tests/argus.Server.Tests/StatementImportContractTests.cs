@@ -4815,14 +4815,15 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
             INSERT INTO transactions (
                 id, customer_id, financial_account_id, statement_import_id, transaction_date,
                 description, normalized_description, amount, category_id, source_type,
-                source_row_number, identity_key, occurrence_index, description_unavailable, created_at, updated_at)
+                source_row_number, identity_key, occurrence_index, description_unavailable,
+                description_provenance, created_at, updated_at)
             VALUES
                 ('{cardTransactionId}', '{customerId}', '{accountId}', '{cardStatementId}', DATE '2026-05-01',
                  'SYNTHCARD CARD 01 May', 'synthcard card 01 may', -100.00, '{categoryId}', 'fnb_credit_card_pdf',
-                 1, 'seed-card-identity', 1, TRUE, NOW(), NOW()),
+                 1, 'seed-card-identity', 1, TRUE, 'unavailable', NOW(), NOW()),
                 ('{chequeTransactionId}', '{customerId}', '{accountId}', '{chequeStatementId}', DATE '2026-05-01',
                  'SYNTHCARD CHEQUE 01 May', 'synthcard cheque 01 may', -100.00, '{categoryId}', 'fnb_cheque_pdf',
-                 1, 'seed-cheque-identity', 1, TRUE, NOW(), NOW());
+                 1, 'seed-cheque-identity', 1, TRUE, 'unavailable', NOW(), NOW());
             """);
 
         var start = new DateOnly(2026, 4, 11);
@@ -5149,5 +5150,89 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
         Assert.True((await BodyAsync(replay)).GetProperty("replayed").GetBoolean());
         Assert.Equal(2L, await CountRowsAsync("transactions"));
+    }
+
+    [Fact]
+    public async Task ReplacementRejectsUnknownOrReadableHistoricalDescriptions()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session, "Cheque provenance");
+        var categories = await BodyAsync(await SendAsync(Get("/v1/finance/categories", session: session)));
+        Guid categoryId = categories.GetProperty("categories").EnumerateArray()
+            .First(item => item.GetProperty("display_name").GetString() == "Groceries")
+            .GetProperty("id").GetGuid();
+        Guid statementId = Guid.NewGuid();
+        Guid unknownId = Guid.NewGuid();
+        Guid readableId = Guid.NewGuid();
+        await ExecuteSqlAsync($"""
+            INSERT INTO statement_imports (
+                id, customer_id, financial_account_id, source_type, statement_label,
+                statement_fingerprint, start_date, end_date, created_at, updated_at)
+            VALUES (
+                '{statementId}', '{customerId}', '{accountId}', 'fnb_cheque_pdf', 'Legacy provenance',
+                'legacy-provenance-fingerprint', DATE '2026-04-11', DATE '2026-05-11', NOW(), NOW());
+            INSERT INTO transactions (
+                id, customer_id, financial_account_id, statement_import_id, transaction_date,
+                description, normalized_description, amount, category_id, source_type,
+                source_row_number, identity_key, occurrence_index, description_unavailable,
+                description_provenance, created_at, updated_at)
+            VALUES
+                ('{unknownId}', '{customerId}', '{accountId}', '{statementId}', DATE '2026-05-01',
+                 'Legacy Unknown Custom', 'legacy unknown custom', -100.00, '{categoryId}', 'fnb_cheque_pdf',
+                 1, 'unknown-provenance-identity', 1, TRUE, 'unknown', NOW(), NOW()),
+                ('{readableId}', '{customerId}', '{accountId}', '{statementId}', DATE '2026-05-01',
+                 'Synthetic Readable Historical', 'synthetic readable historical', -100.00, '{categoryId}', 'fnb_cheque_pdf',
+                 2, 'readable-provenance-identity', 1, FALSE, 'readable', NOW(), NOW());
+            """);
+
+        var start = new DateOnly(2026, 4, 11);
+        var end = new DateOnly(2026, 5, 11);
+        var spec = new FnbChequePdfFixture.FnbChequeStatementSpec(
+            start,
+            end,
+            end,
+            [new FnbChequePdfFixture.FnbChequeRowSpec("01 May", "Synthetic Readable Now", null, -10_000)]);
+        var review = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(spec), start, end, "fnb_cheque_pdf");
+        var reviewId = Summary(review).GetProperty("id").GetGuid();
+        var row = Assert.Single(Rows(review));
+        Assert.Contains("ambiguous_description_match", row.GetProperty("duplicate_reasons").EnumerateArray().Select(item => item.GetString()));
+        JsonElement[] candidates = row.GetProperty("near_candidates").EnumerateArray().ToArray();
+        JsonElement unknown = candidates.Single(candidate => candidate.GetProperty("description").GetString() == "Legacy Unknown Custom");
+        Assert.True(unknown.GetProperty("existing_description_unavailable").GetBoolean());
+        Assert.False(unknown.GetProperty("existing_description_replaceable").GetBoolean());
+        Assert.Contains("ambiguous_description_match", unknown.GetProperty("reasons").EnumerateArray().Select(item => item.GetString()));
+        JsonElement readableCandidate = candidates.Single(candidate =>
+            candidate.GetProperty("description").GetString() == "Synthetic Readable Historical");
+        Assert.False(readableCandidate.GetProperty("existing_description_replaceable").GetBoolean());
+        Assert.DoesNotContain("ambiguous_description_match", readableCandidate.GetProperty("reasons").EnumerateArray().Select(item => item.GetString()));
+
+        foreach (Guid target in new[] { unknownId, readableId })
+        {
+            var rejected = await SendAsync(Patch(
+                $"{ReviewsPath}/{reviewId}",
+                Json(new
+                {
+                    expected_review_version = Version(review),
+                    decisions = new[]
+                    {
+                        new
+                        {
+                            row_id = row.GetProperty("row_id").GetGuid(),
+                            replace_existing_description = true,
+                            replace_transaction_id = target,
+                        },
+                    },
+                }),
+                session: session));
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            Assert.Equal("invalid_request", await ErrorKindAsync(rejected));
+        }
+
+        var reread = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
+        Assert.Equal(JsonValueKind.Null, Assert.Single(Rows(reread)).GetProperty("replace_transaction_id").ValueKind);
+        Assert.Equal("Legacy Unknown Custom", await StringScalarAsync($"SELECT description FROM transactions WHERE id = '{unknownId}'"));
+        Assert.Equal("unknown-provenance-identity", await StringScalarAsync($"SELECT identity_key FROM transactions WHERE id = '{unknownId}'"));
+        Assert.Equal("Synthetic Readable Historical", await StringScalarAsync($"SELECT description FROM transactions WHERE id = '{readableId}'"));
+        Assert.Equal("readable-provenance-identity", await StringScalarAsync($"SELECT identity_key FROM transactions WHERE id = '{readableId}'"));
     }
 }

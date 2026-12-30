@@ -860,7 +860,8 @@ public sealed record NearCandidateResponse(string CandidateId,
                                            string Description,
                                            double Similarity,
                                            string[] Reasons,
-                                           bool ExistingDescriptionUnavailable)
+                                           bool ExistingDescriptionUnavailable,
+                                           bool ExistingDescriptionReplaceable)
 {
     public static NearCandidateResponse From(ImportNearCandidateRecord record) => new(
         record.CandidateId,
@@ -871,7 +872,8 @@ public sealed record NearCandidateResponse(string CandidateId,
         record.Description,
         record.Similarity,
         record.Reasons.ToArray(),
-        record.ExistingDescriptionUnavailable);
+        record.ExistingDescriptionUnavailable,
+        record.ExistingDescriptionReplaceable);
 }
 
 public sealed record OpenReviewResponse(Guid Id,

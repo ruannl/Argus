@@ -352,6 +352,7 @@ public sealed class TransactionConfiguration : IEntityTypeConfiguration<Transact
             .HasComputedColumnSql("argus_merchant_key(normalized_description)", stored: true);
         builder.Property(transaction => transaction.CategoryConfirmed).HasColumnType("boolean").HasDefaultValue(true).IsRequired();
         builder.Property(transaction => transaction.DescriptionUnavailable).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
+        builder.Property(transaction => transaction.DescriptionProvenance).HasColumnType("text").HasDefaultValue("unknown").IsRequired();
         builder.HasAlternateKey(transaction => new { transaction.CustomerId, transaction.Id }).HasName("transactions_customer_id_key");
         builder.HasAlternateKey(transaction => new { transaction.CustomerId, transaction.FinancialAccountId, transaction.IdentityKey, transaction.OccurrenceIndex })
             .HasName("transactions_identity_occurrence_key");

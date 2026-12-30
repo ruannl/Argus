@@ -119,13 +119,37 @@ function ambiguousMatchPending(row: ImportReviewRow): boolean {
   );
 }
 
-function replacementCandidates(row: ImportReviewRow): ImportNearCandidate[] {
+function ambiguousDescriptionCandidates(row: ImportReviewRow): ImportNearCandidate[] {
   return row.near_candidates.filter(
     (candidate) =>
       candidate.source === "existing" &&
-      candidate.existing_description_unavailable === true &&
       candidate.reasons.includes("ambiguous_description_match") &&
+      candidate.existing_description_unavailable === true,
+  );
+}
+
+function replacementCandidates(row: ImportReviewRow): ImportNearCandidate[] {
+  return ambiguousDescriptionCandidates(row).filter(
+    (candidate) =>
+      candidate.existing_description_replaceable === true &&
       candidate.description !== row.description,
+  );
+}
+
+function candidateReference(candidate: ImportNearCandidate, full = false): string {
+  const reference = candidate.import_id
+    ? `import ${full ? candidate.import_id : candidate.import_id.slice(0, 8)}`
+    : `record ${full ? candidate.candidate_id : candidate.candidate_id.slice(0, 8)}`;
+  return `${reference} · ${candidate.transaction_date} · ${candidate.amount}`;
+}
+
+function chosenReplacement(row: ImportReviewRow): ImportNearCandidate | null {
+  if (!row.replace_transaction_id) return null;
+  return (
+    row.near_candidates.find(
+      (candidate) =>
+        candidate.source === "existing" && candidate.candidate_id === row.replace_transaction_id,
+    ) ?? null
   );
 }
 
@@ -2087,8 +2111,16 @@ export default function ReviewWorkspace({
                             {row.replace_transaction_id ? (
                               <span
                                 className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
+                                title={
+                                  chosenReplacement(row)
+                                    ? candidateReference(chosenReplacement(row)!, true)
+                                    : undefined
+                                }
                               >
                                 Replaces existing description
+                                {chosenReplacement(row)
+                                  ? ` · ${candidateReference(chosenReplacement(row)!)}`
+                                  : ""}
                               </span>
                             ) : null}
                             {ambiguousMatchPending(row) ? (
@@ -2648,21 +2680,39 @@ export default function ReviewWorkspace({
                                       <>
                                         <p className="mt-2 text-muted">
                                           {row.replace_transaction_id
-                                            ? "The existing transaction will receive this row's description when you commit; this row will not be imported separately."
-                                            : "The existing transaction had no readable extracted description. Choose Skip row, Include as distinct, or Replace existing description before committing."}
+                                            ? `The existing transaction will receive this row's description when you commit; this row will not be imported separately.${
+                                                chosenReplacement(row)
+                                                  ? ` Chosen target: ${candidateReference(chosenReplacement(row)!, true)}.`
+                                                  : ""
+                                              }`
+                                            : replacementCandidates(row).length > 0
+                                              ? "The existing transaction had no readable extracted description. Choose Skip row, Include as distinct, or Replace existing description before committing."
+                                              : `The existing match cannot be replaced because its description provenance is unknown or readable. Choose Skip row or Include as distinct before committing.${
+                                                  row.near_candidate_total === 0
+                                                    ? " Refresh duplicates to load current match targets."
+                                                    : ""
+                                                }`}
                                         </p>
-                                        {replacementCandidates(row).map((candidate) => (
+                                        {ambiguousDescriptionCandidates(row).map((candidate) => (
                                           <div
                                             className="mt-2 rounded-lg border border-line bg-page p-2 text-xs text-muted"
                                             key={candidate.candidate_id}
                                           >
                                             <p>
                                               Existing description: “{candidate.description}” · New
-                                              description: “{row.description}”
+                                              description: “{row.description}” · Reference:{" "}
+                                              {candidateReference(candidate, true)}
                                             </p>
-                                            {!row.replace_transaction_id ? (
+                                            {row.replace_transaction_id ===
+                                            candidate.candidate_id ? (
+                                              <p className="mt-1 font-semibold text-warning-ink">
+                                                Chosen replacement target
+                                              </p>
+                                            ) : null}
+                                            {candidate.existing_description_replaceable === true &&
+                                            !row.replace_transaction_id ? (
                                               <button
-                                                aria-label={`Replace existing description ${candidate.description}`}
+                                                aria-label={`Replace existing description ${candidate.description} ${candidateReference(candidate, true)}`}
                                                 className="mt-2 rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
                                                 disabled={busy || row.skip}
                                                 onClick={() =>

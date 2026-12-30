@@ -23,6 +23,13 @@ namespace argus.Server.Data.Migrations
                 type: "uuid",
                 nullable: true);
 
+            migrationBuilder.AddColumn<string>(
+                name: "description_provenance",
+                table: "transactions",
+                type: "text",
+                nullable: false,
+                defaultValue: "unknown");
+
             migrationBuilder.Sql($"""
                 UPDATE transactions
                 SET description_unavailable = TRUE
@@ -30,7 +37,7 @@ namespace argus.Server.Data.Migrations
                   AND description = 'No description'
                   AND normalized_description = '';
 
-                GRANT UPDATE (description, normalized_description, identity_key, occurrence_index, description_unavailable)
+                GRANT UPDATE (description, normalized_description, identity_key, occurrence_index, description_unavailable, description_provenance)
                     ON TABLE transactions TO {DatabaseIsolationContract.RuntimeRole};
                 GRANT UPDATE (replace_transaction_id)
                     ON TABLE import_review_rows TO {DatabaseIsolationContract.RuntimeRole};

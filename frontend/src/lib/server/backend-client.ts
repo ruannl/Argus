@@ -2471,6 +2471,7 @@ export type ImportNearCandidate = {
   similarity: number;
   reasons: string[];
   existing_description_unavailable?: boolean;
+  existing_description_replaceable?: boolean;
 };
 
 export type ImportReviewRow = {

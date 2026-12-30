@@ -157,7 +157,7 @@ public static class DatabaseIsolationContract
             [
                 "category_id", "category_confirmed", "is_hidden_by_user", "version", "updated_at",
                 "description", "normalized_description", "identity_key", "occurrence_index",
-                "description_unavailable",
+                "description_unavailable", "description_provenance",
             ],
             ["import_quota_locks"] = ["locked_at"],
             ["import_reviews"] =

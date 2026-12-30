@@ -173,10 +173,14 @@ grants the runtime `UPDATE` on the transaction description, normalized
 description, identity, occurrence and description-unavailable columns needed for
 an explicit customer-approved replacement of an existing transaction's custom
 description, plus `replace_transaction_id` on review rows. The transaction
-attributes remain protected by the same customer RLS policy. Migration 0025 is
-data-only: it conservatively marks pre-existing FNB PDF transaction descriptions
-as unavailable and reclassifies still-prepared FNB PDF reviews (adding missing
-same-profile near matches and ambiguity markers) without changing table grants.
+attributes remain protected by the same customer RLS policy, together with the
+description provenance used to distinguish known-readable, known-unavailable and
+unknown historical descriptions. Migration 0025 is data-only: it conservatively
+marks unknown legacy FNB PDF descriptions as unavailable for duplicate decisions
+and adds ambiguity markers to still-prepared FNB reviews without expanding
+stored candidate lists or changing table grants. Migration 0026 adds the
+provenance column compatibility and its runtime update grant for databases that
+applied the earlier prefix-24 schema.
 
 Two no-argument owner-owned `SECURITY DEFINER` functions perform the existing
 cleanup duties:

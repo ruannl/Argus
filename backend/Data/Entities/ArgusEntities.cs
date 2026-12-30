@@ -171,6 +171,7 @@ public sealed class Transaction
     public string? MerchantKey { get; set; }
     public bool CategoryConfirmed { get; set; }
     public bool DescriptionUnavailable { get; set; }
+    public string DescriptionProvenance { get; set; } = "unknown";
 }
 
 public sealed class TransactionMerchantTag

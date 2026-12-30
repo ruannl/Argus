@@ -1490,6 +1490,13 @@ namespace argus.Server.Data.Migrations
                         .HasColumnType("text")
                         .HasColumnName("description");
 
+                    b.Property<string>("DescriptionProvenance")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("unknown")
+                        .HasColumnName("description_provenance");
+
                     b.Property<bool>("DescriptionUnavailable")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")

@@ -94,7 +94,7 @@ public sealed class CategoryGroupMigrationTests
 
             await using var context = new ArgusDbContext(PersistenceOptions.Build(
                 DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema)));
-            Assert.Equal(25, (await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None)).EffectivePrefix);
+            Assert.Equal(26, (await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None)).EffectivePrefix);
         }
         finally
         {
@@ -143,7 +143,7 @@ public sealed class CategoryGroupMigrationTests
             }
 
             await using var context = new ArgusDbContext(PersistenceOptions.Build(ownerUrl));
-            Assert.Equal(25, (await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None)).EffectivePrefix);
+            Assert.Equal(26, (await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None)).EffectivePrefix);
         }
         finally
         {
