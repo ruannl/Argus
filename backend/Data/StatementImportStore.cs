@@ -3946,6 +3946,7 @@ public sealed class StatementImportStore
                   AND id = {targetId}
                   AND source_type = {sourceKind}
                   AND description_unavailable = TRUE
+                  AND description_provenance = 'unavailable'
                 """, cancellationToken);
             if (updated != 1)
             {

@@ -137,10 +137,14 @@ function replacementCandidates(row: ImportReviewRow): ImportNearCandidate[] {
 }
 
 function candidateReference(candidate: ImportNearCandidate, full = false): string {
-  const reference = candidate.import_id
-    ? `import ${full ? candidate.import_id : candidate.import_id.slice(0, 8)}`
-    : `record ${full ? candidate.candidate_id : candidate.candidate_id.slice(0, 8)}`;
-  return `${reference} · ${candidate.transaction_date} · ${candidate.amount}`;
+  const short = (value: string) => (full ? value : value.slice(0, 8));
+  const parts = [
+    candidate.import_id ? `import ${short(candidate.import_id)}` : null,
+    `record ${short(candidate.candidate_id)}`,
+    candidate.transaction_date,
+    candidate.amount,
+  ].filter((part): part is string => part !== null);
+  return parts.join(" · ");
 }
 
 function chosenReplacement(row: ImportReviewRow): ImportNearCandidate | null {

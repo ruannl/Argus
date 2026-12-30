@@ -201,6 +201,12 @@ public static class DatabaseIsolationContract
         {
             return ["category_id", "category_confirmed", "is_hidden_by_user", "version", "updated_at"];
         }
+        if (table == "transactions" && prefix < 26)
+        {
+            return RuntimeUpdateColumns["transactions"]
+                .Where(column => column != "description_provenance")
+                .ToArray();
+        }
         if (table == "import_review_rows")
         {
             IEnumerable<string> reviewColumns = RuntimeUpdateColumns["import_review_rows"];

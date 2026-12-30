@@ -182,9 +182,13 @@ public static class IsolationSchemaValidator
                      .Where(item => !DatabaseIsolationContract.ControlPlaneTables.Contains(item.Table, StringComparer.Ordinal))
                      .GroupBy(item => item.Table, StringComparer.Ordinal))
         {
+            bool optionalProvenanceGrant = string.Equals(group.Key, "transactions", StringComparison.Ordinal) &&
+                                           contractPrefix is >= 24 and < 26;
             string[] actualUpdates = group
                 .Where(item => item.CanUpdate)
                 .Select(item => item.Column)
+                .Where(column => !(optionalProvenanceGrant &&
+                                   string.Equals(column, "description_provenance", StringComparison.Ordinal)))
                 .OrderBy(name => name, StringComparer.Ordinal)
                 .ToArray();
             string[] expected = DatabaseIsolationContract.RuntimeUpdateColumnsFor(group.Key, contractPrefix)

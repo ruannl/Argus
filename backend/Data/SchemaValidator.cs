@@ -114,7 +114,7 @@ public static class SchemaValidator
         ["transactions.merchant_key"] = 8,
         ["transactions.category_confirmed"] = 10,
         ["transactions.description_unavailable"] = 24,
-        ["transactions.description_provenance"] = 24,
+        ["transactions.description_provenance"] = 26,
         ["transaction_merchant_tags.customer_id"] = 6,
         ["import_review_rows.suggested_category_id"] = 9,
         ["import_review_rows.selected_category_id"] = 9,
@@ -485,7 +485,14 @@ public static class SchemaValidator
 
             foreach (IColumn column in table.Columns)
             {
-                if (isLedger || ColumnPrefix(table.Name, column.Name) <= prefix)
+                bool optionalCompatibilityColumn = !isLedger &&
+                    prefix is >= 24 and < 26 &&
+                    string.Equals(table.Name, "transactions", StringComparison.Ordinal) &&
+                    string.Equals(column.Name, "description_provenance", StringComparison.Ordinal) &&
+                    catalog.Columns.Any(existing =>
+                        string.Equals(existing.Table, table.Name, StringComparison.Ordinal) &&
+                        string.Equals(existing.Column, column.Name, StringComparison.Ordinal));
+                if (isLedger || ColumnPrefix(table.Name, column.Name) <= prefix || optionalCompatibilityColumn)
                 {
                     columns.Add(new ExpectedColumn(
                         table.Name,

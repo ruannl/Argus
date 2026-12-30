@@ -180,7 +180,9 @@ marks unknown legacy FNB PDF descriptions as unavailable for duplicate decisions
 and adds ambiguity markers to still-prepared FNB reviews without expanding
 stored candidate lists or changing table grants. Migration 0026 adds the
 provenance column compatibility and its runtime update grant for databases that
-applied the earlier prefix-24 schema.
+applied the earlier prefix-24 schema. Pre-migration validation treats that column
+and grant as compatibility-optional at prefixes 24–25 so original 0024/0025
+schemas can reach the migration that adds them; prefix 26 requires both.
 
 Two no-argument owner-owned `SECURITY DEFINER` functions perform the existing
 cleanup duties:

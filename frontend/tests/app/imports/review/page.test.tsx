@@ -4208,7 +4208,7 @@ describe("import review page", () => {
         {
           candidate_id: "candidate-alpha",
           source: "existing",
-          import_id: "import-alpha",
+          import_id: "import-shared",
           transaction_date: "2026-05-01",
           amount: "-100.00",
           description: "No description",
@@ -4220,7 +4220,7 @@ describe("import review page", () => {
         {
           candidate_id: "candidate-beta",
           source: "existing",
-          import_id: "import-beta",
+          import_id: "import-shared",
           transaction_date: "2026-05-01",
           amount: "-100.00",
           description: "No description",
@@ -4298,13 +4298,17 @@ describe("import review page", () => {
       screen.getAllByText(/Existing description: “No description” · New description:/),
     ).toHaveLength(2);
     expect(
-      screen.getByText(/Reference: import import-alpha · 2026-05-01 · -100.00/),
+      screen.getByText(
+        /Reference: import import-shared · record candidate-alpha · 2026-05-01 · -100.00/,
+      ),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Reference: import import-beta · 2026-05-01 · -100.00/),
+      screen.getByText(
+        /Reference: import import-shared · record candidate-beta · 2026-05-01 · -100.00/,
+      ),
     ).toBeInTheDocument();
     const beta = screen.getByRole("button", {
-      name: "Replace existing description No description import import-beta · 2026-05-01 · -100.00",
+      name: "Replace existing description No description import import-shared · record candidate-beta · 2026-05-01 · -100.00",
     });
     await user.click(beta);
     await waitFor(() =>
@@ -4323,11 +4327,13 @@ describe("import review page", () => {
     );
     expect(screen.getByText("Chosen replacement target")).toBeInTheDocument();
     expect(
-      screen.getByText(/Chosen target: import import-beta · 2026-05-01 · -100.00/),
+      screen.getByText(
+        /Chosen target: import import-shared · record candidate-beta · 2026-05-01 · -100.00/,
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText(/Replaces existing description/)).toHaveAttribute(
       "title",
-      "import import-beta · 2026-05-01 · -100.00",
+      "import import-shared · record candidate-beta · 2026-05-01 · -100.00",
     );
   });
 });

@@ -464,4 +464,144 @@ public sealed class StatementImportMigrationTests(KitFactory factory) : IClassFi
             await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
         }
     }
+
+    [Fact]
+    public async Task OriginalPrefix24UpgradeAddsMissingProvenanceAndPreservesReceipt()
+    {
+        var schema = "migration_orig24_" + Guid.NewGuid().ToString("N");
+        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
+        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
+        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        try
+        {
+            string ownerUrl = DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema);
+            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.AmbiguousDescriptionResolutionEfId);
+            Guid customerId = Guid.NewGuid();
+            Guid accountId = Guid.NewGuid();
+            Guid categoryId = Guid.NewGuid();
+            Guid statementId = Guid.NewGuid();
+            Guid transactionId = Guid.NewGuid();
+            Guid receiptId = Guid.NewGuid();
+            Guid operationId = Guid.NewGuid();
+            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
+            {
+                await PersistenceTestSupport.ExecuteAsync(connection, """
+                    ALTER TABLE transactions DROP COLUMN description_provenance;
+                    """);
+                await PersistenceTestSupport.ExecuteAsync(connection, $"""
+                    INSERT INTO customers (id, canonical_email, password_hash, email_verified_at, subscriber_activated_at, created_at, updated_at)
+                    VALUES ('{customerId}', 'orig24-{Guid.NewGuid():N}@example.test', 'hash', NOW(), NOW(), NOW(), NOW());
+                    INSERT INTO financial_accounts (id, customer_id, display_name, currency, created_at, updated_at)
+                    VALUES ('{accountId}', '{customerId}', 'Cheque', 'ZAR', NOW(), NOW());
+                    INSERT INTO categories (id, customer_id, display_name, normalized_name, kind, is_system, is_default, created_at, updated_at)
+                    VALUES ('{categoryId}', '{customerId}', 'Groceries', 'groceries', 'Expense', FALSE, FALSE, NOW(), NOW());
+                    INSERT INTO statement_imports (
+                        id, customer_id, financial_account_id, source_type, statement_label,
+                        statement_fingerprint, start_date, end_date, created_at, updated_at)
+                    VALUES (
+                        '{statementId}', '{customerId}', '{accountId}', 'fnb_cheque_pdf', 'Original 24',
+                        'orig24-fingerprint', DATE '2026-04-11', DATE '2026-05-11', NOW(), NOW());
+                    INSERT INTO transactions (
+                        id, customer_id, financial_account_id, statement_import_id, transaction_date,
+                        description, normalized_description, amount, category_id, source_type,
+                        source_row_number, identity_key, occurrence_index, description_unavailable, created_at, updated_at)
+                    VALUES (
+                        '{transactionId}', '{customerId}', '{accountId}', '{statementId}', DATE '2026-05-01',
+                        'Original legacy text', 'original legacy text', -100.00, '{categoryId}', 'fnb_cheque_pdf',
+                        1, 'orig24-identity', 1, FALSE, NOW(), NOW());
+                    INSERT INTO import_commit_receipts (
+                        id, customer_id, operation_id, financial_account_id, request_digest, state,
+                        statement_import_id, result, created_at, updated_at)
+                    VALUES (
+                        '{receiptId}', '{customerId}', '{operationId}', '{accountId}', 'orig24-digest', 'Committed',
+                        '{statementId}', jsonb_build_object('statement_import_id', '{statementId}'), NOW(), NOW());
+                    """);
+                Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection,
+                    "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'transactions' AND column_name = 'description_provenance'")));
+            }
+
+            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
+
+            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
+            {
+                Assert.Equal("true|unknown", (string)(await PersistenceTestSupport.ScalarAsync(connection,
+                    $"SELECT description_unavailable::text || '|' || description_provenance FROM transactions WHERE id = '{transactionId}'"))!);
+                Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection,
+                    $"SELECT COUNT(*) FROM import_commit_receipts WHERE id = '{receiptId}' AND state = 'Committed'")));
+            }
+        }
+        finally
+        {
+            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+        }
+    }
+
+    [Fact]
+    public async Task OriginalPrefix25UpgradeAddsMissingProvenanceAndPreservesReceipt()
+    {
+        var schema = "migration_orig25_" + Guid.NewGuid().ToString("N");
+        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
+        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
+        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        try
+        {
+            string ownerUrl = DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema);
+            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.ConservativeFnbAmbiguityUpgradeEfId);
+            Guid customerId = Guid.NewGuid();
+            Guid accountId = Guid.NewGuid();
+            Guid categoryId = Guid.NewGuid();
+            Guid statementId = Guid.NewGuid();
+            Guid transactionId = Guid.NewGuid();
+            Guid receiptId = Guid.NewGuid();
+            Guid operationId = Guid.NewGuid();
+            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
+            {
+                await PersistenceTestSupport.ExecuteAsync(connection, """
+                    ALTER TABLE transactions DROP COLUMN description_provenance;
+                    """);
+                await PersistenceTestSupport.ExecuteAsync(connection, $"""
+                    INSERT INTO customers (id, canonical_email, password_hash, email_verified_at, subscriber_activated_at, created_at, updated_at)
+                    VALUES ('{customerId}', 'orig25-{Guid.NewGuid():N}@example.test', 'hash', NOW(), NOW(), NOW(), NOW());
+                    INSERT INTO financial_accounts (id, customer_id, display_name, currency, created_at, updated_at)
+                    VALUES ('{accountId}', '{customerId}', 'Cheque', 'ZAR', NOW(), NOW());
+                    INSERT INTO categories (id, customer_id, display_name, normalized_name, kind, is_system, is_default, created_at, updated_at)
+                    VALUES ('{categoryId}', '{customerId}', 'Groceries', 'groceries', 'Expense', FALSE, FALSE, NOW(), NOW());
+                    INSERT INTO statement_imports (
+                        id, customer_id, financial_account_id, source_type, statement_label,
+                        statement_fingerprint, start_date, end_date, created_at, updated_at)
+                    VALUES (
+                        '{statementId}', '{customerId}', '{accountId}', 'fnb_cheque_pdf', 'Original 25',
+                        'orig25-fingerprint', DATE '2026-04-11', DATE '2026-05-11', NOW(), NOW());
+                    INSERT INTO transactions (
+                        id, customer_id, financial_account_id, statement_import_id, transaction_date,
+                        description, normalized_description, amount, category_id, source_type,
+                        source_row_number, identity_key, occurrence_index, description_unavailable, created_at, updated_at)
+                    VALUES (
+                        '{transactionId}', '{customerId}', '{accountId}', '{statementId}', DATE '2026-05-01',
+                        'Original legacy text', 'original legacy text', -100.00, '{categoryId}', 'fnb_cheque_pdf',
+                        1, 'orig25-identity', 1, TRUE, NOW(), NOW());
+                    INSERT INTO import_commit_receipts (
+                        id, customer_id, operation_id, financial_account_id, request_digest, state,
+                        statement_import_id, result, created_at, updated_at)
+                    VALUES (
+                        '{receiptId}', '{customerId}', '{operationId}', '{accountId}', 'orig25-digest', 'Committed',
+                        '{statementId}', jsonb_build_object('statement_import_id', '{statementId}'), NOW(), NOW());
+                    """);
+            }
+
+            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
+
+            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
+            {
+                Assert.Equal("true|unknown", (string)(await PersistenceTestSupport.ScalarAsync(connection,
+                    $"SELECT description_unavailable::text || '|' || description_provenance FROM transactions WHERE id = '{transactionId}'"))!);
+                Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection,
+                    $"SELECT COUNT(*) FROM import_commit_receipts WHERE id = '{receiptId}' AND state = 'Committed'")));
+            }
+        }
+        finally
+        {
+            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+        }
+    }
 }
