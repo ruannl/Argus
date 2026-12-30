@@ -76,6 +76,14 @@ public sealed class BudgetPeriodTests
         Assert.Equal(new DateOnly(2026, 9, 1), multi.Period!.Start);
         Assert.Equal(_today, multi.Period.End);
         Assert.Equal("last_three_months", multi.Period.Preset);
+
+        PeriodResolution multiTwelve = ReportingPeriods.Resolve(
+            new ReportPeriodRequest("calendar", "last_twelve_months", null, null, null, null),
+            _today,
+            []);
+        Assert.Equal(new DateOnly(2025, 12, 1), multiTwelve.Period!.Start);
+        Assert.Equal(_today, multiTwelve.Period.End);
+        Assert.Equal("last_twelve_months", multiTwelve.Period.Preset);
     }
 
     [Fact]
@@ -109,6 +117,11 @@ public sealed class BudgetPeriodTests
             Encoding.UTF8.GetBytes("""{"period":{"mode":"calendar","preset":"month","month":"2026-10"},"coverage_page":2}"""),
             out BudgetQueryRequest? calendar,
             out _));
+        Assert.True(BudgetJson.TryParseQuery(
+            Encoding.UTF8.GetBytes("""{"period":{"mode":"calendar","preset":"last_twelve_months"}}"""),
+            out BudgetQueryRequest? twelve,
+            out _));
+        Assert.Equal("last_twelve_months", twelve!.Period!.Preset);
         Assert.Equal("2026-10", calendar!.Period!.Month);
         Assert.Equal(2, calendar.CoveragePage);
 

@@ -17,6 +17,7 @@ public sealed class Customer
     public int FailedLoginCount { get; set; }
     public DateTime? LockedUntil { get; set; }
     public DateTime? CategoriesSeededAt { get; set; }
+    public JsonDocument? SuggestionExclusions { get; set; }
 }
 
 public sealed class Session
@@ -123,6 +124,7 @@ public sealed class StatementImport
     public Guid FinancialAccountId { get; set; }
     public string SourceType { get; set; } = string.Empty;
     public string StatementLabel { get; set; } = string.Empty;
+    public string? SourceFilename { get; set; }
     public string StatementFingerprint { get; set; } = string.Empty;
     public DateOnly StartDate { get; set; }
     public DateOnly EndDate { get; set; }
@@ -168,6 +170,8 @@ public sealed class Transaction
     public string? SourceIdValue { get; set; }
     public string? MerchantKey { get; set; }
     public bool CategoryConfirmed { get; set; }
+    public bool DescriptionUnavailable { get; set; }
+    public string DescriptionProvenance { get; set; } = "unknown";
 }
 
 public sealed class TransactionMerchantTag
@@ -190,6 +194,7 @@ public sealed class ImportReview
     public Guid CustomerId { get; set; }
     public Guid FinancialAccountId { get; set; }
     public string SourceKind { get; set; } = string.Empty;
+    public string? SourceFilename { get; set; }
     public JsonDocument ParserConfig { get; set; } = JsonDocument.Parse("{}");
     public string Currency { get; set; } = "ZAR";
     public DateOnly? StartDate { get; set; }
@@ -241,6 +246,8 @@ public sealed class ImportReviewRow
     public string WithinFileState { get; set; } = "none";
     public bool Skip { get; set; }
     public bool Override { get; set; }
+    public Guid? ReplaceTransactionId { get; set; }
+    public bool KeepWithoutDescription { get; set; }
     public JsonDocument SuggestedTagIds { get; set; } = JsonDocument.Parse("[]");
     public JsonDocument SuggestedTagEvidence { get; set; } = JsonDocument.Parse("{}");
     public JsonDocument SelectedTagIds { get; set; } = JsonDocument.Parse("[]");

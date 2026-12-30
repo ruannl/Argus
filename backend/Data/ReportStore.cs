@@ -16,6 +16,8 @@ namespace argus.Server.Data;
 /// </summary>
 public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory, TimeProvider timeProvider, IReportFaultInjector faults, IBudgetFaultInjector? budgetFaults = null)
 {
+    private const int CategoryTrendMonths = 12;
+
     private const string CoverageSql = """
         SELECT lower(r)::text AS "Start", (upper(r) - 1)::text AS "End"
         FROM (
@@ -471,9 +473,9 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
 
     private sealed record CategoryTrendItem(Guid Id, string DisplayName, string Kind, bool IsArchived)
     {
-        public decimal[] MoneyOut { get; } = new decimal[6];
-        public long[] Count { get; } = new long[6];
-        public decimal[] ComparedPrior { get; } = new decimal[6];
+        public decimal[] MoneyOut { get; } = new decimal[CategoryTrendMonths];
+        public long[] Count { get; } = new long[CategoryTrendMonths];
+        public decimal[] ComparedPrior { get; } = new decimal[CategoryTrendMonths];
     }
 
     private sealed record CoverageRange(DateOnly Start, DateOnly End);
@@ -1053,7 +1055,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
                                                                             IReadOnlyList<SalaryCycleStartRef> starts,
                                                                             CancellationToken cancellationToken)
     {
-        List<ResolvedPeriod> months = new(6);
+        List<ResolvedPeriod> months = new(CategoryTrendMonths);
         if (period.Mode == "salary_cycle")
         {
             if (salaryCycleBuckets.Count == 0)
@@ -1077,7 +1079,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
         else
         {
             DateOnly currentMonthStart = ReportingPeriods.MonthStart(today);
-            for (int offset = -5; offset <= 0; offset++)
+            for (int offset = -(CategoryTrendMonths - 1); offset <= 0; offset++)
             {
                 if (!ReportingPeriods.TryAddMonths(currentMonthStart, offset, out DateOnly monthStart))
                 {
@@ -1588,7 +1590,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
         ReportPeriodRequest? periodRequest = request.Period;
         string mode = periodRequest?.Mode ?? "salary_cycle";
         if (string.Equals(mode, "calendar", StringComparison.Ordinal) &&
-            periodRequest!.Preset is "last_three_months" or "last_six_months")
+            periodRequest!.Preset is "last_three_months" or "last_six_months" or "last_twelve_months")
         {
             await scope.CommitAsync(cancellationToken);
             return BudgetUnsupported("multi_month", plan, asOf, today);

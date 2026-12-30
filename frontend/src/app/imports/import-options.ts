@@ -1,6 +1,7 @@
 import type { ImportParseOptions, ImportParserConfig } from "@/lib/server/backend-client";
 
-export type SourceKind = "fnb" | "standard_bank_pdf" | "generic_csv";
+export type SourceKind =
+  "fnb" | "standard_bank_pdf" | "fnb_credit_card_pdf" | "fnb_cheque_pdf" | "generic_csv";
 
 export function buildParserConfig(mapping: Record<string, string>): ImportParserConfig {
   const numberOrNull = (value: string | undefined): number | null => {
@@ -50,10 +51,13 @@ export function buildUploadOptions(
   mapping: Record<string, string>,
   mode: "inspect" | "prepare",
   century = "",
+  sourceFilename = "",
 ): ImportParseOptions {
+  const trimmedFilename = sourceFilename.trim();
   const options: ImportParseOptions = {
     financial_account_id: accountId,
     source_kind: sourceKind,
+    source_filename: trimmedFilename === "" ? null : trimmedFilename,
     start_date: startDate || null,
     end_date: endDate || null,
     currency: "ZAR",
@@ -72,6 +76,10 @@ export function buildUploadOptions(
         ? { century: Number(trimmed) }
         : {}),
     };
+  } else if (sourceKind === "fnb_credit_card_pdf") {
+    options.parser_config = { format: "fnb_credit_card" };
+  } else if (sourceKind === "fnb_cheque_pdf") {
+    options.parser_config = { format: "fnb_cheque" };
   } else {
     options.parser_config = { format: "fnb" };
   }

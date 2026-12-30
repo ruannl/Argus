@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using argus.Server.Finance;
 using Microsoft.EntityFrameworkCore;
 
@@ -15,15 +17,6 @@ public static class SuggestionLoader
     private const int MaxSimilarHistoryRows = 5_000;
     private const int MinimumFamilyTokenLength = 4;
 
-    private static readonly HashSet<string> _genericMerchantTokens = new(StringComparer.Ordinal)
-    {
-        "account", "atm", "bank", "card", "cash", "credit", "debit", "eft",
-        "fee", "fees", "for", "from", "instalment", "instalments", "into",
-        "merchant", "mobile", "online", "order", "payment", "pos", "purchase",
-        "ref", "reference", "retail", "scheduled", "service", "services",
-        "shop", "statement", "store", "the", "transfer", "via", "with",
-    };
-
     public static async Task<SuggestionData> LoadAsync(ArgusDbContext context,
                                                        Guid customerId,
                                                        IReadOnlyCollection<string> normalizedDescriptions,
@@ -37,83 +30,22 @@ public static class SuggestionLoader
             .Where(description => !string.IsNullOrWhiteSpace(description))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
+        IReadOnlySet<string> excludedTokens = await LoadExcludedTokensAsync(context, customerId, cancellationToken);
         string[] keys = descriptions
-            .Select(description => MerchantKey.FromDescription(description))
+            .Select(description => MerchantKey.FromDescription(description, excludedTokens))
             .Where(key => key is not null)
             .Select(key => key!)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
         if (keys.Length > 0)
         {
-            var totalRows = await context.Transactions
-                .AsNoTracking()
-                .Where(transaction => transaction.CustomerId == customerId &&
-                                      transaction.MerchantKey != null &&
-                                      keys.Contains(transaction.MerchantKey))
-                .GroupBy(transaction => transaction.MerchantKey!)
-                .Select(grouped => new
-                {
-                    MerchantKey = grouped.Key,
-                    Count = grouped.Count(),
-                }).ToListAsync(cancellationToken);
-            foreach (var row in totalRows)
+            if (excludedTokens.Count == 0)
             {
-                totalCounts[row.MerchantKey] = row.Count;
+                await LoadExactHistoryAsync(context, customerId, keys, totalCounts, tagCounts, categoryCounts, cancellationToken);
             }
-
-            var tagRows = await (
-                from transaction in context.Transactions
-                join link in context.TransactionMerchantTags
-                    on new { transaction.CustomerId, Id = transaction.Id } equals new { link.CustomerId, Id = link.TransactionId }
-                join tag in context.MerchantTags
-                    on new { link.CustomerId, Id = link.MerchantTagId } equals new { tag.CustomerId, tag.Id }
-                where transaction.CustomerId == customerId &&
-                      keys.Contains(transaction.MerchantKey!) &&
-                      !tag.IsArchived
-                group link by new { transaction.MerchantKey, link.MerchantTagId } into grouped
-                select new
-                {
-                    grouped.Key.MerchantKey,
-                    grouped.Key.MerchantTagId,
-                    Count = grouped.Count(),
-                }).ToListAsync(cancellationToken);
-            foreach (var row in tagRows)
+            else
             {
-                string key = row.MerchantKey!;
-                if (!tagCounts.TryGetValue(key, out Dictionary<Guid, int>? counts))
-                {
-                    counts = [];
-                    tagCounts[key] = counts;
-                }
-                counts[row.MerchantTagId] = row.Count;
-            }
-
-            var categoryRows = await (
-                from transaction in context.Transactions
-                join category in context.Categories
-                    on new { transaction.CustomerId, Id = transaction.CategoryId } equals new { category.CustomerId, category.Id }
-                where transaction.CustomerId == customerId &&
-                      keys.Contains(transaction.MerchantKey!) &&
-                      transaction.CategoryConfirmed &&
-                      category.Kind != "Uncategorised" &&
-                      !category.IsArchived
-                group transaction by new { transaction.MerchantKey, transaction.CategoryId, category.DisplayName } into grouped
-                select new
-                {
-                    grouped.Key.MerchantKey,
-                    grouped.Key.CategoryId,
-                    grouped.Key.DisplayName,
-                    Count = grouped.Count(),
-                }).ToListAsync(cancellationToken);
-            foreach (var row in categoryRows)
-            {
-                string key = row.MerchantKey!;
-                if (!categoryCounts.TryGetValue(key, out Dictionary<Guid, (string Name, int Count)>? counts))
-                {
-                    counts = [];
-                    categoryCounts[key] = counts;
-                }
-                counts[row.CategoryId] = (row.DisplayName, row.Count);
+                await LoadFilteredExactHistoryAsync(context, customerId, keys, excludedTokens, totalCounts, tagCounts, categoryCounts, cancellationToken);
             }
         }
 
@@ -145,9 +77,9 @@ public static class SuggestionLoader
 
         List<AliasRule> aliases = await LoadAliasesAsync(context, customerId, cancellationToken);
         IReadOnlyDictionary<string, SimilarCategoryRule> similarCategories =
-            await LoadSimilarCategoriesAsync(context, customerId, descriptions, history, aliases, cancellationToken);
+            await LoadSimilarCategoriesAsync(context, customerId, descriptions, history, aliases, excludedTokens, cancellationToken);
 
-        return new SuggestionData(history, aliases, similarCategories);
+        return new SuggestionData(history, aliases, similarCategories, excludedTokens);
     }
 
     private static async Task<IReadOnlyDictionary<string, SimilarCategoryRule>> LoadSimilarCategoriesAsync(
@@ -156,12 +88,13 @@ public static class SuggestionLoader
         IReadOnlyList<string> descriptions,
         IReadOnlyDictionary<string, HistoryRule> history,
         IReadOnlyList<AliasRule> aliases,
+        IReadOnlySet<string> excludedTokens,
         CancellationToken cancellationToken)
     {
         var result = new Dictionary<string, SimilarCategoryRule>(StringComparer.Ordinal);
         string[] primaryTokens = descriptions
-            .Where(description => !HasDirectCategoryEvidence(description, history, aliases))
-            .Select(description => MerchantKey.PrimaryToken(description))
+            .Where(description => !HasDirectCategoryEvidence(description, history, aliases, excludedTokens))
+            .Select(description => MerchantKey.PrimaryToken(description, excludedTokens))
             .Where(IsUsableFamilyToken)
             .Select(token => token!)
             .Distinct(StringComparer.Ordinal)
@@ -196,17 +129,20 @@ public static class SuggestionLoader
         var merchants = new Dictionary<string, HistoricalMerchant>(StringComparer.Ordinal);
         foreach (var row in rows)
         {
-            string primaryToken = PrimaryTokenFromMerchantKey(row.MerchantKey);
-            if (!IsUsableFamilyToken(primaryToken))
+            string? effectiveKey = MerchantKey.FilterStoredKey(row.MerchantKey, excludedTokens);
+            string? primaryToken = MerchantKey.FirstToken(effectiveKey);
+            if (effectiveKey is null || !IsUsableFamilyToken(primaryToken))
             {
                 continue;
             }
-            if (!merchants.TryGetValue(row.MerchantKey, out HistoricalMerchant? merchant))
+            if (!merchants.TryGetValue(effectiveKey, out HistoricalMerchant? merchant))
             {
-                merchant = new HistoricalMerchant(row.MerchantKey, primaryToken);
-                merchants[row.MerchantKey] = merchant;
+                merchant = new HistoricalMerchant(effectiveKey, primaryToken!);
+                merchants[effectiveKey] = merchant;
             }
-            merchant.Categories[row.CategoryId] = (row.CategoryName, row.Count);
+            merchant.Categories[row.CategoryId] = merchant.Categories.TryGetValue(row.CategoryId, out (string Name, int Count) existing)
+                ? (row.CategoryName, existing.Count + row.Count)
+                : (row.CategoryName, row.Count);
             merchant.TotalCount += row.Count;
         }
         if (merchants.Count == 0)
@@ -282,9 +218,10 @@ public static class SuggestionLoader
 
     private static bool HasDirectCategoryEvidence(string description,
                                                   IReadOnlyDictionary<string, HistoryRule> history,
-                                                  IReadOnlyList<AliasRule> aliases)
+                                                  IReadOnlyList<AliasRule> aliases,
+                                                  IReadOnlySet<string> excludedTokens)
     {
-        string? key = MerchantKey.FromDescription(description);
+        string? key = MerchantKey.FromDescription(description, excludedTokens);
         if (key is not null &&
             history.TryGetValue(key, out HistoryRule? rule) &&
             rule.CategoryId is not null)
@@ -296,16 +233,10 @@ public static class SuggestionLoader
             alias.CategoryId is not null && TagSuggestions.Matches(description, alias.Tokens));
     }
 
-    private static string PrimaryTokenFromMerchantKey(string merchantKey)
-    {
-        int separator = merchantKey.IndexOf(' ');
-        return separator < 0 ? merchantKey : merchantKey[..separator];
-    }
-
     private static bool IsUsableFamilyToken(string? token) =>
         token is not null &&
         token.Length >= MinimumFamilyTokenLength &&
-        !_genericMerchantTokens.Contains(token);
+        !MerchantKey.GenericTokens.Contains(token);
 
     private static void AddIndex(Dictionary<string, List<HistoricalMerchant>> index,
                                  string token,
@@ -317,6 +248,246 @@ public static class SuggestionLoader
             index[token] = entries;
         }
         entries.Add(merchant);
+    }
+
+    private static async Task<IReadOnlySet<string>> LoadExcludedTokensAsync(ArgusDbContext context,
+                                                                             Guid customerId,
+                                                                             CancellationToken cancellationToken)
+    {
+        JsonDocument? document = await context.Customers
+            .AsNoTracking()
+            .Where(customer => customer.Id == customerId)
+            .Select(customer => customer.SuggestionExclusions)
+            .SingleOrDefaultAsync(cancellationToken);
+        var tokens = new HashSet<string>(StringComparer.Ordinal);
+        foreach (SuggestionExclusionRecord exclusion in FinanceStore.ParseSuggestionExclusions(document))
+        {
+            foreach (string token in Regex.Split(exclusion.NormalizedKeyword, "[^a-z0-9]+"))
+            {
+                if (token.Length > 1)
+                {
+                    tokens.Add(token);
+                }
+            }
+        }
+
+        return tokens;
+    }
+
+    private static async Task LoadExactHistoryAsync(ArgusDbContext context,
+                                                    Guid customerId,
+                                                    string[] keys,
+                                                    Dictionary<string, int> totalCounts,
+                                                    Dictionary<string, Dictionary<Guid, int>> tagCounts,
+                                                    Dictionary<string, Dictionary<Guid, (string Name, int Count)>> categoryCounts,
+                                                    CancellationToken cancellationToken)
+    {
+        var totalRows = await context.Transactions
+            .AsNoTracking()
+            .Where(transaction => transaction.CustomerId == customerId &&
+                                  transaction.MerchantKey != null &&
+                                  keys.Contains(transaction.MerchantKey))
+            .GroupBy(transaction => transaction.MerchantKey!)
+            .Select(grouped => new
+            {
+                MerchantKey = grouped.Key,
+                Count = grouped.Count(),
+            }).ToListAsync(cancellationToken);
+        foreach (var row in totalRows)
+        {
+            totalCounts[row.MerchantKey] = row.Count;
+        }
+
+        var tagRows = await (
+            from transaction in context.Transactions
+            join link in context.TransactionMerchantTags
+                on new { transaction.CustomerId, Id = transaction.Id } equals new { link.CustomerId, Id = link.TransactionId }
+            join tag in context.MerchantTags
+                on new { link.CustomerId, Id = link.MerchantTagId } equals new { tag.CustomerId, tag.Id }
+            where transaction.CustomerId == customerId &&
+                  keys.Contains(transaction.MerchantKey!) &&
+                  !tag.IsArchived
+            group link by new { transaction.MerchantKey, link.MerchantTagId } into grouped
+            select new
+            {
+                grouped.Key.MerchantKey,
+                grouped.Key.MerchantTagId,
+                Count = grouped.Count(),
+            }).ToListAsync(cancellationToken);
+        foreach (var row in tagRows)
+        {
+            string key = row.MerchantKey!;
+            if (!tagCounts.TryGetValue(key, out Dictionary<Guid, int>? counts))
+            {
+                counts = [];
+                tagCounts[key] = counts;
+            }
+            counts[row.MerchantTagId] = row.Count;
+        }
+
+        var categoryRows = await (
+            from transaction in context.Transactions
+            join category in context.Categories
+                on new { transaction.CustomerId, Id = transaction.CategoryId } equals new { category.CustomerId, Id = category.Id }
+            where transaction.CustomerId == customerId &&
+                  keys.Contains(transaction.MerchantKey!) &&
+                  transaction.CategoryConfirmed &&
+                  category.Kind != "Uncategorised" &&
+                  !category.IsArchived
+            group transaction by new { transaction.MerchantKey, transaction.CategoryId, category.DisplayName } into grouped
+            select new
+            {
+                grouped.Key.MerchantKey,
+                grouped.Key.CategoryId,
+                grouped.Key.DisplayName,
+                Count = grouped.Count(),
+            }).ToListAsync(cancellationToken);
+        foreach (var row in categoryRows)
+        {
+            string key = row.MerchantKey!;
+            if (!categoryCounts.TryGetValue(key, out Dictionary<Guid, (string Name, int Count)>? counts))
+            {
+                counts = [];
+                categoryCounts[key] = counts;
+            }
+            counts[row.CategoryId] = (row.DisplayName, row.Count);
+        }
+    }
+
+    private static async Task LoadFilteredExactHistoryAsync(ArgusDbContext context,
+                                                            Guid customerId,
+                                                            string[] keys,
+                                                            IReadOnlySet<string> excludedTokens,
+                                                            Dictionary<string, int> totalCounts,
+                                                            Dictionary<string, Dictionary<Guid, int>> tagCounts,
+                                                            Dictionary<string, Dictionary<Guid, (string Name, int Count)>> categoryCounts,
+                                                            CancellationToken cancellationToken)
+    {
+        string excluded = string.Join('|', excludedTokens.Order(StringComparer.Ordinal));
+        string delimitedKeys = string.Join('|', keys.Order(StringComparer.Ordinal));
+        const string keyedCte = """
+            WITH keyed AS (
+                SELECT t.id,
+                       t.category_id,
+                       t.category_confirmed,
+                       NULLIF((SELECT string_agg(token, ' ' ORDER BY ord)
+                               FROM unnest(regexp_split_to_array(t.merchant_key, ' ')) WITH ORDINALITY AS parts(token, ord)
+                               WHERE token <> ''
+                                 AND NOT (token = ANY(string_to_array({1}, '|')))), '') AS effective_key
+                FROM transactions t
+                WHERE t.customer_id = {0} AND t.merchant_key IS NOT NULL
+                  AND (
+                      t.merchant_key = ANY(string_to_array({2}, '|'))
+                      OR EXISTS (
+                          SELECT 1
+                          FROM unnest(string_to_array(t.merchant_key, ' ')) AS stored(token)
+                          WHERE stored.token = ANY(string_to_array({1}, '|'))
+                      )
+                  )
+            )
+            """;
+
+        List<MerchantCountRow> totalRows = await context.Database.SqlQueryRaw<MerchantCountRow>(
+            keyedCte + """
+            SELECT effective_key AS "MerchantKey", COUNT(*)::int AS "Count"
+            FROM keyed
+            WHERE effective_key = ANY(string_to_array({2}, '|'))
+            GROUP BY effective_key
+            """,
+            customerId,
+            excluded,
+            delimitedKeys).ToListAsync(cancellationToken);
+        foreach (MerchantCountRow row in totalRows)
+        {
+            if (row.MerchantKey is not null)
+            {
+                totalCounts[row.MerchantKey] = row.Count;
+            }
+        }
+
+        List<TagCountRow> tagRows = await context.Database.SqlQueryRaw<TagCountRow>(
+            keyedCte + """
+            SELECT keyed.effective_key AS "MerchantKey",
+                   link.merchant_tag_id AS "MerchantTagId",
+                   COUNT(*)::int AS "Count"
+            FROM keyed
+            JOIN transaction_merchant_tags link
+              ON link.customer_id = {0} AND link.transaction_id = keyed.id
+            JOIN merchant_tags tag
+              ON tag.customer_id = {0} AND tag.id = link.merchant_tag_id
+            WHERE keyed.effective_key = ANY(string_to_array({2}, '|'))
+              AND NOT tag.is_archived
+            GROUP BY keyed.effective_key, link.merchant_tag_id
+            """,
+            customerId,
+            excluded,
+            delimitedKeys).ToListAsync(cancellationToken);
+        foreach (TagCountRow row in tagRows)
+        {
+            if (row.MerchantKey is null)
+            {
+                continue;
+            }
+            if (!tagCounts.TryGetValue(row.MerchantKey, out Dictionary<Guid, int>? counts))
+            {
+                counts = [];
+                tagCounts[row.MerchantKey] = counts;
+            }
+            counts[row.MerchantTagId] = row.Count;
+        }
+
+        List<CategoryCountRow> categoryRows = await context.Database.SqlQueryRaw<CategoryCountRow>(
+            keyedCte + """
+            SELECT keyed.effective_key AS "MerchantKey",
+                   keyed.category_id AS "CategoryId",
+                   category.display_name AS "CategoryName",
+                   COUNT(*)::int AS "Count"
+            FROM keyed
+            JOIN categories category
+              ON category.customer_id = {0} AND category.id = keyed.category_id
+            WHERE keyed.effective_key = ANY(string_to_array({2}, '|'))
+              AND keyed.category_confirmed
+              AND category.kind <> 'Uncategorised'
+              AND NOT category.is_archived
+            GROUP BY keyed.effective_key, keyed.category_id, category.display_name
+            """,
+            customerId,
+            excluded,
+            delimitedKeys).ToListAsync(cancellationToken);
+        foreach (CategoryCountRow row in categoryRows)
+        {
+            if (row.MerchantKey is null)
+            {
+                continue;
+            }
+            if (!categoryCounts.TryGetValue(row.MerchantKey, out Dictionary<Guid, (string Name, int Count)>? counts))
+            {
+                counts = [];
+                categoryCounts[row.MerchantKey] = counts;
+            }
+            counts[row.CategoryId] = (row.CategoryName, row.Count);
+        }
+    }
+
+    private sealed class MerchantCountRow
+    {
+        public string? MerchantKey { get; set; }
+        public int Count { get; set; }
+    }
+
+    private sealed class TagCountRow
+    {
+        public string? MerchantKey { get; set; }
+        public Guid MerchantTagId { get; set; }
+        public int Count { get; set; }
+    }
+
+    private sealed class CategoryCountRow
+    {
+        public string? MerchantKey { get; set; }
+        public Guid CategoryId { get; set; }
+        public string CategoryName { get; set; } = string.Empty;
+        public int Count { get; set; }
     }
 
     private static async Task<List<AliasRule>> LoadAliasesAsync(ArgusDbContext context,

@@ -275,6 +275,20 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   border-color: var(--accent-hover);
 }
 
+.finance-workspace .rounded-full.review-classification-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.25rem;
+  max-width: 100%;
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.4375rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.5;
+  text-align: center;
+}
+
 .finance-workspace :is(button, a).border-line {
   border-color: var(--control-line);
 }
@@ -774,6 +788,9 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
 }
 @media (pointer: coarse) {
   .finance-workspace :is(button, a.rounded-full, .finance-action) {
+    min-height: 2.75rem;
+  }
+  .finance-workspace .rounded-full.review-classification-chip {
     min-height: 2.75rem;
   }
   .finance-workspace label:has(input[type="checkbox"]) {

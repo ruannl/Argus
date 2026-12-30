@@ -7,20 +7,22 @@ product brief or `docs/plans/02-statement-import.md`.
 
 ## Supported statements
 
-**Current scope (2026-11-22, Plan 2 revision 10).** The product accepts FNB
-CSV/ZIP, generic mapped CSV, and the Standard Bank PDF production profile
-documented below. The PDF preset applies to the operator-supplied Standard Bank
-statement shape: 612x792 points, one fixed masthead image per page, AES-256
-revision 6 encryption with an empty user password, and the documented
-metadata/header/row/postamble/footer forms. The originals disable the text-copy
-permission bit; the operator explicitly accepted import after empty-user
-authentication, and no owner password is supplied. A PDF that requires a
-nonempty user password, uses unsupported protection, or carries an unapproved
-layout or image is rejected before a review is created. The historical PDF
-implementation verdict `963d287e-c3e0-4214-ba9d-1aac0750ac9f` remains NO-GO and
-is not relabelled. Thread #6 records later code reviews, the operator's
-acceptance of two documented limitations (owner-path extraction and crafted
-source-word omission), and a limited contract/evidence GO; implementation
+**Current scope (2026-11-22, Plan 2 revision 10; extended by accepted Thread
+#29 and Thread #17 Requirement v1).** The product accepts FNB CSV/ZIP, generic
+mapped CSV, the Standard Bank PDF production profile, the supplied FNB Private
+Wealth Credit Card PDF profile and the supplied FNB Fusion Private Wealth
+Cheque PDF profile documented below. The Standard Bank preset applies to the
+operator-supplied statement shape: 612x792 points, one fixed masthead image per
+page, AES-256 revision 6 encryption with an empty user password, and the
+documented metadata/header/row/postamble/footer forms. The originals disable the
+text-copy permission bit; the operator explicitly accepted import after
+empty-user authentication, and no owner password is supplied. A PDF that
+requires a nonempty user password, uses unsupported protection, or carries an
+unapproved layout or image is rejected before a review is created. The
+historical PDF implementation verdict `963d287e-c3e0-4214-ba9d-1aac0750ac9f`
+remains NO-GO and is not relabelled. Thread #6 records later code reviews, the
+operator's acceptance of two documented limitations (owner-path extraction and
+crafted source-word omission), and a limited contract/evidence GO; implementation
 acceptance and publication remain separate decisions.
 
 | Source            | Accepted shape                                                                                               | Notes                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -28,7 +30,136 @@ acceptance and publication remain separate decisions.
 | FNB CSV           | Six-line preamble, seventh-line `Date,Amount,Balance,Description` header, four fields per row                | The balance column is ignored. Preamble and balance never persist or display.                                                                                                                                                                                                                                                                                                           |
 | FNB ZIP           | Exactly one root-level `.csv` entry                                                                          | No nested paths, directories, extra entries, traversal, or expansion beyond 10 MB.                                                                                                                                                                                                                                                                                                      |
 | Standard Bank PDF | Standard Bank 612x792 text statement with the one approved masthead asset and the documented metadata/table/postamble forms | AES-256 V5/R6 with an empty user password is accepted, including the originals' disabled text-copy bit; no owner password is supplied. Exactly one approved fixed masthead image per page; other images and layouts reject. Balances, available balance and summary values are ignored and never stored. No OCR or arbitrary Standard Bank layouts. |
+| FNB Private Wealth Credit Card PDF | Supplied 595.2x841.92 text layout: summary page plus transaction pages with card groups, Straight Facility and Budget Facility columns, and a printed statement date | Straight Facility activity only; any non-zero Budget Facility amount refuses as `budget_facility_unsupported`. Card dates resolve against the printed statement date; no coverage period is proposed, so the customer confirms coverage. A transaction before the confirmed start keeps its true date with a `date_before_coverage` warning; a transaction after the end remains `date_outside_period`. Missing primary descriptions are flagged `description_unavailable` and need an optional customer description, an explicit keep-without-description decision, or a skip before commit. Card/account identifiers and metadata are never returned, stored or logged. No OCR, card-by-card splitting, or other card layouts. |
+| FNB Fusion Private Wealth Cheque PDF | Supplied 595.2x841.92 text layout with and without the FNB verification stamp: summary page, posted transaction table across pages, closing/turnover footer or continuation page and optional legal-only pages | Posted dates come from the transaction row and resolve against the printed statement date; the printed statement period is proposed for confirmation. Rows outside customer-confirmed coverage remain `date_outside_period`. Printed credit/debit turnover counts and sums must equal the extracted rows. Balances, accrued charge columns, summaries, stamps and legal text are never transactions. Missing primary descriptions are flagged `description_unavailable` and need an optional customer description, an explicit keep-without-description decision, or a skip before commit. Account, personal, stamp and verification-reference metadata are never returned, stored or logged. No OCR or other FNB layouts. |
 | Generic CSV       | Customer-confirmed header line, delimiter, columns, date format, decimal/thousands separators, and sign mode | Columns are addressed by zero-based index. Mapping and coverage changes require a new review. The FNB preamble shape is excluded independently of the selected delimiter, including quoted metadata labels; a header line inside it is rejected. A boundary requires a recognized transaction header or an explicit FNB title, so ordinary description-first data is not misclassified. |
+
+### FNB Private Wealth Credit Card PDF extraction
+
+The card profile requires the selectable text layer and the supplied two-page
+layout (page 1 summary followed by the transaction table page; additional pages
+without supported structure are refused). Every page's printed `Page N of M`
+marker must match the document, and the title, statement date, payment-due date
+and summary labels must be present. The parser reads the card table positionally,
+ignores supplementary `Foreign Amount:` lines, and does not store card numbers,
+masked card identifiers, addresses or statement metadata.
+Raster images in the supplied layout (including images covering unavailable
+description text) are permitted and never interpreted or OCR'd; a page with no
+extractable text refuses as `text_pdf_required`. The transaction table ends at
+the Budget amount column; a tiny vertical control/reference glyph column in the
+right page margin is ignored and never treated as a row, date or amount.
+
+Every transaction row must have an establishable date and signed amount. Card
+subtotals must equal their card's signed detail, the summary's Used amount must
+equal the card subtotal sum, and the printed opening/closing balances must equal
+the card and account-level detail reconciliation. Missing transaction pages,
+unexplained lines, malformed dates or amounts and reconciliation mismatches
+refuse as `unsupported_layout` before a review is created. A printed statement
+date resolves each `dd MMM` row: a day/month on or before the statement day/month
+uses the statement year, a month later than the statement month resolves to the
+previous year, and a same-month day later than the statement day is treated as
+ambiguous and refuses as `unsupported_layout` instead of guessing a year. The
+card statement prints no coverage period, so no coverage dates are proposed; the
+capture screen shows the earliest and latest extracted transaction dates as
+read-only context without filling in or substituting for customer-confirmed
+coverage. When the customer confirms coverage dates, earlier-dated card rows remain valid at their printed
+date with a `date_before_coverage` warning in review; the confirmed coverage
+range stored on the import and used by reports is never widened. Later-dated
+rows keep the ordinary `date_outside_period` validation.
+
+Rows with no text in the primary description column are flagged
+`description_unavailable`. Any readable secondary text is preserved, with the
+ordinary `No description` display fallback when none exists. The original source
+value remains in its source values (empty when no text was extracted), so
+clearing an entered description restores the original matching identity; a
+literal `No description` in extracted text remains distinct from an absent
+description. The customer may enter an optional description for that transaction;
+a saved description replaces the display and matching text for that row. Such a
+row cannot be committed until the customer enters a description, ticks
+`Keep without description`, or marks it skipped; the server enforces this as
+`description_decision_required`. Entering a description or keeping the row
+changes only that explicit decision and stores no new source metadata; an
+unacknowledged row is never silently committed. Existing CSV and Standard Bank
+flows keep their existing empty-description warning behavior.
+
+### FNB Fusion Private Wealth Cheque PDF extraction
+
+The cheque-account profile requires the selectable text layer and the supplied
+FNB Fusion text layout, with or without the FNB verification stamp. Closing
+Balance and the turnover summary may appear at the bottom of the last table
+page or on a continuation page that does not repeat the table heading. Every
+page's printed `Page N of M` marker must match the document, and the
+product title, printed statement period, statement date and summary anchors
+must be present. The parser accepts both stamped and unstamped copies as bank
+statement inputs; the stamp adds no authenticity, ownership or transaction
+meaning. Raster images, including the verification stamp and images covering
+unavailable description text, are permitted and never interpreted or OCR'd; a
+page with no extractable text refuses as `text_pdf_required`.
+
+The printed statement period is proposed for coverage, and the customer still
+confirms ZAR and the inclusive coverage dates before preparing a review. Each
+posted row is read positionally: its printed `dd MMM` posting date comes only
+from the date column, never from a card-reference date or verification stamp.
+The year resolves to the latest matching date on or before the printed statement
+date, and the resolved date must fall within the printed statement period. Rows
+outside the customer-confirmed coverage keep the ordinary `date_outside_period`
+validation; this cheque layout has no earlier-date exception. Credit rows are
+positive, debit rows negative. Readable primary and secondary description text
+is preserved, including card references printed on a row. Summary metadata,
+balances, accrued-charge columns, repeated table headings, closing balance,
+turnover labels, stamps and legal text are never transactions, and balances are
+not imported or reconciled.
+
+Every page marked by the document must be present, and a table page cannot start
+after the closing/turnover footer or appear as legal-only text. A continuation
+page without table headings is accepted only when it has a valid Closing
+Balance line and no transaction rows before it; after the turnover summary it
+may carry legal text. The parser compares the extracted credit and debit row counts and exact cent totals with
+the printed `No. Credit Transactions` and `No. Debit Transactions` turnover
+figures. Missing pages, malformed dates or amounts, unexplained table lines,
+turnover mismatches and unsupported layouts refuse as `unsupported_layout`
+before a review is created. No account number, customer name, address, stamp
+reference or full verification reference is returned, stored or logged. The
+separate optional bounded source basename is handled as described under
+privacy below.
+
+Rows with no text in the primary description column are flagged
+`description_unavailable`. Readable secondary text is preserved, with the
+ordinary `No description` display fallback when none exists. The original source
+value remains in its source values (empty when no text was extracted), so
+clearing an entered description restores the original matching identity; a
+literal `No description` in extracted text remains distinct from an absent
+description. The customer may enter an optional description for that transaction;
+a saved description replaces the display and matching text for that row. Such a
+row cannot be committed until the customer enters a description, ticks
+`Keep without description`, or marks it skipped, enforced by the same
+`description_decision_required` guard as the card profile.
+Re-uploading the same file or a matching stamped/unstamped copy suppresses
+already imported occurrences. The imported transaction retains whether its
+extracted description was unavailable, so a later same-date, same-amount match
+with an unavailable description on either side is flagged as an uncertain match
+even when the first copy had secondary text. Both FNB PDF profiles block commit
+on such a match until the customer chooses to skip the incoming row, import it
+as a distinct transaction, or replace the existing transaction's custom
+description with the readable incoming description. The replacement choice is
+bound to one exact same-profile candidate; when several existing records qualify
+the review requires an explicit target choice, and server validation checks the
+selected transaction's profile, customer, account and unavailable-description
+state before updating. Replacement updates the existing transaction description,
+matching text, source-description uncertainty and identity without importing a
+second transaction and without changing its category or tags. Readable near
+matches remain advisory warnings, distinct repeated rows still require a
+within-file group decision, and other formats keep their existing near-match
+policy. Provenance is tracked separately as readable, unavailable or unknown:
+migration 0025 preserves known-readable transactions (including readable rows
+created with schema 0024), treats unknown legacy FNB PDF descriptions as
+unavailable only for duplicate decisions, and reclassifies still-prepared FNB
+reviews by adding the ambiguity marker without expanding their stored candidate
+lists or inflating totals. Unknown-provenance matches require skip or
+include-as-distinct and never authorise overwriting the existing description;
+only known-unavailable transactions can be selected for replacement. A bounded
+Refresh duplicates run loads current visible candidates and recomputes totals and
+payload accounting when an upgraded review has no visible candidate list.
 
 ### Standard Bank PDF extraction
 
@@ -106,11 +237,17 @@ rejection, not a claim of broad real-bank certification. No OCR, image
 interpretation, vector or annotation analysis, new parser dependency, or
 balance use is added.
 
-**User-facing copy (CPDF-N2, corrected 2026-11-22).** `encrypted_pdf` means a
-nonempty user password or unsupported protection. `text_pdf_required` covers a
-PDF with no readable text **or an unsupported image**; it is not proof that
-every rejected file lacks a text layer. Both the upload component and the
-server-action error map use this wording.
+**User-facing copy (CPDF-N2, corrected 2026-11-22; extended for Thread #29).**
+`encrypted_pdf` means a nonempty user password or unsupported protection.
+`text_pdf_required` covers a PDF with no readable text **or an unsupported
+image**; it is not proof that every rejected file lacks a text layer.
+For the FNB Private Wealth Credit Card profile, `budget_facility_unsupported`
+means the statement shows Budget Facility activity. For both FNB PDF profiles,
+`description_decision_required` means a row with an unavailable description
+still needs an entered description, an explicit keep-without-description decision,
+or a skip before commit.
+The upload component and the server-action error map use these messages and list
+both cheque and credit-card PDF presets in the supported-format copy.
 
 The importer does not support OCR, scanned or image-only PDFs, PDFs that
 require a nonempty user password, arbitrary Standard Bank layouts,
@@ -211,15 +348,25 @@ the duplicate policy. Full rejected files never enter a review or history.
 Raw uploads are read request-locally and discarded after inspect, prepare, or
 failure. The browser keeps the selected `File` only in component memory and
 re-sends it with confirmed options. Reviews store sanitized mapped rows,
-warnings, duplicate annotations, and decisions; they never store raw bytes,
-filenames, preambles, balances, account metadata, or parser diagnostics.
+warnings, duplicate annotations, decisions, and the optional bounded source
+basename (never a path, raw bytes, preamble, balance, account metadata, or
+parser diagnostic). The basename is shown in the active Imports screen, on
+the prepared review view, on the committed Import history row, and in the
+Previous imports list for the matching owned account and format.
 
 Logs, audit events, URLs, and error response bodies never contain transaction
 descriptions, amounts, statement contents, user-defined category or tag names,
-filenames, or preambles. Authorized inspect, review, and statement responses do
+source filenames, or preambles. Authorized inspect, review, and statement responses do
 contain the mapped descriptions and amounts the customer is reviewing; that is
 the product content, not an error or log surface. Audit entries use generated identifiers and counts
-only. The original filename is not displayed in the UI.
+only. The selected file basename is shown on the active Imports page and sent
+as optional `source_filename` metadata with both inspect and prepare requests
+(never as the multipart filename, which stays `statement.bin`). Inspect parses
+request-locally and persists nothing; prepare strips path components, validates
+a 255-rune bounded control-character-free basename, and stores it on the
+prepared review, which is copied to the committed statement and returned in
+import history. It never enters logs, audit events, URLs, telemetry, fingerprints
+or duplicate identity.
 
 ## Review lifecycle
 
@@ -244,7 +391,13 @@ only. The original filename is not displayed in the UI.
    overridden. Tag suggestions are unselected and combine the customer's
    active tag names, explicit aliases, and the customer's own historical tag
    choices for the generated merchant key; exact tokens rank before truncated
-   prefixes. Category suggestions use explicit aliases first, then confirmed
+   prefixes. The merchant key drops common bank-framing words such as `POS`,
+   `purchase`, `payment`, `card`, `debit`, `credit`, `transfer`, `fee`,
+   `statement`, `account` and `reference`, and drops any word the customer
+   lists under Settings → Ignored keywords; a description with no substantive
+   words left produces no key and no key-based suggestion. Ignored keywords
+   affect only suggestion matching and never rewrite descriptions, aliases or
+   search. Category suggestions use explicit aliases first, then confirmed
    category history for the exact merchant key, and when that key has no
    category, a bounded fallback from confirmed history for a similar merchant
    family (same leading merchant token or compound brand suffix such as
@@ -258,8 +411,9 @@ only. The original filename is not displayed in the UI.
    open review, explicit categories saved on categorisable rows also offer a
    separate temporary suggestion for untouched rows in the same merchant
    family (exact key, leading token, or compound suffix such as Spar/SuperSpar);
-   the suggestion is never preselected or applied automatically and conflicting
-   similar-row choices suppress it. The customer can change or clear the
+   this same-review helper applies the same built-in filter and the customer's
+   ignored keywords, the suggestion is never preselected or applied
+   automatically and conflicting similar-row choices suppress it. The customer can change or clear the
    selection before commit. A deliberate review decision is confirmed at
    commit; an untouched suggestion stays unconfirmed and can be changed or
    deferred in Transactions after import.
@@ -285,6 +439,20 @@ the customer's active tag names, explicit aliases from Settings, and the
 customer's own historical tag choices for a generic merchant key. Exact tokens
 rank before truncated-prefix matches. They never auto-apply and never read
 another customer's history.
+
+The merchant key is derived from the first two significant description tokens
+after excluding one-character, numeric and English month tokens, a built-in
+bank-agnostic framing list, and the customer's own ignored keywords from
+Settings (stored per customer; excluded keywords may shorten or null the key).
+Customer-specific bank wording such as a statement prefix is added under
+Settings → Ignored keywords rather than a built-in bank list. That section
+lists the built-in words read-only from the backend and refuses an entry made
+only of built-in words so a saved keyword is never a silent no-op. Ignored
+keywords apply to same-review, historical and family suggestion matching only;
+they do not change stored descriptions, aliases or transaction search. If the
+review page cannot read the customer's ignored keywords, same-review suggestions
+from other rows are paused and a retry notice is shown rather than treating the
+failed list as empty.
 
 Category suggestions use the same alias/history composition but contribute no
 tag. Pattern:
@@ -369,8 +537,11 @@ are overlapping annotations, not extra buckets.
 - Within-file repeats require a deliberate decision; the importer never
   silently drops identical rows.
 - Near matches use the same account, the exact transaction date, and the same
-  amount, with token-set Jaccard similarity of at least 0.5. They are warnings
-  and default to included; they never suppress a row by themselves.
+  amount, with token-set Jaccard similarity of at least 0.5. A same-date,
+  same-amount row whose description is unavailable or empty is also surfaced as
+  a possible duplicate even when description similarity is low, so a missing
+  description cannot silently hide a match. Near matches are warnings and
+  default to included; they never suppress a row by themselves.
 - The statement fingerprint protects whole-statement repeats. A repeat commit
   is refused unless the customer explicitly confirms a statement override.
   Hiding does not release fingerprint protection.
@@ -411,9 +582,10 @@ review version and summary hash to one result.
 
 ## PDF parser child deployment
 
-**Active.** The `standard_bank_pdf` preset launches this child for inspect and
-prepare after the account, ZAR, period and upload guards pass. A rejected child
-result creates no review or finance record.
+**Active.** The `standard_bank_pdf`, `fnb_credit_card_pdf` and
+`fnb_cheque_pdf` presets launch this child for inspect and prepare after the
+account, ZAR, period and upload guards pass. A rejected child result creates no
+review or finance record.
 
 PDF extraction runs in a child mode of the backend assembly:
 
@@ -656,6 +828,15 @@ The production PDF profile adds no route or password field. Private acceptance
 must not print real rows, filenames or diagnostics. The historical PDF NO-GO is
 not relabelled by this implementation; the revision-10 final implementation
 review is separate.
+
+Opt-in private specimen checks run only when `ARGUS_PRIVATE_FNB_CARD_PDF_DIR` or
+`ARGUS_PRIVATE_FNB_CHEQUE_PDF_DIR` points at an authorized private folder. They
+publish only pass/fail and row counts. The cheque check requires the 75-row,
+77-row and 111-row specimens; the 77/111 rows alone do not satisfy the accepted
+75-row evidence, and it also accepts a 135-row continuation-page specimen when
+present. Per-specimen date/amount sequence comparison requires an
+authorized expected sequence and is marked `NOT RUN` when that material is
+absent; aggregate checks alone do not claim sequence accuracy.
 
 `413 file_too_large`; `415 unsupported_format`; `400 invalid_request`,
 `unsupported_encoding`, `unsafe_archive`, `encrypted_pdf`, `text_pdf_required`,

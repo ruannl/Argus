@@ -5,8 +5,10 @@ namespace argus.Server.Finance;
 /// <summary>
 /// Builds the generic merchant key used for history-based suggestions. It is
 /// deliberately bank-agnostic: split on non-alphanumerics, drop numeric
-/// fragments and month names, then keep the first two significant words.
-/// Keep this in lockstep with <c>argus_merchant_key</c> in migration 0008.
+/// fragments, month names and common transaction-framing words, then keep the
+/// first two significant words. Keep this in lockstep with
+/// <c>argus_merchant_key</c> in the latest migration and the frontend
+/// same-review helper.
 /// </summary>
 public static partial class MerchantKey
 {
@@ -15,7 +17,26 @@ public static partial class MerchantKey
         "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
     ];
 
-    public static string? FromDescription(string? normalizedDescription)
+    /// <summary>
+    /// Common statement framing words that do not identify a merchant. Customer
+    /// specific or bank-specific terms are added separately as excluded
+    /// keywords in Settings.
+    /// </summary>
+    public static readonly IReadOnlySet<string> GenericTokens = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "account", "adjustment", "adjustments", "app", "atm", "balance", "bank",
+        "card", "cash", "charge", "charges", "cheque", "cr", "credit", "credits",
+        "debit", "debits", "deposit", "deposits", "dr", "eft", "electronic",
+        "fee", "fees", "fixed", "for", "from", "fuel", "immediate", "instalment",
+        "instalments", "instant", "interest", "internal", "into", "int",
+        "merchant", "mobile", "monthly", "on", "online", "order", "overdraft",
+        "payment", "payments", "pos", "purchase", "purchases", "rebate", "ref",
+        "reference", "retail", "reversal", "savings", "scheduled", "service",
+        "services", "shop", "statement", "store", "the", "to", "transfer",
+        "transfers", "unpaid", "vat", "via", "with", "withdrawal", "withdrawals",
+    };
+
+    public static string? FromDescription(string? normalizedDescription, IReadOnlySet<string>? excludedTokens = null)
     {
         if (string.IsNullOrWhiteSpace(normalizedDescription))
         {
@@ -25,7 +46,10 @@ public static partial class MerchantKey
         var tokens = new List<string>(2);
         foreach (string token in Separator().Split(normalizedDescription.ToLowerInvariant()))
         {
-            if (token.Length <= 1 || token.All(IsAsciiDigit) || _months.Contains(token))
+            if (token.Length <= 1 ||
+                token.All(IsAsciiDigit) ||
+                _months.Contains(token) ||
+                GenericTokens.Contains(token))
             {
                 continue;
             }
@@ -37,17 +61,50 @@ public static partial class MerchantKey
             }
         }
 
+        if (excludedTokens is not null && excludedTokens.Count > 0)
+        {
+            tokens.RemoveAll(token => excludedTokens.Contains(token));
+        }
+
         return tokens.Count == 0 ? null : string.Join(' ', tokens);
     }
 
     /// <summary>
-    /// First significant token from the same bank-agnostic tokenization used
-    /// by <see cref="FromDescription"/>. Similar-merchant category fallback
-    /// uses this family token only within the customer's own history.
+    /// Applies customer-configured excluded keywords to an already persisted
+    /// two-token merchant key without changing its historical meaning.
     /// </summary>
-    public static string? PrimaryToken(string? normalizedDescription)
+    public static string? FilterStoredKey(string? merchantKey, IReadOnlySet<string>? excludedTokens)
     {
-        string? key = FromDescription(normalizedDescription);
+        if (string.IsNullOrWhiteSpace(merchantKey))
+        {
+            return null;
+        }
+
+        if (excludedTokens is null || excludedTokens.Count == 0)
+        {
+            return merchantKey;
+        }
+
+        string[] tokens = merchantKey.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where(token => !excludedTokens.Contains(token))
+            .ToArray();
+
+        return tokens.Length == 0 ? null : string.Join(' ', tokens);
+    }
+
+    /// <summary>
+    /// First token from a merchant key, used for the similar-merchant family
+    /// fallback. Callers still apply their minimum length rule.
+    /// </summary>
+    public static string? PrimaryToken(string? normalizedDescription, IReadOnlySet<string>? excludedTokens = null)
+    {
+        string? key = FromDescription(normalizedDescription, excludedTokens);
+
+        return FirstToken(key);
+    }
+
+    public static string? FirstToken(string? key)
+    {
         if (string.IsNullOrEmpty(key))
         {
             return null;

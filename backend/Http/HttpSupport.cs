@@ -108,6 +108,10 @@ public sealed record CreateMerchantAliasRequest(string? DisplayAlias, Guid? Merc
 
 public sealed record UpdateMerchantAliasRequest(string? DisplayAlias, Guid? MerchantTagId, Guid? CategoryId);
 
+public sealed record CreateSuggestionExclusionRequest(string? Keyword);
+
+public sealed record UpdateSuggestionExclusionRequest(string? Keyword);
+
 /// <summary>
 /// Input the REST contract forbids: a body on a bodyless route, or a query
 /// string on a route that defines none. A declared length and chunked framing

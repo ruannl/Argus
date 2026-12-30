@@ -18,7 +18,7 @@ namespace argus.Server.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -318,6 +318,13 @@ namespace argus.Server.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("subscriber_activated_at");
 
+                    b.Property<JsonDocument>("SuggestionExclusions")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("suggestion_exclusions")
+                        .HasDefaultValueSql("'[]'::jsonb");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
@@ -605,6 +612,10 @@ namespace argus.Server.Data.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("skipped_count");
 
+                    b.Property<string>("SourceFilename")
+                        .HasColumnType("text")
+                        .HasColumnName("source_filename");
+
                     b.Property<string>("SourceKind")
                         .IsRequired()
                         .HasColumnType("text")
@@ -730,6 +741,12 @@ namespace argus.Server.Data.Migrations
                         .HasDefaultValue("none")
                         .HasColumnName("duplicate_state");
 
+                    b.Property<bool>("KeepWithoutDescription")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("keep_without_description");
+
                     b.Property<JsonDocument>("MatchingImportIds")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -772,6 +789,10 @@ namespace argus.Server.Data.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb")
                         .HasColumnName("raw_values");
+
+                    b.Property<Guid?>("ReplaceTransactionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("replace_transaction_id");
 
                     b.Property<Guid>("ReviewId")
                         .HasColumnType("uuid")
@@ -1355,6 +1376,10 @@ namespace argus.Server.Data.Migrations
                         .HasDefaultValue(0)
                         .HasColumnName("skipped_count");
 
+                    b.Property<string>("SourceFilename")
+                        .HasColumnType("text")
+                        .HasColumnName("source_filename");
+
                     b.Property<string>("SourceType")
                         .IsRequired()
                         .HasColumnType("text")
@@ -1464,6 +1489,19 @@ namespace argus.Server.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("description");
+
+                    b.Property<string>("DescriptionProvenance")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("unknown")
+                        .HasColumnName("description_provenance");
+
+                    b.Property<bool>("DescriptionUnavailable")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("description_unavailable");
 
                     b.Property<Guid>("FinancialAccountId")
                         .HasColumnType("uuid")

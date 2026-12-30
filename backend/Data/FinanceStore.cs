@@ -1,7 +1,9 @@
 using System.Data;
 using System.Text;
+using System.Text.Json;
 using argus.Server.Budgets;
 using argus.Server.Data.Entities;
+using argus.Server.Finance;
 using Microsoft.EntityFrameworkCore;
 
 namespace argus.Server.Data;
@@ -44,6 +46,12 @@ public sealed record MerchantAliasRecord(Guid Id,
                                          string? CategoryDisplayName,
                                          DateTime CreatedAt,
                                          DateTime UpdatedAt);
+
+public sealed record SuggestionExclusionRecord(Guid Id,
+                                                string Keyword,
+                                                string NormalizedKeyword,
+                                                DateTime CreatedAt,
+                                                DateTime UpdatedAt);
 
 public abstract record AccountOutcome
 {
@@ -118,6 +126,19 @@ public abstract record MerchantAliasOutcome
     public sealed record NotFound : MerchantAliasOutcome;
 }
 
+public abstract record SuggestionExclusionOutcome
+{
+    public sealed record Success(SuggestionExclusionRecord Exclusion) : SuggestionExclusionOutcome;
+
+    public sealed record InvalidKeyword : SuggestionExclusionOutcome;
+
+    public sealed record DuplicateKeyword : SuggestionExclusionOutcome;
+
+    public sealed record LimitReached : SuggestionExclusionOutcome;
+
+    public sealed record NotFound : SuggestionExclusionOutcome;
+}
+
 public abstract record MerchantTagDeleteOutcome
 {
     public sealed record Success(long UnassignedTransactionCount) : MerchantTagDeleteOutcome;
@@ -133,6 +154,10 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
 {
     public const int MaxNameRunes = 80;
     public const int MaxMerchantAliases = 100;
+    public const int MaxSuggestionExclusions = 100;
+    public const int MaxSuggestionExclusionRunes = 80;
+
+    private static readonly JsonSerializerOptions _exclusionJson = new(JsonSerializerDefaults.Web);
 
     public static readonly (string Name, string Kind, bool IsSystem, int SortOrder)[] DefaultCategories =
         CategoryDefaults.All;
@@ -994,6 +1019,218 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
         return await context.MerchantTags.SingleAsync(
             tag => tag.CustomerId == customerId && tag.Id == id,
             cancellationToken);
+    }
+
+    // --- Suggestion keyword exclusions ------------------------------------
+
+    public static bool TryNormalizeSuggestionExclusion(string? input, out string keyword, out string normalized)
+    {
+        normalized = string.Empty;
+        if (!TryNormalizeName(input, out keyword, out string lower, MaxSuggestionExclusionRunes))
+        {
+            return false;
+        }
+
+        var builder = new StringBuilder(lower.Length);
+        bool pendingSpace = false;
+        foreach (char value in lower)
+        {
+            if (char.IsAsciiLetterOrDigit(value))
+            {
+                if (pendingSpace && builder.Length > 0)
+                {
+                    builder.Append(' ');
+                }
+                pendingSpace = false;
+                builder.Append(value);
+            }
+            else
+            {
+                pendingSpace = true;
+            }
+        }
+
+        // Drop tokens shorter than the matcher's two-character minimum so a
+        // saved exclusion always changes matching.
+        string[] tokens = builder.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        normalized = string.Join(' ', tokens.Where(token => token.Length > 1).Distinct(StringComparer.Ordinal));
+
+        return normalized.Length > 0;
+    }
+
+    public static bool IsBuiltInSuggestionExclusion(string normalizedKeyword) =>
+        normalizedKeyword.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .All(token => MerchantKey.GenericTokens.Contains(token));
+
+    public static IReadOnlyList<SuggestionExclusionRecord> ParseSuggestionExclusions(JsonDocument? document)
+    {
+        if (document is null || document.RootElement.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<SuggestionExclusionRecord>>(document.RootElement.GetRawText(), _exclusionJson) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    public async Task<IReadOnlyList<SuggestionExclusionRecord>> ListSuggestionExclusionsAsync(FinanceAuthority authority, CancellationToken cancellationToken = default)
+    {
+        await using var scope = await CustomerDbScope.OpenSharedAsync(contextFactory, authority, cancellationToken);
+        JsonDocument? document = await scope.Context.Customers
+            .AsNoTracking()
+            .Where(customer => customer.Id == authority.CustomerId)
+            .Select(customer => customer.SuggestionExclusions)
+            .SingleOrDefaultAsync(cancellationToken);
+        await scope.CommitAsync(cancellationToken);
+
+        return ParseSuggestionExclusions(document)
+            .OrderBy(item => item.Keyword, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(item => item.Id)
+            .Take(MaxSuggestionExclusions)
+            .ToArray();
+    }
+
+    public async Task<SuggestionExclusionOutcome> CreateSuggestionExclusionAsync(FinanceAuthority authority,
+                                                                                 string? input,
+                                                                                 CancellationToken cancellationToken = default)
+    {
+        if (!TryNormalizeSuggestionExclusion(input, out string keyword, out string normalized))
+        {
+            return new SuggestionExclusionOutcome.InvalidKeyword();
+        }
+        if (IsBuiltInSuggestionExclusion(normalized))
+        {
+            return new SuggestionExclusionOutcome.DuplicateKeyword();
+        }
+
+        Guid customerId = authority.CustomerId;
+        await using var scope = await CustomerDbScope.OpenExclusiveAsync(contextFactory, authority, cancellationToken);
+        ArgusDbContext context = scope.Context;
+        try
+        {
+            JsonDocument? document = await context.Customers
+                .AsNoTracking()
+                .Where(customer => customer.Id == customerId)
+                .Select(customer => customer.SuggestionExclusions)
+                .SingleOrDefaultAsync(cancellationToken);
+            List<SuggestionExclusionRecord> items = [.. ParseSuggestionExclusions(document)];
+            if (items.Any(item => string.Equals(item.NormalizedKeyword, normalized, StringComparison.Ordinal)))
+            {
+                return new SuggestionExclusionOutcome.DuplicateKeyword();
+            }
+            if (items.Count >= MaxSuggestionExclusions)
+            {
+                return new SuggestionExclusionOutcome.LimitReached();
+            }
+
+            DateTime now = DateTime.UtcNow;
+            var created = new SuggestionExclusionRecord(Guid.NewGuid(), keyword, normalized, now, now);
+            items.Add(created);
+            await SaveSuggestionExclusionsAsync(context, customerId, items, cancellationToken);
+            await scope.CommitAsync(cancellationToken);
+
+            return new SuggestionExclusionOutcome.Success(created);
+        }
+        catch (Exception exception) when (PersistenceErrors.IsUniqueViolation(exception))
+        {
+            return new SuggestionExclusionOutcome.DuplicateKeyword();
+        }
+    }
+
+    public async Task<SuggestionExclusionOutcome> UpdateSuggestionExclusionAsync(FinanceAuthority authority,
+                                                                                 Guid id,
+                                                                                 string? input,
+                                                                                 CancellationToken cancellationToken = default)
+    {
+        if (!TryNormalizeSuggestionExclusion(input, out string keyword, out string normalized))
+        {
+            return new SuggestionExclusionOutcome.InvalidKeyword();
+        }
+        if (IsBuiltInSuggestionExclusion(normalized))
+        {
+            return new SuggestionExclusionOutcome.DuplicateKeyword();
+        }
+
+        Guid customerId = authority.CustomerId;
+        await using var scope = await CustomerDbScope.OpenExclusiveAsync(contextFactory, authority, cancellationToken);
+        ArgusDbContext context = scope.Context;
+        try
+        {
+            JsonDocument? document = await context.Customers
+                .AsNoTracking()
+                .Where(customer => customer.Id == customerId)
+                .Select(customer => customer.SuggestionExclusions)
+                .SingleOrDefaultAsync(cancellationToken);
+            List<SuggestionExclusionRecord> items = [.. ParseSuggestionExclusions(document)];
+            int index = items.FindIndex(item => item.Id == id);
+            if (index < 0)
+            {
+                return new SuggestionExclusionOutcome.NotFound();
+            }
+            if (items.Where((item, position) => position != index)
+                .Any(item => string.Equals(item.NormalizedKeyword, normalized, StringComparison.Ordinal)))
+            {
+                return new SuggestionExclusionOutcome.DuplicateKeyword();
+            }
+
+            SuggestionExclusionRecord updated = items[index] with
+            {
+                Keyword = keyword,
+                NormalizedKeyword = normalized,
+                UpdatedAt = DateTime.UtcNow,
+            };
+            items[index] = updated;
+            await SaveSuggestionExclusionsAsync(context, customerId, items, cancellationToken);
+            await scope.CommitAsync(cancellationToken);
+
+            return new SuggestionExclusionOutcome.Success(updated);
+        }
+        catch (Exception exception) when (PersistenceErrors.IsUniqueViolation(exception))
+        {
+            return new SuggestionExclusionOutcome.DuplicateKeyword();
+        }
+    }
+
+    public async Task<bool> DeleteSuggestionExclusionAsync(FinanceAuthority authority, Guid id, CancellationToken cancellationToken = default)
+    {
+        Guid customerId = authority.CustomerId;
+        await using var scope = await CustomerDbScope.OpenExclusiveAsync(contextFactory, authority, cancellationToken);
+        ArgusDbContext context = scope.Context;
+        JsonDocument? document = await context.Customers
+            .AsNoTracking()
+            .Where(customer => customer.Id == customerId)
+            .Select(customer => customer.SuggestionExclusions)
+            .SingleOrDefaultAsync(cancellationToken);
+        List<SuggestionExclusionRecord> items = [.. ParseSuggestionExclusions(document)];
+        int removed = items.RemoveAll(item => item.Id == id);
+        if (removed == 0)
+        {
+            return false;
+        }
+
+        await SaveSuggestionExclusionsAsync(context, customerId, items, cancellationToken);
+        await scope.CommitAsync(cancellationToken);
+
+        return true;
+    }
+
+    private static async Task SaveSuggestionExclusionsAsync(ArgusDbContext context,
+                                                             Guid customerId,
+                                                             IReadOnlyList<SuggestionExclusionRecord> items,
+                                                             CancellationToken cancellationToken)
+    {
+        string json = JsonSerializer.Serialize(items, _exclusionJson);
+        await context.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE customers
+            SET suggestion_exclusions = CAST({json} AS jsonb)
+            WHERE id = {customerId}
+            """, cancellationToken);
     }
 
     // --- Merchant aliases --------------------------------------------------

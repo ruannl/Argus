@@ -71,7 +71,7 @@ const ERROR_MESSAGES: Record<ImportErrorKind, string> = {
   invalid_request: "That request could not be accepted. Refresh the review and try again.",
   file_too_large: "That statement is larger than the 10 MB limit.",
   unsupported_format:
-    "That file type is not supported. Use an FNB CSV/ZIP, a Standard Bank PDF, or a mapped CSV.",
+    "That file type is not supported. Use an FNB CSV/ZIP, a Standard Bank PDF, an FNB Private Wealth Credit Card PDF, an FNB Fusion Private Wealth Cheque PDF, or a mapped CSV.",
   unsupported_encoding: "That CSV is not valid UTF-8. Re-export it as UTF-8 and try again.",
   unsafe_archive: "That archive is unsafe or contains something other than one root-level CSV.",
   encrypted_pdf:
@@ -79,6 +79,8 @@ const ERROR_MESSAGES: Record<ImportErrorKind, string> = {
   text_pdf_required:
     "That PDF is not a supported text-based statement. Scanned or image-only PDFs, and unrecognised images, are outside the MVP.",
   unsupported_layout: "That statement layout is not recognised. No records were changed.",
+  budget_facility_unsupported:
+    "That statement includes Budget Facility activity, which is not supported. No records were changed.",
   processing_limit: "That statement exceeds a processing limit. No records were changed.",
   format_confirmation_required: "Confirm the format mapping and statement dates before continuing.",
   pdf_import_deferred:
@@ -100,7 +102,10 @@ const ERROR_MESSAGES: Record<ImportErrorKind, string> = {
   no_included_rows:
     "Nothing is included. Skip invalid rows only after including at least one valid row.",
   invalid_rows: "Invalid rows must be marked as skipped before committing.",
-  duplicate_decision_required: "Resolve every repeated-row group before committing.",
+  duplicate_decision_required:
+    "Resolve every repeated-row group or uncertain description match before committing.",
+  description_decision_required:
+    "Rows without a readable description need a keep-without-description decision or must be skipped before committing.",
   rate_limited: "Too many import requests. Try again in a few minutes.",
   unavailable: "Something went wrong. Please try again later.",
 };
@@ -242,7 +247,11 @@ export async function patchImportReviewAction(
         statementOverride,
       );
       if (!result.ok) return failureFrom(result);
-      revalidateWorkspace();
+      // The review route is force-dynamic and the workspace applies the
+      // returned review state in place. Calling revalidatePath here makes
+      // Next.js re-render the entire route after every row change, fetching
+      // five extra backend responses per decision and exhausting the finance
+      // rate-limit budget during a large statement review.
       return { ok: true, message: "Review updated.", review: result.value };
     } catch {
       return failure("unavailable");
@@ -262,7 +271,6 @@ export async function refreshImportReviewAction(
     try {
       const result = await refreshImportReview(token, reviewId, expectedReviewVersion);
       if (!result.ok) return failureFrom(result);
-      revalidateWorkspace();
       return {
         ok: true,
         message: "Duplicates refreshed. Confirm the updated review before committing.",

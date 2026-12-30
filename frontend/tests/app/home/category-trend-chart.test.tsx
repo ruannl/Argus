@@ -250,6 +250,74 @@ function comparisonFixture(mode: Mode = "calendar", availableLatest = false): Re
   };
 }
 
+function twelveMonthCalendarFixture(): ReportCategoryTrend {
+  const base = comparisonFixture("calendar", true);
+  const leadingMonths: [string, string, string, string, string][] = [
+    ["2023-04-01", "2023-04-30", "Apr 2023", "2023-03-01", "2023-03-31"],
+    ["2023-05-01", "2023-05-31", "May 2023", "2023-04-01", "2023-04-30"],
+    ["2023-06-01", "2023-06-30", "Jun 2023", "2023-05-01", "2023-05-31"],
+    ["2023-07-01", "2023-07-31", "Jul 2023", "2023-06-01", "2023-06-30"],
+    ["2023-08-01", "2023-08-31", "Aug 2023", "2023-07-01", "2023-07-31"],
+    ["2023-09-01", "2023-09-30", "Sep 2023", "2023-08-01", "2023-08-31"],
+  ];
+  const leading: ReportCategoryTrendMonth[] = leadingMonths.map(
+    ([start, end, label, priorStart, priorEnd]) => ({
+      start_date: start,
+      end_date: end,
+      label,
+      is_partial: false,
+      coverage: "covered",
+      comparison: {
+        current_period: {
+          ...base.months[0].comparison.current_period!,
+          label,
+          start_date: start,
+          end_date: end,
+          preset: "month",
+          is_partial: false,
+        },
+        prior_period: {
+          ...base.months[0].comparison.current_period!,
+          label: "Previous calendar month",
+          start_date: priorStart,
+          end_date: priorEnd,
+          preset: "month",
+          is_partial: false,
+        },
+        label: "Previous calendar month",
+        shorter_prior: false,
+        current_coverage: "covered",
+        prior_coverage: "covered",
+        has_prior_included_data: true,
+        availability: "available",
+        unavailable_reason: null,
+      },
+    }),
+  );
+  const months = [...leading, ...base.months];
+  return {
+    ...base,
+    months,
+    categories: base.categories.map((category) => ({
+      ...category,
+      months: [
+        ...leading.map((month) => ({
+          amount: "0.00",
+          count: 0,
+          change: change("0.00", "0.00", "no_spending", null),
+          descriptor: {
+            ...category.months[0].descriptor,
+            start_date: month.start_date,
+            end_date: month.end_date,
+          },
+        })),
+        ...category.months,
+      ],
+    })),
+    latest_comparison: months[11].comparison,
+  };
+}
+
 function mount(trend: ReportCategoryTrend, mode: Mode = "calendar") {
   render(
     <TrendRangeProvider>
@@ -345,6 +413,21 @@ describe("category trend period comparison", () => {
         exact: true,
       }),
     ).toBeVisible();
+  });
+
+  it("reveals the oldest of twelve calendar months when the twelve-month range is selected", async () => {
+    const user = userEvent.setup();
+    mount(twelveMonthCalendarFixture());
+    await user.click(screen.getByRole("button", { name: "12 months" }));
+    expect(screen.getByRole("button", { name: "12 months" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await user.click(screen.getByText("Category spending as a table"));
+    const table = screen.getByRole("table");
+    expect(within(table).getByRole("columnheader", { name: "Apr 2023" })).toBeVisible();
+    expect(within(table).getByRole("columnheader", { name: "Sep 2023" })).toBeVisible();
+    expect(within(table).getByRole("columnheader", { name: /^Mar 2024/ })).toBeVisible();
   });
 
   it("keeps each period's change, disclosed amounts and original links across range switches", async () => {

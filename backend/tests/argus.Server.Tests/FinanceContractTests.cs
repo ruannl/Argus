@@ -798,6 +798,161 @@ public sealed class FinanceContractTests(KitFactory factory) : ApiTestBase(facto
     }
 
     [Fact]
+    public async Task SuggestionExclusionsSupportCrudAndRejectForeignOrDuplicateKeywords()
+    {
+        var (session, _) = await NewCustomerAsync();
+        const string exclusionsPath = "/v1/finance/suggestion-exclusions";
+
+        var created = await SendAsync(Post(exclusionsPath, Json(new { keyword = "  MAGTAPE  " }), session: session));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var createdBody = await BodyAsync(created);
+        var exclusionId = createdBody.GetProperty("id").GetGuid();
+        Assert.Equal("MAGTAPE", createdBody.GetProperty("keyword").GetString());
+        Assert.True(createdBody.TryGetProperty("created_at", out _));
+        Assert.True(createdBody.TryGetProperty("updated_at", out _));
+
+        var duplicate = await SendAsync(Post(exclusionsPath, Json(new { keyword = "magtape" }), session: session));
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        Assert.Equal("duplicate_name", await ErrorKindAsync(duplicate));
+
+        var punctuation = await SendAsync(Post(exclusionsPath, Json(new { keyword = "Debi-Check" }), session: session));
+        Assert.Equal(HttpStatusCode.Created, punctuation.StatusCode);
+        var punctuationId = (await BodyAsync(punctuation)).GetProperty("id").GetGuid();
+        var punctuationDuplicate = await SendAsync(Post(exclusionsPath, Json(new { keyword = "debi check" }), session: session));
+        Assert.Equal(HttpStatusCode.Conflict, punctuationDuplicate.StatusCode);
+        Assert.Equal("duplicate_name", await ErrorKindAsync(punctuationDuplicate));
+
+        foreach (string invalid in new[] { "", "   ", "!!!", "a" })
+        {
+            var bad = await SendAsync(Post(exclusionsPath, Json(new { keyword = invalid }), session: session));
+            Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+            Assert.Equal("invalid_request", await ErrorKindAsync(bad));
+        }
+
+        foreach (string builtInKeyword in new[] { "pos", "POS Purchase", "payment" })
+        {
+            var builtIn = await SendAsync(Post(exclusionsPath, Json(new { keyword = builtInKeyword }), session: session));
+            Assert.Equal(HttpStatusCode.Conflict, builtIn.StatusCode);
+            Assert.Equal("duplicate_name", await ErrorKindAsync(builtIn));
+        }
+
+        var listed = await BodyAsync(await SendAsync(Get(exclusionsPath, session: session)));
+        Assert.Equal(
+            ["Debi-Check", "MAGTAPE"],
+            listed.GetProperty("suggestion_exclusions").EnumerateArray()
+                .Select(item => item.GetProperty("keyword").GetString()!)
+                .ToArray());
+        string[] builtInKeywords = listed.GetProperty("built_in_keywords").EnumerateArray()
+            .Select(item => item.GetString()!)
+            .ToArray();
+        Assert.Contains("payment", builtInKeywords);
+        Assert.Contains("pos", builtInKeywords);
+        Assert.Contains("purchase", builtInKeywords);
+        Assert.Equal(builtInKeywords.Order(StringComparer.Ordinal), builtInKeywords);
+
+        var updated = await SendAsync(Patch($"{exclusionsPath}/{exclusionId}", Json(new { keyword = "  magtape order " }), session: session));
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        Assert.Equal("magtape order", (await BodyAsync(updated)).GetProperty("keyword").GetString());
+
+        var duplicateUpdate = await SendAsync(Patch($"{exclusionsPath}/{punctuationId}", Json(new { keyword = "MAGTAPE ORDER" }), session: session));
+        Assert.Equal(HttpStatusCode.Conflict, duplicateUpdate.StatusCode);
+        Assert.Equal("duplicate_name", await ErrorKindAsync(duplicateUpdate));
+
+        var builtInUpdate = await SendAsync(Patch($"{exclusionsPath}/{punctuationId}", Json(new { keyword = "pos" }), session: session));
+        Assert.Equal(HttpStatusCode.Conflict, builtInUpdate.StatusCode);
+        Assert.Equal("duplicate_name", await ErrorKindAsync(builtInUpdate));
+
+        var (otherSession, _) = await NewCustomerAsync();
+        var otherList = await BodyAsync(await SendAsync(Get(exclusionsPath, session: otherSession)));
+        Assert.Empty(otherList.GetProperty("suggestion_exclusions").EnumerateArray());
+        var foreignUpdate = await SendAsync(Patch($"{exclusionsPath}/{exclusionId}", Json(new { keyword = "foreign" }), session: otherSession));
+        Assert.Equal(HttpStatusCode.NotFound, foreignUpdate.StatusCode);
+        var foreignDelete = await SendAsync(Delete($"{exclusionsPath}/{exclusionId}", session: otherSession));
+        Assert.Equal(HttpStatusCode.NotFound, foreignDelete.StatusCode);
+
+        var deleted = await SendAsync(Delete($"{exclusionsPath}/{exclusionId}", session: session));
+        Assert.Equal(HttpStatusCode.OK, deleted.StatusCode);
+        Assert.True((await BodyAsync(deleted)).GetProperty("deleted").GetBoolean());
+        var deletedAgain = await SendAsync(Delete($"{exclusionsPath}/{exclusionId}", session: session));
+        Assert.Equal(HttpStatusCode.NotFound, deletedAgain.StatusCode);
+        var remaining = await BodyAsync(await SendAsync(Get(exclusionsPath, session: session)));
+        Assert.Equal(
+            ["Debi-Check"],
+            remaining.GetProperty("suggestion_exclusions").EnumerateArray()
+                .Select(item => item.GetProperty("keyword").GetString()!)
+                .ToArray());
+    }
+
+    [Fact]
+    public async Task ConcurrentSuggestionExclusionAddsAndEditsSerializeWithoutDeadlock()
+    {
+        var (session, _) = await NewCustomerAsync();
+        const string exclusionsPath = "/v1/finance/suggestion-exclusions";
+
+        var added = await Task.WhenAll(
+            SendAsync(Post(exclusionsPath, Json(new { keyword = "concurrent alpha" }), session: session)),
+            SendAsync(Post(exclusionsPath, Json(new { keyword = "concurrent beta" }), session: session)));
+        Assert.All(added, response => Assert.Equal(HttpStatusCode.Created, response.StatusCode));
+        var addedBodies = await Task.WhenAll(added.Select(BodyAsync));
+        Guid firstId = addedBodies[0].GetProperty("id").GetGuid();
+        Guid secondId = addedBodies[1].GetProperty("id").GetGuid();
+
+        var edited = await Task.WhenAll(
+            SendAsync(Patch($"{exclusionsPath}/{firstId}", Json(new { keyword = "concurrent alpha edited" }), session: session)),
+            SendAsync(Patch($"{exclusionsPath}/{secondId}", Json(new { keyword = "concurrent beta edited" }), session: session)));
+        Assert.All(edited, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+
+        var listed = await BodyAsync(await SendAsync(Get(exclusionsPath, session: session)));
+        Assert.Equal(
+            ["concurrent alpha edited", "concurrent beta edited"],
+            listed.GetProperty("suggestion_exclusions").EnumerateArray()
+                .Select(item => item.GetProperty("keyword").GetString()!)
+                .ToArray());
+    }
+
+    [Fact]
+    public async Task SuggestionExclusionsAreCappedPerCustomer()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        await ExecuteSqlAsync($"""
+            UPDATE customers
+            SET suggestion_exclusions = COALESCE((
+                SELECT jsonb_agg(jsonb_build_object(
+                    'id', gen_random_uuid(),
+                    'keyword', 'word ' || n,
+                    'normalizedKeyword', 'word ' || n,
+                    'createdAt', NOW(),
+                    'updatedAt', NOW()))
+                FROM generate_series(1, 100) AS n
+            ), '[]'::jsonb)
+            WHERE id = '{customerId}'
+            """);
+
+        var refused = await SendAsync(Post("/v1/finance/suggestion-exclusions", Json(new { keyword = "one too many" }), session: session));
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Equal("invalid_request", await ErrorKindAsync(refused));
+
+        var listed = await BodyAsync(await SendAsync(Get("/v1/finance/suggestion-exclusions", session: session)));
+        Assert.Equal(100, listed.GetProperty("suggestion_exclusions").EnumerateArray().Count());
+    }
+
+    [Fact]
+    public async Task SuggestionExclusionAuditLogsNeverContainKeywordText()
+    {
+        var (session, _) = await NewCustomerAsync();
+        string canary = "CanaryKeyword_" + Guid.NewGuid().ToString("N");
+        Factory.LogCapture.Clear();
+        var created = await SendAsync(Post("/v1/finance/suggestion-exclusions", Json(new { keyword = canary }), session: session));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var id = (await BodyAsync(created)).GetProperty("id").GetGuid();
+        var deleted = await SendAsync(Delete($"/v1/finance/suggestion-exclusions/{id}", session: session));
+        Assert.Equal(HttpStatusCode.OK, deleted.StatusCode);
+
+        Assert.True(Factory.LogCapture.Contains("audit.finance_suggestion_exclusion_created"));
+        Assert.False(Factory.LogCapture.Contains(canary), string.Join("\n", Factory.LogCapture.Snapshot()));
+    }
+
+    [Fact]
     public async Task MerchantAliasLifecycleNilsTheCategoryAndCascadesWithTheTag()
     {
         var (session, _) = await NewCustomerAsync();

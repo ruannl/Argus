@@ -28,8 +28,20 @@ public static class MigrationCatalog
 
     public const string DefaultCategoryAdditionsEfId = "20261222140000_0020_default_category_additions";
 
+    public const string ReviewDescriptionDecisionEfId = "20261229075709_0021_review_description_decision";
+
+    public const string FilteredMerchantKeyEfId = "20261229120000_0022_filtered_merchant_key";
+
+    public const string ImportSourceFilenameEfId = "20261229140000_0023_import_source_filename";
+
+    public const string AmbiguousDescriptionResolutionEfId = "20261230072527_0024_ambiguous_description_resolution";
+
+    public const string ConservativeFnbAmbiguityUpgradeEfId = "20261230074926_0025_conservative_fnb_ambiguity_upgrade";
+
+    public const string DescriptionProvenanceCompatEfId = "20261230080919_0026_description_provenance_compat";
+
     public static readonly IReadOnlyList<string> EfIds =
-        [.. LegacyMigrations.All.Select(migration => migration.EfId), CustomerRowSecurityEfId, SalaryCyclesEfId, SavingsGoalsEfId, SavingsGoalLedgerEfId, CategoryBudgetPlansEfId, CategoryGroupsEfId, DefaultCategoryBackfillEfId, DefaultCategoryRevisionEfId, ReviewSuggestionEvidenceEfId, DefaultCategoryAdditionsEfId];
+        [.. LegacyMigrations.All.Select(migration => migration.EfId), CustomerRowSecurityEfId, SalaryCyclesEfId, SavingsGoalsEfId, SavingsGoalLedgerEfId, CategoryBudgetPlansEfId, CategoryGroupsEfId, DefaultCategoryBackfillEfId, DefaultCategoryRevisionEfId, ReviewSuggestionEvidenceEfId, DefaultCategoryAdditionsEfId, ReviewDescriptionDecisionEfId, FilteredMerchantKeyEfId, ImportSourceFilenameEfId, AmbiguousDescriptionResolutionEfId, ConservativeFnbAmbiguityUpgradeEfId, DescriptionProvenanceCompatEfId];
 
     public static readonly IReadOnlyList<string> LegacyNames =
         LegacyMigrations.All.Select(migration => migration.LegacyName).ToArray();
@@ -38,7 +50,7 @@ public static class MigrationCatalog
 
     public const int FirstIsolationPrefix = 11;
 
-    public const int LatestPrefix = 20;
+    public const int LatestPrefix = 26;
 
     public static bool IsLegacyEfId(string id) =>
         LegacyMigrations.OrderForEfId(id) is not null;

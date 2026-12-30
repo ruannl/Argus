@@ -111,6 +111,14 @@ public sealed class BudgetReportContractTests(KitFactory factory) : BudgetTestBa
         Assert.Equal("multi_month", multi.GetProperty("rejection_reason").GetString());
         Assert.Equal(JsonValueKind.Null, multi.GetProperty("comparison").ValueKind);
 
+        JsonElement multiTwelve = await BodyAsync(await QueryBudgetAsync(session, new
+        {
+            period = new { mode = "calendar", preset = "last_twelve_months" },
+        }));
+        Assert.Equal("unsupported_period", multiTwelve.GetProperty("status").GetString());
+        Assert.Equal("multi_month", multiTwelve.GetProperty("rejection_reason").GetString());
+        Assert.Equal(JsonValueKind.Null, multiTwelve.GetProperty("comparison").ValueKind);
+
         DateOnly futureStart = monthStart.AddMonths(1);
         JsonElement future = await BodyAsync(await QueryBudgetAsync(session, new
         {

@@ -23,7 +23,8 @@ public static class SuggestionEvidenceKinds
 
 public sealed record SuggestionData(IReadOnlyDictionary<string, HistoryRule> History,
                                     IReadOnlyList<AliasRule> Aliases,
-                                    IReadOnlyDictionary<string, SimilarCategoryRule>? SimilarCategories = null)
+                                    IReadOnlyDictionary<string, SimilarCategoryRule>? SimilarCategories = null,
+                                    IReadOnlySet<string>? ExcludedTokens = null)
 {
     public static SuggestionData Empty { get; } = new(
         new Dictionary<string, HistoryRule>(StringComparer.Ordinal),
@@ -77,7 +78,7 @@ public static class MerchantSuggestions
             }
         }
 
-        string? key = MerchantKey.FromDescription(normalizedDescription);
+        string? key = MerchantKey.FromDescription(normalizedDescription, data.ExcludedTokens);
         if (key is not null && data.History.TryGetValue(key, out HistoryRule? history))
         {
             Dictionary<Guid, int> order = activeTags
@@ -109,7 +110,7 @@ public static class MerchantSuggestions
         // customer's confirmed category history for the same merchant family
         // (for example Woolworths branches or Spar/SuperSpar variants).
         if (categoryId is null &&
-            MerchantKey.PrimaryToken(normalizedDescription) is string primaryToken &&
+            MerchantKey.PrimaryToken(normalizedDescription, data.ExcludedTokens) is string primaryToken &&
             data.SimilarCategories is not null &&
             data.SimilarCategories.TryGetValue(primaryToken, out SimilarCategoryRule? similarCategory))
         {

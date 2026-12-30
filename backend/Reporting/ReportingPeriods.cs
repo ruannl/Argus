@@ -133,6 +133,10 @@ public static class ReportingPeriods
                 return Ready("last_six_months", "Last six months", currentMonth.AddMonths(-5), today, isPartial: true, isFuture: false,
                     "Includes the current partial month.");
 
+            case "last_twelve_months":
+                return Ready("last_twelve_months", "Last twelve months", currentMonth.AddMonths(-11), today, isPartial: true, isFuture: false,
+                    "Includes the current partial month.");
+
             case "month":
             {
                 ReportRequestParser.TryParseMonth(request.Month, out DateOnly monthStart);
@@ -312,7 +316,7 @@ public static class ReportingPeriods
     public static IReadOnlyList<TrendBucket> BuildSalaryCycleBuckets(ResolvedPeriod period,
                                                                      DateOnly today,
                                                                      IReadOnlyList<SalaryCycleStartRef> starts,
-                                                                     int maximum = 6)
+                                                                     int maximum = 12)
     {
         List<SalaryCycleStartRef> ordered = NormalizeStarts(starts);
         if (ordered.Count == 0 || maximum < 1)

@@ -24,6 +24,7 @@ public sealed class CustomerConfiguration : IEntityTypeConfiguration<Customer>
         builder.Property(customer => customer.FailedLoginCount).HasColumnType("integer").HasDefaultValue(0).IsRequired();
         builder.Property(customer => customer.LockedUntil).HasColumnType("timestamp with time zone");
         builder.Property(customer => customer.CategoriesSeededAt).HasColumnType("timestamp with time zone");
+        builder.Property(customer => customer.SuggestionExclusions).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();
     }
 }
 
@@ -273,6 +274,7 @@ public sealed class StatementImportConfiguration : IEntityTypeConfiguration<Stat
         builder.Property(import => import.FinancialAccountId).HasColumnType("uuid").IsRequired();
         builder.Property(import => import.SourceType).HasColumnType("text").IsRequired();
         builder.Property(import => import.StatementLabel).HasColumnType("text").IsRequired();
+        builder.Property(import => import.SourceFilename).HasColumnType("text");
         builder.Property(import => import.StatementFingerprint).HasColumnType("text").IsRequired();
         builder.Property(import => import.StartDate).HasColumnType("date").IsRequired();
         builder.Property(import => import.EndDate).HasColumnType("date").IsRequired();
@@ -349,6 +351,8 @@ public sealed class TransactionConfiguration : IEntityTypeConfiguration<Transact
             .HasColumnType("text")
             .HasComputedColumnSql("argus_merchant_key(normalized_description)", stored: true);
         builder.Property(transaction => transaction.CategoryConfirmed).HasColumnType("boolean").HasDefaultValue(true).IsRequired();
+        builder.Property(transaction => transaction.DescriptionUnavailable).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
+        builder.Property(transaction => transaction.DescriptionProvenance).HasColumnType("text").HasDefaultValue("unknown").IsRequired();
         builder.HasAlternateKey(transaction => new { transaction.CustomerId, transaction.Id }).HasName("transactions_customer_id_key");
         builder.HasAlternateKey(transaction => new { transaction.CustomerId, transaction.FinancialAccountId, transaction.IdentityKey, transaction.OccurrenceIndex })
             .HasName("transactions_identity_occurrence_key");
@@ -473,6 +477,7 @@ public sealed class ImportReviewConfiguration : IEntityTypeConfiguration<ImportR
         builder.Property(review => review.CustomerId).HasColumnType("uuid").IsRequired();
         builder.Property(review => review.FinancialAccountId).HasColumnType("uuid").IsRequired();
         builder.Property(review => review.SourceKind).HasColumnType("text").IsRequired();
+        builder.Property(review => review.SourceFilename).HasColumnType("text");
         builder.Property(review => review.ParserConfig).HasColumnType("jsonb").IsRequired();
         builder.Property(review => review.Currency).HasColumnType("text").HasDefaultValue("ZAR").IsRequired();
         builder.Property(review => review.StartDate).HasColumnType("date");
@@ -548,6 +553,8 @@ public sealed class ImportReviewRowConfiguration : IEntityTypeConfiguration<Impo
         builder.Property(row => row.WithinFileState).HasColumnType("text").HasDefaultValue("none").IsRequired();
         builder.Property(row => row.Skip).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
         builder.Property(row => row.Override).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
+        builder.Property(row => row.ReplaceTransactionId).HasColumnType("uuid");
+        builder.Property(row => row.KeepWithoutDescription).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
         builder.Property(row => row.SuggestedTagIds).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();
         builder.Property(row => row.SuggestedTagEvidence).HasColumnType("jsonb").HasDefaultValueSql("'{}'::jsonb").IsRequired();
         builder.Property(row => row.SelectedTagIds).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();

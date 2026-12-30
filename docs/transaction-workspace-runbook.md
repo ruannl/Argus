@@ -20,7 +20,10 @@ and the approved product brief.
   text. Category, tags and the individual hide flag are editable.
 - Tag suggestions combine the customer's explicit aliases, the customer's own
   history for the generated merchant key, and active tag-name token matching;
-  exact tokens rank before truncated prefixes. Category suggestions use the
+  exact tokens rank before truncated prefixes. The merchant key ignores common
+  bank-framing words and the customer's ignored keywords from Settings; those
+  keywords affect suggestion matching only, not descriptions, aliases or
+  search. Category suggestions use the
   same alias/history sources and exclude unconfirmed history. Nothing is applied
   automatically: accepting a tag chip sends an explicit versioned add-tag edit,
   and a suggested category is applied only by an explicit versioned save or

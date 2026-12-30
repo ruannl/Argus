@@ -35,6 +35,45 @@ type ReceiptState = {
   error: string | null;
 };
 
+function parseDateOnly(value: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) {
+    return null;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const time = Date.UTC(year, month - 1, day);
+  const date = new Date(time);
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return time;
+}
+
+function salaryCycleRange(
+  startDate: string,
+  nextStartDate: string | null,
+  today: string,
+): { from: string; to: string; days: number } | null {
+  const start = parseDateOnly(startDate);
+  const next = nextStartDate === null ? null : parseDateOnly(nextStartDate);
+  const endDate = next === null ? today : new Date(next - 86_400_000).toISOString().slice(0, 10);
+  const end = parseDateOnly(endDate);
+  if (start === null || end === null || (nextStartDate !== null && next === null) || end < start) {
+    return null;
+  }
+  return {
+    from: startDate,
+    to: endDate,
+    days: Math.round((end - start) / 86_400_000) + 1,
+  };
+}
+
 export default function SalaryCycleWorkspace({
   initialRevision,
   initialStarts,
@@ -323,30 +362,43 @@ export default function SalaryCycleWorkspace({
           </p>
         ) : (
           <ul className="mt-3 space-y-2">
-            {starts.map((start, index) => (
-              <li
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-page p-2"
-                key={start.id}
-              >
-                <div>
-                  <p className="text-sm font-semibold text-ink">
-                    {start.start_date} {index === 0 ? "· latest open cycle" : ""}
-                  </p>
-                  <p className="text-xs text-muted">Confirmed {start.created_at.slice(0, 10)}</p>
-                </div>
-                <button
-                  className="min-h-9 rounded-full border border-line px-3 text-xs font-bold text-ink disabled:opacity-50"
-                  disabled={previewBusy}
-                  onClick={(event) => {
-                    previewTriggerRef.current = event.currentTarget;
-                    void previewRemove(start);
-                  }}
-                  type="button"
+            {starts.map((start, index) => {
+              const cycle = salaryCycleRange(
+                start.start_date,
+                index === 0 ? null : starts[index - 1].start_date,
+                today,
+              );
+              return (
+                <li
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-page p-2"
+                  key={start.id}
                 >
-                  Remove date
-                </button>
-              </li>
-            ))}
+                  <div>
+                    <p className="text-sm font-semibold text-ink">
+                      {start.start_date} {index === 0 ? "· latest open cycle" : ""}
+                    </p>
+                    {cycle ? (
+                      <p className="text-sm text-ink">
+                        Cycle: {cycle.from} to {cycle.to} · {cycle.days}{" "}
+                        {cycle.days === 1 ? "day" : "days"}
+                      </p>
+                    ) : null}
+                    <p className="text-xs text-muted">Confirmed {start.created_at.slice(0, 10)}</p>
+                  </div>
+                  <button
+                    className="min-h-9 rounded-full border border-line px-3 text-xs font-bold text-ink disabled:opacity-50"
+                    disabled={previewBusy}
+                    onClick={(event) => {
+                      previewTriggerRef.current = event.currentTarget;
+                      void previewRemove(start);
+                    }}
+                    type="button"
+                  >
+                    Remove date
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
         {cursor ? (

@@ -71,6 +71,33 @@ describe("import upload options", () => {
       buildUploadOptions("standard_bank_pdf", "account", "", "", false, {}, "inspect")
         .parser_config,
     ).toEqual({ format: "standard_bank" });
+    expect(
+      buildUploadOptions("fnb_credit_card_pdf", "account", "", "", false, {}, "inspect")
+        .parser_config,
+    ).toEqual({ format: "fnb_credit_card" });
+    expect(
+      buildUploadOptions("fnb_cheque_pdf", "account", "", "", false, {}, "inspect").parser_config,
+    ).toEqual({ format: "fnb_cheque" });
+  });
+
+  it("carries the selected basename separately from the generated upload name", () => {
+    const options = buildUploadOptions(
+      "fnb_credit_card_pdf",
+      "account",
+      "",
+      "",
+      false,
+      {},
+      "inspect",
+      "",
+      "  FNB_PRIVATE_WEALTH_CREDIT_CARD_117.pdf  ",
+    );
+
+    expect(options.source_filename).toBe("FNB_PRIVATE_WEALTH_CREDIT_CARD_117.pdf");
+    expect(
+      buildUploadOptions("fnb_credit_card_pdf", "account", "", "", false, {}, "inspect")
+        .source_filename,
+    ).toBeNull();
   });
 
   it("sends a valid PDF century and omits an invalid one", () => {

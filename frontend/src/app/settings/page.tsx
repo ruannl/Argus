@@ -17,6 +17,7 @@ import {
   listFinancialAccounts,
   listMerchantAliases,
   listMerchantTags,
+  listSuggestionExclusions,
 } from "@/lib/server/backend-client";
 import type {
   Category,
@@ -25,6 +26,7 @@ import type {
   FinancialAccount,
   MerchantAlias,
   MerchantTag,
+  SuggestionExclusion,
 } from "@/lib/server/backend-client";
 
 import AccountsSection from "./accounts-section";
@@ -33,6 +35,7 @@ import CategoryMutationNotice from "./category-mutation-notice";
 import CategoriesSection from "./categories-section";
 import CategoryGroupsSection from "./category-groups-section";
 import MerchantTagsSection from "./merchant-tags-section";
+import SuggestionExclusionsSection from "./suggestion-exclusions-section";
 import SectionTabs from "@/components/section-tabs";
 import { TABLE_CLASS, TABLE_ROW_CLASS, TABLE_WRAPPER_CLASS, TD_CLASS } from "./settings-ui";
 
@@ -44,6 +47,7 @@ const TAB_KEYS = [
   "category-groups",
   "merchant-tags",
   "aliases",
+  "ignored-keywords",
   "profile",
 ] as const;
 type SettingsTabKey = (typeof TAB_KEYS)[number];
@@ -58,17 +62,20 @@ type WorkspaceData = {
   categories: Category[] | null;
   tags: MerchantTag[] | null;
   aliases: MerchantAlias[] | null;
+  exclusions: SuggestionExclusion[] | null;
+  builtInKeywords: string[] | null;
   groups: CategoryGroupSnapshot | null;
 };
 
 async function loadWorkspace(backendToken: string): Promise<WorkspaceData> {
-  const [accounts, categories, tags, aliases] = await Promise.all([
+  const [accounts, categories, tags, aliases, exclusions] = await Promise.all([
     listFinancialAccounts(backendToken),
     listCategories(backendToken),
     listMerchantTags(backendToken),
     listMerchantAliases(backendToken),
+    listSuggestionExclusions(backendToken),
   ]);
-  for (const result of [accounts, categories, tags, aliases]) {
+  for (const result of [accounts, categories, tags, aliases, exclusions]) {
     if (!result.ok) markOperationFailure(result.kind);
   }
 
@@ -86,6 +93,8 @@ async function loadWorkspace(backendToken: string): Promise<WorkspaceData> {
     categories: categories.ok ? categories.value.categories : null,
     tags: tags.ok ? tags.value.merchant_tags : null,
     aliases: aliases.ok ? aliases.value.merchant_aliases : null,
+    exclusions: exclusions.ok ? exclusions.value.suggestion_exclusions : null,
+    builtInKeywords: exclusions.ok ? exclusions.value.built_in_keywords : null,
     groups,
   };
 }
@@ -183,13 +192,15 @@ function SettingsWorkspace({
     data.accounts === null ||
     data.categories === null ||
     data.tags === null ||
-    data.aliases === null;
+    data.aliases === null ||
+    data.exclusions === null ||
+    data.builtInKeywords === null;
 
   return (
     <AppShell
       account={account}
       activeNav="settings"
-      description="Manage your ZAR financial accounts, categories, expense groups, tags, aliases, and profile."
+      description="Manage your ZAR financial accounts, categories, expense groups, tags, aliases, ignored keywords, and profile."
       title="Settings"
     >
       {loadFailed ? (
@@ -252,6 +263,19 @@ function SettingsWorkspace({
               ),
           },
           {
+            key: "ignored-keywords",
+            label: "Ignored keywords",
+            panel:
+              data.exclusions && data.builtInKeywords ? (
+                <SuggestionExclusionsSection
+                  builtInKeywords={data.builtInKeywords}
+                  exclusions={data.exclusions}
+                />
+              ) : (
+                <SectionUnavailable />
+              ),
+          },
+          {
             key: "profile",
             label: "Profile",
             panel: <ProfileSection account={account} />,
@@ -292,6 +316,8 @@ export default async function SettingsPage({
       categories: null,
       tags: null,
       aliases: null,
+      exclusions: null,
+      builtInKeywords: null,
       groups: null,
     };
     try {

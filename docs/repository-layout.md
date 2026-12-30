@@ -25,8 +25,10 @@ commands with the working directory inside the relevant tree.
 │   ├── Transactions/         filter/action/limit contracts, fault seam, shared DTOs
 │   ├── Finance/              merchant-key, alias/history and tag-token suggestion helpers shared with imports
 │   ├── Imports/              bounded FNB/generic CSV parsers, production
-│   │                         Standard Bank PDF profile/guard, identity and
-│   │                         fingerprint code, and the PDF parser/child runner
+│   │                         Standard Bank PDF, FNB Private Wealth credit-card
+│   │                         and FNB Fusion cheque PDF profiles/guards, identity
+│   │                         and fingerprint code, and the PDF parser/child
+│   │                         runner
 │   ├── Security/             argon2id, tokens, policy, rate limiter, HIBP
 │   ├── Budgets/              strict plan JSON, amounts, revisions and error codes
 │   ├── Http/                 error bodies, trust checks, account, finance, budget,
@@ -165,6 +167,10 @@ links and is never sent to Resend.
 | POST   | `/v1/finance/merchant-aliases`                     | Create an alias that maps a description to a tag and optional category           |
 | PATCH  | `/v1/finance/merchant-aliases/{id}`                | Update an alias                                                                  |
 | DELETE | `/v1/finance/merchant-aliases/{id}`                | Delete an alias                                                                  |
+| GET    | `/v1/finance/suggestion-exclusions`                | List the customer's ignored suggestion keywords                                  |
+| POST   | `/v1/finance/suggestion-exclusions`                | Add an ignored suggestion keyword                                                |
+| PATCH  | `/v1/finance/suggestion-exclusions/{id}`           | Update an ignored suggestion keyword                                             |
+| DELETE | `/v1/finance/suggestion-exclusions/{id}`           | Delete an ignored suggestion keyword                                             |
 | POST   | `/v1/finance/imports/inspect`                      | Inspect a statement file; stateless preview/mapping                              |
 | POST   | `/v1/finance/imports/reviews`                      | Prepare a durable, expiring review                                               |
 | GET    | `/v1/finance/imports/reviews`                      | List the customer's open reviews                                                 |

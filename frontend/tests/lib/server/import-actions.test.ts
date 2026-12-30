@@ -70,6 +70,7 @@ const statement = {
   financial_account_id: "account-id",
   source_type: "fnb_csv",
   statement_label: "Statement",
+  source_filename: "statement.csv",
   start_date: "2024-01-01",
   end_date: "2024-01-31",
   total_rows: 3,
@@ -136,7 +137,7 @@ describe("import server actions", () => {
     expect(queryImportReview).not.toHaveBeenCalled();
   });
 
-  it("patches a review and revalidates the workspace", async () => {
+  it("patches a review without triggering a full route revalidation", async () => {
     vi.mocked(patchImportReview).mockResolvedValue({ ok: true, value: summary });
 
     const result = await patchImportReviewAction("review-id", 1, [], true);
@@ -144,8 +145,9 @@ describe("import server actions", () => {
     expect(result.ok).toBe(true);
     expect(result.review).toEqual(summary);
     expect(patchImportReview).toHaveBeenCalledWith("backend-token", "review-id", 1, [], true);
-    expect(revalidatePath).toHaveBeenCalledWith("/imports");
-    expect(revalidatePath).toHaveBeenCalledWith("/budgets");
+    // revalidatePath inside a Server Action makes Next.js re-render the route
+    // and refetch the review and inventories for every row decision.
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it("records a handled local failure without fabricating an import commit", async () => {
@@ -175,6 +177,7 @@ describe("import server actions", () => {
     expect(result.ok).toBe(true);
     expect(result.review?.version).toBe(2);
     expect(refreshImportReview).toHaveBeenCalledWith("backend-token", "review-id", 1);
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it("commits and returns the statement id", async () => {

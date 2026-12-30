@@ -177,4 +177,65 @@ describe("same-review category suggestions", () => {
       sourceCount: 1,
     });
   });
+
+  it("uses substantive merchant tokens instead of shared POS Purchase framing", () => {
+    const rows = [
+      row({
+        row_id: "row-1",
+        description: "POS Purchase 10.00 Opencode Monthly",
+        selected_category_id: "travel",
+        category_decided: true,
+      }),
+      row({ row_id: "row-2", description: "POS Purchase 10.00 Woolworths" }),
+      row({ row_id: "row-3", description: "POS Purchase 10.00 Opencode Pro" }),
+    ];
+
+    const suggestions = sameReviewCategorySuggestions(rows, categoriesById);
+
+    expect(suggestions.has("row-2")).toBe(false);
+    expect(suggestions.get("row-3")).toEqual({
+      categoryId: "travel",
+      categoryName: "Travel",
+      sourceCount: 1,
+    });
+  });
+
+  it("produces no suggestion when a description contains only generic banking words", () => {
+    const rows = [
+      row({
+        row_id: "row-1",
+        description: "POS PURCHASE 111",
+        selected_category_id: "travel",
+        category_decided: true,
+      }),
+      row({ row_id: "row-2", description: "POS PURCHASE 222" }),
+    ];
+
+    expect(sameReviewCategorySuggestions(rows, categoriesById).size).toBe(0);
+  });
+
+  it("honours excluded keywords without dropping genuine same-merchant matches", () => {
+    const rows = [
+      row({
+        row_id: "row-1",
+        description: "MAGTAPE WOOLWORTHS SANDTON",
+        selected_category_id: "groceries",
+        category_decided: true,
+      }),
+      row({ row_id: "row-2", description: "MAGTAPE WOOLWORTHS ROSEBANK" }),
+      row({ row_id: "row-3", description: "MAGTAPE SPAR MENLYN" }),
+    ];
+    const excluded = new Set(["magtape"]);
+
+    const withoutExclusions = sameReviewCategorySuggestions(rows, categoriesById);
+    expect(withoutExclusions.has("row-3")).toBe(true);
+
+    const suggestions = sameReviewCategorySuggestions(rows, categoriesById, [], excluded);
+    expect(suggestions.get("row-2")).toEqual({
+      categoryId: "groceries",
+      categoryName: "Groceries",
+      sourceCount: 1,
+    });
+    expect(suggestions.has("row-3")).toBe(false);
+  });
 });

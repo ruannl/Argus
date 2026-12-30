@@ -183,6 +183,8 @@ describe("import workspace", () => {
     expect(Array.from(format.options).map((option) => option.textContent)).toEqual([
       "FNB CSV or ZIP",
       "Standard Bank PDF",
+      "FNB Private Wealth Credit Card PDF",
+      "FNB Fusion Private Wealth Cheque PDF",
       "Generic CSV with mapping",
     ]);
     expect(format.value).toBe("generic_csv");
@@ -197,7 +199,61 @@ describe("import workspace", () => {
 
     expect(format.value).toBe("standard_bank_pdf");
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByText(/Selected PDF statement/)).toBeInTheDocument();
+    expect(screen.getByText("statement.pdf")).toBeInTheDocument();
+    expect(screen.getByText(/PDF statement/)).toBeInTheDocument();
+  });
+
+  it("shows the selected filename transiently and uploads only the generated name", async () => {
+    const uploads: FormData[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        expect(url).toBe("/imports/upload?mode=inspect");
+        uploads.push(init?.body as FormData);
+        return jsonResponse({
+          ...inspectResult("1"),
+          detected_source_kind: "standard_bank_pdf",
+          mapping: {},
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    const { container } = render(
+      <ImportWorkspace
+        accounts={[account]}
+        reviews={[]}
+        history={[]}
+        initialTab="new"
+        loadError={null}
+        nextCursor={null}
+      />,
+    );
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: {
+        files: [
+          new File(["%PDF-1.7"], "synthetic-account-statement.pdf", {
+            type: "application/pdf",
+          }),
+        ],
+      },
+    });
+
+    expect(screen.getByText("synthetic-account-statement.pdf")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /sent with inspect and prepare requests and is retained with a prepared review/,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/never written to logs/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Inspect statement" }));
+    await waitFor(() => expect(uploads).toHaveLength(1));
+    const uploaded = uploads[0].get("file") as File;
+    expect(uploaded.name).toBe("statement.bin");
+    const options = JSON.parse(String(uploads[0].get("options"))) as Record<string, unknown>;
+    expect(options.source_filename).toBe("synthetic-account-statement.pdf");
   });
 
   it("sends the PDF century and requires reinspection after it changes", async () => {
@@ -427,6 +483,7 @@ describe("import workspace", () => {
               source_type: "fnb_zip",
               start_date: "2024-01-05",
               end_date: "2024-02-05",
+              source_filename: "fnb-statement-feb.zip",
               created_at: "2024-02-06T09:30:00.0000000Z",
             },
             {
@@ -434,6 +491,7 @@ describe("import workspace", () => {
               source_type: "fnb_csv",
               start_date: "2024-01-01",
               end_date: "2024-01-31",
+              source_filename: "fnb-statement-jan.csv",
               created_at: "2024-02-01T09:30:00.0000000Z",
             },
           ],
@@ -471,8 +529,175 @@ describe("import workspace", () => {
     expect(screen.getByText("2024-01-05 to 2024-02-05")).toBeInTheDocument();
     expect(screen.getByText("2024-01-01 to 2024-01-31")).toBeInTheDocument();
     expect(screen.getByText("Imported 2024-02-06 · FNB CSV or ZIP")).toBeInTheDocument();
+    expect(screen.getByText("fnb-statement-feb.zip")).toBeInTheDocument();
+    expect(screen.getByText("fnb-statement-jan.csv")).toBeInTheDocument();
     expect(
       screen.queryByText("No previous imports for this account and format."),
     ).not.toBeInTheDocument();
+  });
+
+  it("sends the FNB credit-card PDF preset and keeps it when a PDF is chosen", async () => {
+    const inspectBodies: Record<string, unknown>[] = [];
+    const prepareBodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const options = JSON.parse(String((init?.body as FormData).get("options"))) as Record<
+          string,
+          unknown
+        >;
+        const mode = new URL(url, "http://localhost").searchParams.get("mode");
+        if (mode === "prepare") {
+          prepareBodies.push(options);
+          return jsonResponse({ summary: { id: "review-id" }, page: { rows: [] } });
+        }
+        inspectBodies.push(options);
+        return jsonResponse({
+          ...inspectResult("1"),
+          detected_source_kind: "fnb_credit_card_pdf",
+          proposed_start_date: null,
+          proposed_end_date: null,
+          earliest_transaction_date: "2026-04-06",
+          latest_transaction_date: "2026-05-06",
+          preview: [
+            {
+              row_id: "preview-row",
+              source_line: 1,
+              source_page: 2,
+              source_row_number: 1,
+              raw_values: {},
+              transaction_date: "2026-04-06",
+              description: "No description",
+              amount: "-19.90",
+              validation_codes: [],
+              warnings: ["description_unavailable", "date_before_coverage"],
+            },
+          ],
+        });
+      }),
+    );
+
+    const user = userEvent.setup();
+    const { container } = render(
+      <ImportWorkspace
+        accounts={[account]}
+        reviews={[]}
+        history={[]}
+        initialTab="new"
+        loadError={null}
+        nextCursor={null}
+      />,
+    );
+
+    const format = screen.getByLabelText("Statement format") as HTMLSelectElement;
+    await user.selectOptions(format, "fnb_credit_card_pdf");
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: {
+        files: [new File(["%PDF-1.3"], "statement.pdf", { type: "application/pdf" })],
+      },
+    });
+    expect(format.value).toBe("fnb_credit_card_pdf");
+    expect(screen.queryByLabelText("Two-digit-year century")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Inspect statement" }));
+    await waitFor(() => expect(inspectBodies).toHaveLength(1));
+    expect(inspectBodies[0].source_kind).toBe("fnb_credit_card_pdf");
+    expect(inspectBodies[0].parser_config).toEqual({ format: "fnb_credit_card" });
+    expect(
+      screen.getByText(/Credit-card transactions dated before the start keep their printed date/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("description_unavailable, date_before_coverage")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Prepare review" })).toBeDisabled();
+    expect(
+      screen.getByText("Enter the statement start and end dates before preparing the review."),
+    ).toBeInTheDocument();
+
+    expect(
+      screen.getByText(/Extracted transaction dates span 2026-04-06 to 2026-05-06/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/not proposed as statement coverage/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Statement start date")).toHaveValue("");
+    expect(screen.getByLabelText("Statement end date")).toHaveValue("");
+
+    fireEvent.change(screen.getByLabelText("Statement start date"), {
+      target: { value: "2026-02-09" },
+    });
+    fireEvent.change(screen.getByLabelText("Statement end date"), {
+      target: { value: "2026-03-09" },
+    });
+    expect(screen.getByRole("button", { name: "Prepare review" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Prepare review" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/imports/review/review-id"));
+    expect(prepareBodies).toHaveLength(1);
+    expect(prepareBodies[0].source_kind).toBe("fnb_credit_card_pdf");
+    expect(prepareBodies[0].start_date).toBe("2026-02-09");
+    expect(prepareBodies[0].end_date).toBe("2026-03-09");
+  });
+
+  it("sends the FNB cheque PDF preset and keeps it when a PDF is chosen", async () => {
+    const inspectBodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const options = JSON.parse(String((init?.body as FormData).get("options"))) as Record<
+          string,
+          unknown
+        >;
+        inspectBodies.push(options);
+        return jsonResponse({
+          ...inspectResult("1"),
+          detected_source_kind: "fnb_cheque_pdf",
+          proposed_start_date: "2025-12-11",
+          proposed_end_date: "2026-01-10",
+          preview: [
+            {
+              row_id: "preview-row",
+              source_line: 1,
+              source_page: 1,
+              source_row_number: 1,
+              raw_values: {},
+              transaction_date: "2025-12-15",
+              description: "No description",
+              amount: "-69.00",
+              validation_codes: [],
+              warnings: ["description_unavailable"],
+            },
+          ],
+        });
+      }),
+    );
+
+    const user = userEvent.setup();
+    const { container } = render(
+      <ImportWorkspace
+        accounts={[account]}
+        reviews={[]}
+        history={[]}
+        initialTab="new"
+        loadError={null}
+        nextCursor={null}
+      />,
+    );
+
+    const format = screen.getByLabelText("Statement format") as HTMLSelectElement;
+    await user.selectOptions(format, "fnb_cheque_pdf");
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: {
+        files: [new File(["%PDF-1.4"], "statement.pdf", { type: "application/pdf" })],
+      },
+    });
+    expect(format.value).toBe("fnb_cheque_pdf");
+    expect(screen.queryByLabelText("Two-digit-year century")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Inspect statement" }));
+    await waitFor(() => expect(inspectBodies).toHaveLength(1));
+    expect(inspectBodies[0].source_kind).toBe("fnb_cheque_pdf");
+    expect(inspectBodies[0].parser_config).toEqual({ format: "fnb_cheque" });
+    expect(
+      screen.getByText(/Rows outside the coverage period stay invalid until you adjust the dates/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("description_unavailable")).toBeInTheDocument();
   });
 });

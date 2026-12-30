@@ -101,6 +101,8 @@ public static class StatementText
         StatementFormat.FnbCsv => "fnb_csv",
         StatementFormat.FnbZip => "fnb_zip",
         StatementFormat.StandardBankPdf => "standard_bank_pdf",
+        StatementFormat.FnbCreditCardPdf => "fnb_credit_card_pdf",
+        StatementFormat.FnbChequePdf => "fnb_cheque_pdf",
         _ => "generic_csv",
     };
 }

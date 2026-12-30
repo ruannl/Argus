@@ -158,6 +158,32 @@ row. It can never delete `category_group_state`, so a previously presented
 revision cannot become valid again. All three tables are checked for PUBLIC
 table and column grants.
 
+The prefix-22 suggestion-keyword work stores per-customer ignored keywords in
+the non-null `customers.suggestion_exclusions` JSONB array (default `[]`) and
+grants the runtime only `UPDATE (suggestion_exclusions)` on `customers` in
+addition to its existing column grants. The value is read and written only
+through customer-scoped stores; it carries no protected-table RLS policy of its
+own. Migration 0022 also replaces `argus_merchant_key` and regenerates the
+stored `transactions.merchant_key` generated column and its index.
+
+The prefix-24 description-ambiguity work adds non-null
+`transactions.description_unavailable` (default false, backfilled for blank FNB
+PDF fallback rows) and nullable `import_review_rows.replace_transaction_id`. It
+grants the runtime `UPDATE` on the transaction description, normalized
+description, identity, occurrence and description-unavailable columns needed for
+an explicit customer-approved replacement of an existing transaction's custom
+description, plus `replace_transaction_id` on review rows. The transaction
+attributes remain protected by the same customer RLS policy, together with the
+description provenance used to distinguish known-readable, known-unavailable and
+unknown historical descriptions. Migration 0025 is data-only: it conservatively
+marks unknown legacy FNB PDF descriptions as unavailable for duplicate decisions
+and adds ambiguity markers to still-prepared FNB reviews without expanding
+stored candidate lists or changing table grants. Migration 0026 adds the
+provenance column compatibility and its runtime update grant for databases that
+applied the earlier prefix-24 schema. Pre-migration validation treats that column
+and grant as compatibility-optional at prefixes 24–25 so original 0024/0025
+schemas can reach the migration that adds them; prefix 26 requires both.
+
 Two no-argument owner-owned `SECURITY DEFINER` functions perform the existing
 cleanup duties:
 

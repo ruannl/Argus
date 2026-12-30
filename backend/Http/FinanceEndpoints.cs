@@ -1,5 +1,6 @@
 using argus.Server.Budgets;
 using argus.Server.Data;
+using argus.Server.Finance;
 
 namespace argus.Server.Http;
 
@@ -40,6 +41,11 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
         app.MapPost("/v1/finance/merchant-aliases", CreateMerchantAliasAsync).Observe("aliases.create");
         app.MapPatch("/v1/finance/merchant-aliases/{id:guid}", UpdateMerchantAliasAsync).Observe("aliases.update");
         app.MapDelete("/v1/finance/merchant-aliases/{id:guid}", DeleteMerchantAliasAsync).Observe("aliases.delete");
+
+        app.MapGet("/v1/finance/suggestion-exclusions", ListSuggestionExclusionsAsync).Observe("suggestion_exclusions.list");
+        app.MapPost("/v1/finance/suggestion-exclusions", CreateSuggestionExclusionAsync).Observe("suggestion_exclusions.create");
+        app.MapPatch("/v1/finance/suggestion-exclusions/{id:guid}", UpdateSuggestionExclusionAsync).Observe("suggestion_exclusions.update");
+        app.MapDelete("/v1/finance/suggestion-exclusions/{id:guid}", DeleteSuggestionExclusionAsync).Observe("suggestion_exclusions.delete");
     }
 
     // --- Guard -------------------------------------------------------------
@@ -598,6 +604,116 @@ public sealed class FinanceApi(FinanceGuard guard, FinanceStore financeStore, IL
             return Results.Json(new { deleted = true, });
         }, "merchant_aliases_delete");
 
+    // --- Suggestion keyword exclusions -------------------------------------
+
+    private Task<IResult> ListSuggestionExclusionsAsync(HttpContext context, CancellationToken cancellationToken) =>
+        GuardedAsync(context, async () =>
+        {
+            var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
+            if (failure is not null)
+            {
+                return failure;
+            }
+
+            var exclusions = await financeStore.ListSuggestionExclusionsAsync(authority!, cancellationToken);
+            return Results.Json(new
+            {
+                suggestion_exclusions = exclusions.Select(FinanceSuggestionExclusionResponse.From).ToArray(),
+                built_in_keywords = MerchantKey.GenericTokens.Order(StringComparer.Ordinal).ToArray(),
+            });
+        }, "suggestion_exclusions_list");
+
+    private Task<IResult> CreateSuggestionExclusionAsync(HttpContext context, CancellationToken cancellationToken) =>
+        GuardedAsync(context, async () =>
+        {
+            var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
+            if (failure is not null)
+            {
+                return failure;
+            }
+
+            var parsed = await JsonBody.ReadAsync<CreateSuggestionExclusionRequest>(context.Request, cancellationToken);
+            if (!parsed.Parsed)
+            {
+                return Errors.InvalidRequest();
+            }
+
+            var outcome = await financeStore.CreateSuggestionExclusionAsync(authority!, parsed.Value!.Keyword, cancellationToken);
+            return SuggestionExclusionResult(outcome, authority!.CustomerId, "audit.finance_suggestion_exclusion_created", created: true);
+        }, "suggestion_exclusions_create");
+
+    private Task<IResult> UpdateSuggestionExclusionAsync(HttpContext context, CancellationToken cancellationToken) =>
+        GuardedAsync(context, async () =>
+        {
+            var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
+            if (failure is not null)
+            {
+                return failure;
+            }
+
+            var id = RouteGuid(context);
+            if (id is null)
+            {
+                return Errors.NotFound();
+            }
+
+            var parsed = await JsonBody.ReadAsync<UpdateSuggestionExclusionRequest>(context.Request, cancellationToken);
+            if (!parsed.Parsed)
+            {
+                return Errors.InvalidRequest();
+            }
+
+            var outcome = await financeStore.UpdateSuggestionExclusionAsync(authority!, id.Value, parsed.Value!.Keyword, cancellationToken);
+            return SuggestionExclusionResult(outcome, authority!.CustomerId, "audit.finance_suggestion_exclusion_updated", created: false);
+        }, "suggestion_exclusions_update");
+
+    private Task<IResult> DeleteSuggestionExclusionAsync(HttpContext context, CancellationToken cancellationToken) =>
+        GuardedAsync(context, async () =>
+        {
+            var (authority, failure) = await AuthenticateAsync(context, cancellationToken);
+            if (failure is not null)
+            {
+                return failure;
+            }
+
+            var id = RouteGuid(context);
+            if (id is null)
+            {
+                return Errors.NotFound();
+            }
+
+            bool deleted = await financeStore.DeleteSuggestionExclusionAsync(authority!, id.Value, cancellationToken);
+            if (!deleted)
+            {
+                return Errors.NotFound();
+            }
+
+            _audit.LogInformation("audit.finance_suggestion_exclusion_deleted customer_id={CustomerId} exclusion_id={ExclusionId}", authority!.CustomerId, id.Value);
+            return Results.Json(new { deleted = true, });
+        }, "suggestion_exclusions_delete");
+
+    private IResult SuggestionExclusionResult(SuggestionExclusionOutcome outcome,
+                                              Guid customerId,
+                                              string auditEvent,
+                                              bool created)
+    {
+        switch (outcome)
+        {
+            case SuggestionExclusionOutcome.Success success:
+                _audit.LogInformation("{AuditEvent} customer_id={CustomerId} exclusion_id={ExclusionId}", auditEvent, customerId, success.Exclusion.Id);
+                return Results.Json(FinanceSuggestionExclusionResponse.From(success.Exclusion), statusCode: created ? 201 : 200);
+            case SuggestionExclusionOutcome.InvalidKeyword:
+            case SuggestionExclusionOutcome.LimitReached:
+                return Errors.InvalidRequest();
+            case SuggestionExclusionOutcome.DuplicateKeyword:
+                return Errors.DuplicateName();
+            case SuggestionExclusionOutcome.NotFound:
+                return Errors.NotFound();
+            default:
+                return Errors.Internal();
+        }
+    }
+
     private IResult MerchantAliasResult(MerchantAliasOutcome outcome,
                                         Guid customerId,
                                         string auditEvent,
@@ -713,6 +829,18 @@ public sealed record FinanceMerchantAliasResponse(Guid Id,
         alias.CategoryDisplayName,
         alias.CreatedAt,
         alias.UpdatedAt);
+}
+
+public sealed record FinanceSuggestionExclusionResponse(Guid Id,
+                                                          string Keyword,
+                                                          DateTime CreatedAt,
+                                                          DateTime UpdatedAt)
+{
+    public static FinanceSuggestionExclusionResponse From(SuggestionExclusionRecord exclusion) => new(
+        exclusion.Id,
+        exclusion.Keyword,
+        exclusion.CreatedAt,
+        exclusion.UpdatedAt);
 }
 
 public sealed record FinanceMerchantTagResponse(Guid Id,

@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useState, type ReactNode } from "react";
 
-export const TREND_RANGES = [2, 3, 6] as const;
+export const TREND_RANGES = [2, 3, 6, 12] as const;
 export type TrendRange = (typeof TREND_RANGES)[number];
 
 type TrendRangeValue = {
@@ -12,7 +12,7 @@ type TrendRangeValue = {
 
 const TrendRangeContext = createContext<TrendRangeValue | null>(null);
 
-/** Shares the 2/3/6 range between the category and salary-cycle trend cards. */
+/** Shares the 2/3/6/12 range between the category and salary-cycle trend cards. */
 export function TrendRangeProvider({ children }: { children: ReactNode }) {
   const [range, setRange] = useState<TrendRange>(3);
   return (

@@ -25,6 +25,7 @@ import {
 import type { ImportActionResult } from "@/lib/server/import-actions";
 import type {
   Category,
+  ImportNearCandidate,
   ImportReviewDecision,
   ImportReviewDetail,
   ImportReviewRow,
@@ -49,11 +50,15 @@ import {
 } from "./commit-tuple";
 import { REVIEW_PAGE_SIZES } from "./review-page-sizes";
 
+const CLASSIFICATION_CHIP_CLASS = "review-classification-chip rounded-full border font-semibold";
+
 type ReviewWorkspaceProps = {
   review: ImportReviewDetail;
   categories: Category[];
   categoriesUnavailable: boolean;
   tags: MerchantTag[];
+  excludedKeywords: string[];
+  exclusionsUnavailable: boolean;
   pageSize: number;
   possibleOnly: boolean;
   excludePossible: boolean;
@@ -74,6 +79,8 @@ const VALIDATION_MESSAGES: Record<string, string> = {
   multiple_amounts: "More than one flow column is populated.",
   invalid_field_count: "Field count does not match the header.",
   empty_description: "Description is empty; the display fallback is not identity.",
+  description_unavailable: "Description is unavailable from the extracted statement text.",
+  date_before_coverage: "Before the confirmed coverage start; kept at its printed date.",
   description_too_long: "Description is too long.",
   invalid_sign: "Amount sign conflicts with the selected direction.",
   identity_conflict: "Identity conflict.",
@@ -90,9 +97,75 @@ function possibleDuplicate(row: ImportReviewRow): boolean {
   );
 }
 
+function descriptionUnavailable(row: ImportReviewRow): boolean {
+  return row.warnings.includes("description_unavailable");
+}
+
+function descriptionDecisionPending(row: ImportReviewRow): boolean {
+  return (
+    !row.skip &&
+    descriptionUnavailable(row) &&
+    row.keep_without_description !== true &&
+    !row.entered_description
+  );
+}
+
+function ambiguousMatchPending(row: ImportReviewRow): boolean {
+  return (
+    !row.skip &&
+    !row.override &&
+    !row.replace_transaction_id &&
+    row.duplicate_reasons.includes("ambiguous_description_match")
+  );
+}
+
+function ambiguousDescriptionCandidates(row: ImportReviewRow): ImportNearCandidate[] {
+  return row.near_candidates.filter(
+    (candidate) =>
+      candidate.source === "existing" &&
+      candidate.reasons.includes("ambiguous_description_match") &&
+      candidate.existing_description_unavailable === true,
+  );
+}
+
+function replacementCandidates(row: ImportReviewRow): ImportNearCandidate[] {
+  return ambiguousDescriptionCandidates(row).filter(
+    (candidate) =>
+      candidate.existing_description_replaceable === true &&
+      candidate.description !== row.description,
+  );
+}
+
+function candidateReference(candidate: ImportNearCandidate, full = false): string {
+  const short = (value: string) => (full ? value : value.slice(0, 8));
+  const parts = [
+    candidate.import_id ? `import ${short(candidate.import_id)}` : null,
+    `record ${short(candidate.candidate_id)}`,
+    candidate.transaction_date,
+    candidate.amount,
+  ].filter((part): part is string => part !== null);
+  return parts.join(" · ");
+}
+
+function chosenReplacement(row: ImportReviewRow): ImportNearCandidate | null {
+  if (!row.replace_transaction_id) return null;
+  return (
+    row.near_candidates.find(
+      (candidate) =>
+        candidate.source === "existing" && candidate.candidate_id === row.replace_transaction_id,
+    ) ?? null
+  );
+}
+
 function blockingReason(row: ImportReviewRow): string | null {
   if (row.validation_codes.length > 0 && !row.skip) {
     return "Invalid row: mark it skipped or fix the source before importing.";
+  }
+  if (descriptionDecisionPending(row)) {
+    return "Description unavailable: enter a description, keep it without the description, or skip it.";
+  }
+  if (ambiguousMatchPending(row)) {
+    return "Uncertain description match: skip this row, import it as a distinct transaction, or replace the existing transaction's description.";
   }
   if (row.within_file_state === "pending" && !row.skip) {
     return "Repeated row: choose keep-all, skip-all, or a per-row decision.";
@@ -146,10 +219,51 @@ function decideRow(row: ImportReviewRow, decision: ImportReviewDecision): Import
     : decision.selected_category_id !== undefined
       ? true
       : row.category_decided;
+  const normalizedInput =
+    decision.description === undefined
+      ? undefined
+      : decision.description.trim().replace(/\s+/g, " ");
+  const rawDescription = row.raw_values.description;
+  const fallbackDescription =
+    rawDescription === null || rawDescription === undefined || rawDescription.trim() === ""
+      ? "No description"
+      : rawDescription;
+  const description =
+    normalizedInput === undefined
+      ? row.description
+      : normalizedInput === ""
+        ? fallbackDescription
+        : normalizedInput;
+  const enteredDescription =
+    normalizedInput === undefined
+      ? (row.entered_description ?? null)
+      : normalizedInput === ""
+        ? null
+        : normalizedInput;
+  let replaceTransactionId =
+    decision.replace_existing_description === true
+      ? (decision.replace_transaction_id ?? null)
+      : decision.replace_existing_description === false
+        ? null
+        : decision.replace_transaction_id !== undefined
+          ? decision.replace_transaction_id
+          : (row.replace_transaction_id ?? null);
+  const skip = decision.replace_existing_description === true ? false : (decision.skip ?? row.skip);
+  const override =
+    decision.replace_existing_description === true ? false : (decision.override ?? row.override);
+  if (skip || override) {
+    replaceTransactionId = null;
+  }
   return {
     ...row,
-    skip: decision.skip ?? row.skip,
-    override: decision.override ?? row.override,
+    description,
+    entered_description: enteredDescription,
+    skip,
+    override,
+    replace_transaction_id: replaceTransactionId,
+    keep_without_description: enteredDescription
+      ? false
+      : (decision.keep_without_description ?? row.keep_without_description ?? false),
     within_file_state: decision.within_file_state ?? row.within_file_state,
     selected_tag_ids: decision.selected_tag_ids ?? row.selected_tag_ids,
     selected_category_id: selectedCategoryId,
@@ -202,11 +316,70 @@ function reviewHref(
   return `/imports/review/${reviewId}?${params.toString()}`;
 }
 
+function DescriptionEntry({
+  row,
+  rowNumber,
+  busy,
+  disabled,
+  onSave,
+}: {
+  row: ImportReviewRow;
+  rowNumber: number;
+  busy: boolean;
+  disabled: boolean;
+  onSave: (description: string) => void;
+}) {
+  const saved = row.entered_description ?? "";
+  const [value, setValue] = useState(saved);
+  const trimmed = value.trim().replace(/\s+/g, " ");
+  const dirty = trimmed !== saved;
+  const blocked = busy || disabled;
+
+  return (
+    <form
+      className="mt-2 grid gap-1.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!blocked && dirty) {
+          onSave(value);
+        }
+      }}
+    >
+      <label className="grid gap-1 text-xs font-semibold text-muted">
+        Description (optional)
+        <input
+          aria-label={`Description for row ${rowNumber}`}
+          className="w-full rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink disabled:opacity-60"
+          disabled={blocked}
+          maxLength={4096}
+          onChange={(event) => setValue(event.target.value)}
+          placeholder="Add a description"
+          value={value}
+        />
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          className="rounded-full border border-line px-3 py-1 text-xs font-bold text-ink disabled:opacity-60"
+          disabled={blocked || !dirty}
+          type="submit"
+        >
+          Save description
+        </button>
+        {row.entered_description ? (
+          <span className="text-[11px] font-medium text-muted">Using your description</span>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
 export default function ReviewWorkspace({
   review,
   categories,
   categoriesUnavailable,
   tags,
+  excludedKeywords,
+  exclusionsUnavailable,
   pageSize,
   possibleOnly,
   excludePossible,
@@ -233,11 +406,22 @@ export default function ReviewWorkspace({
   const assignableCategories = sortByDisplayName(
     categoryList.filter((category) => !category.is_archived && category.kind !== "Uncategorised"),
   );
-  const sameReviewSuggestions = sameReviewCategorySuggestions(
-    rows,
-    categoriesById,
-    Object.values(categoryChoiceHints),
+  const excludedKeywordTokens = new Set(
+    excludedKeywords.flatMap((keyword) =>
+      keyword
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((token) => token.length > 1),
+    ),
   );
+  const sameReviewSuggestions = exclusionsUnavailable
+    ? new Map()
+    : sameReviewCategorySuggestions(
+        rows,
+        categoriesById,
+        Object.values(categoryChoiceHints),
+        excludedKeywordTokens,
+      );
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
   const [repeat, setRepeat] = useState<string[] | null>(null);
@@ -273,6 +457,12 @@ export default function ReviewWorkspace({
   const tagsById = new Map(tagList.map((tag) => [tag.id, tag]));
   const totalPages = Math.max(1, Math.ceil(viewTotal / viewPageSize));
   const invalidUnskipped = summary.invalid_unskipped_count > 0;
+  const descriptionPendingCount =
+    summary.description_decision_count ?? rows.filter(descriptionDecisionPending).length;
+  const descriptionPending = descriptionPendingCount > 0;
+  const ambiguousPendingCount =
+    summary.ambiguous_match_pending_count ?? rows.filter(ambiguousMatchPending).length;
+  const ambiguousPending = ambiguousPendingCount > 0;
   const pendingGroups = summary.within_file_pending_count > 0;
   const hasReviewedOutcome = summary.imported_count > 0 || summary.suppressed_count > 0;
   const includedCount = summary.imported_count;
@@ -292,6 +482,8 @@ export default function ReviewWorkspace({
     !mutationBlocked &&
     !viewPending &&
     !invalidUnskipped &&
+    !descriptionPending &&
+    !ambiguousPending &&
     !pendingGroups &&
     hasReviewedOutcome;
   const commitBlockers: string[] = [];
@@ -305,6 +497,20 @@ export default function ReviewWorkspace({
       `${summary.invalid_unskipped_count} invalid row${
         summary.invalid_unskipped_count === 1 ? "" : "s"
       } must be marked as skipped before committing.`,
+    );
+  }
+  if (descriptionPending) {
+    commitBlockers.push(
+      `${descriptionPendingCount} row${
+        descriptionPendingCount === 1 ? "" : "s"
+      } without a readable description need a description entry, a keep-without-description decision, or must be skipped before committing.`,
+    );
+  }
+  if (ambiguousPending) {
+    commitBlockers.push(
+      `${ambiguousPendingCount} row${
+        ambiguousPendingCount === 1 ? "" : "s"
+      } matched an existing transaction with an unavailable description and need a decision: skip, import as distinct, or replace the existing description.`,
     );
   }
   if (pendingGroups) {
@@ -754,7 +960,9 @@ export default function ReviewWorkspace({
       decision.within_file_action === undefined
         ? (rows.find((row) => row.row_id === decision.row_id) ?? null)
         : null;
-    const refreshAfter = (possibleOnly || untaggedOnly) && options?.membershipChange !== false;
+    const refreshAfter =
+      decision.description !== undefined ||
+      ((possibleOnly || untaggedOnly) && options?.membershipChange !== false);
     void run(
       () => patchImportReviewAction(summary.id, expectedVersion, [decision], statementOverride),
       () => {
@@ -822,6 +1030,39 @@ export default function ReviewWorkspace({
     patch({ row_id: row.row_id, override: !row.override }, undefined, {
       membershipChange: possibleOnly,
     });
+  }
+
+  function replaceExistingDescription(row: ImportReviewRow, candidate: ImportNearCandidate) {
+    patch(
+      {
+        row_id: row.row_id,
+        replace_existing_description: true,
+        replace_transaction_id: candidate.candidate_id,
+      },
+      undefined,
+      {
+        membershipChange: false,
+        successMessage: "Existing transaction description replacement saved for the import.",
+      },
+    );
+  }
+
+  function clearReplacement(row: ImportReviewRow) {
+    patch({ row_id: row.row_id, replace_existing_description: false }, undefined, {
+      membershipChange: false,
+    });
+  }
+
+  function toggleKeepWithoutDescription(row: ImportReviewRow) {
+    patch(
+      { row_id: row.row_id, keep_without_description: row.keep_without_description !== true },
+      undefined,
+      { membershipChange: possibleOnly },
+    );
+  }
+
+  function saveDescription(row: ImportReviewRow, description: string) {
+    patch({ row_id: row.row_id, description }, undefined, { membershipChange: possibleOnly });
   }
 
   function groupDecision(row: ImportReviewRow, action: "keep_all" | "skip_all") {
@@ -1186,7 +1427,10 @@ export default function ReviewWorkspace({
       </section>
 
       <section className="rounded-2xl border border-line bg-surface p-4 text-sm text-muted">
-        <p className="font-semibold text-ink">
+        <p className="break-all font-semibold text-ink">
+          File: {summary.source_filename ?? "Filename not recorded"}
+        </p>
+        <p className="mt-1 font-semibold text-ink">
           {summary.start_date ?? "Unknown start"} to {summary.end_date ?? "Unknown end"} ·{" "}
           {summary.source_kind}
         </p>
@@ -1213,6 +1457,15 @@ export default function ReviewWorkspace({
         >
           Categories could not be loaded. Category choices are disabled until this page reloads; a
           selected category is not missing merely because this list failed.
+        </p>
+      ) : null}
+      {exclusionsUnavailable ? (
+        <p
+          className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm font-semibold text-warning-ink"
+          role="alert"
+        >
+          Ignored keywords could not be loaded, so suggestions from similar rows in this import are
+          paused. Reload the review to retry.
         </p>
       ) : null}
 
@@ -1296,6 +1549,16 @@ export default function ReviewWorkspace({
       {invalidUnskipped ? (
         <p className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm font-semibold text-warning-ink">
           Invalid rows must be marked as skipped before committing.
+        </p>
+      ) : null}
+      {descriptionPending ? (
+        <p
+          className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm font-semibold text-warning-ink"
+          role="alert"
+        >
+          {descriptionPendingCount} row{descriptionPendingCount === 1 ? "" : "s"} without a readable
+          description need a description entry, a “Keep without description” decision, or must be
+          skipped before committing.
         </p>
       ) : null}
       {pendingGroups ? (
@@ -1574,12 +1837,12 @@ export default function ReviewWorkspace({
                   and below. */}
                 <col className="w-[4.5rem]" />
                 <col className="w-[6rem]" />
-                <col className="w-[22rem]" />
+                <col className="w-[18.5rem]" />
                 <col className="w-[6rem]" />
-                <col className="w-[9.5rem]" />
-                <col className="w-[10.5rem]" />
+                <col className="w-[9rem]" />
+                <col className="w-[10rem]" />
                 <col className="w-[5.5rem]" />
-                <col className="w-[6rem]" />
+                <col className="w-[10.5rem]" />
               </colgroup>
               <thead className={TABLE_HEAD_CLASS}>
                 <tr>
@@ -1695,6 +1958,16 @@ export default function ReviewWorkspace({
                           <p className="whitespace-normal break-words text-sm font-semibold text-ink">
                             {row.description}
                           </p>
+                          {descriptionUnavailable(row) ? (
+                            <DescriptionEntry
+                              busy={busy}
+                              disabled={row.skip}
+                              key={`${row.row_id}:${row.entered_description ?? ""}`}
+                              onSave={(description) => saveDescription(row, description)}
+                              row={row}
+                              rowNumber={rowNumber}
+                            />
+                          ) : null}
                         </td>
                         <td
                           data-label="Amount (ZAR)"
@@ -1708,7 +1981,7 @@ export default function ReviewWorkspace({
                               suggestions.length > 0 ? (
                                 <button
                                   aria-label={`Use suggested tag ${suggestions[0].display_name} for row ${rowNumber}`}
-                                  className="max-w-full rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-semibold break-words text-suggestion-ink disabled:opacity-60"
+                                  className={`${CLASSIFICATION_CHIP_CLASS} max-w-full border-dashed border-suggestion-line bg-suggestion-soft break-words text-suggestion-ink disabled:opacity-60`}
                                   disabled={busy || mutationBlocked}
                                   onClick={() => addTag(row, suggestions[0].id)}
                                   type="button"
@@ -1716,14 +1989,16 @@ export default function ReviewWorkspace({
                                   Use {suggestions[0].display_name}
                                 </button>
                               ) : (
-                                <span className="rounded-full border border-warning-line bg-surface px-2 py-0.5 font-semibold text-ink">
+                                <span
+                                  className={`${CLASSIFICATION_CHIP_CLASS} border-dashed border-warning-line bg-surface text-ink`}
+                                >
                                   None
                                 </span>
                               )
                             ) : null}
                             {selected.slice(0, 2).map(({ id, tag }) => (
                               <span
-                                className="max-w-full truncate rounded-full border border-success-line bg-page px-2 py-0.5 font-semibold text-ink"
+                                className={`${CLASSIFICATION_CHIP_CLASS} max-w-full break-words border-success-line bg-page text-ink`}
                                 key={id}
                               >
                                 {tag ? tag.display_name : `Unavailable ${id.slice(0, 8)}`}
@@ -1731,7 +2006,9 @@ export default function ReviewWorkspace({
                               </span>
                             ))}
                             {selected.length > 2 ? (
-                              <span className="rounded-full bg-elevated px-2 py-0.5 font-semibold text-muted">
+                              <span
+                                className={`${CLASSIFICATION_CHIP_CLASS} border-transparent bg-elevated text-muted`}
+                              >
                                 +{selected.length - 2}
                               </span>
                             ) : null}
@@ -1762,21 +2039,37 @@ export default function ReviewWorkspace({
                             {sameReviewSuggestion ? (
                               <button
                                 aria-label={`Use suggested category ${sameReviewSuggestion.categoryName} for row ${rowNumber}`}
-                                className="max-w-full break-words rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-bold text-suggestion-ink disabled:opacity-60"
+                                className={`${CLASSIFICATION_CHIP_CLASS} max-w-full break-words border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink disabled:opacity-60`}
                                 disabled={busy || mutationBlocked || categoriesUnavailable}
                                 onClick={() => changeCategory(row, sameReviewSuggestion.categoryId)}
                                 type="button"
                               >
                                 Use {sameReviewSuggestion.categoryName}
                               </button>
+                            ) : row.selected_category_id !== null &&
+                              !row.category_decided &&
+                              suggestionCategory !== undefined &&
+                              suggestionAvailable &&
+                              canCategorise ? (
+                              <button
+                                aria-label={`Use suggested category ${suggestionName} for row ${rowNumber}`}
+                                className={`${CLASSIFICATION_CHIP_CLASS} max-w-full break-words border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink disabled:opacity-60`}
+                                disabled={
+                                  busy || mutationBlocked || categoriesUnavailable || viewPending
+                                }
+                                onClick={() => acceptSuggestion(row)}
+                                type="button"
+                              >
+                                Use {suggestionName}
+                              </button>
                             ) : (
                               <span
                                 className={
                                   row.selected_category_id === null
-                                    ? "max-w-full break-words rounded-full border border-warning-line bg-surface px-2 py-0.5 font-semibold text-ink"
+                                    ? `${CLASSIFICATION_CHIP_CLASS} max-w-full break-words border-dashed border-warning-line bg-surface text-ink`
                                     : row.category_decided
-                                      ? "max-w-full break-words rounded-full border border-line bg-page px-2 py-0.5 font-semibold text-ink"
-                                      : "max-w-full break-words rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-semibold text-suggestion-ink"
+                                      ? `${CLASSIFICATION_CHIP_CLASS} max-w-full break-words border-line bg-page text-ink`
+                                      : `${CLASSIFICATION_CHIP_CLASS} max-w-full break-words border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink`
                                 }
                               >
                                 {categorySummaryLabel}
@@ -1814,7 +2107,31 @@ export default function ReviewWorkspace({
                               <span
                                 className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
                               >
-                                Override active
+                                {row.duplicate_reasons.includes("ambiguous_description_match")
+                                  ? "Included as distinct"
+                                  : "Override active"}
+                              </span>
+                            ) : null}
+                            {row.replace_transaction_id ? (
+                              <span
+                                className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
+                                title={
+                                  chosenReplacement(row)
+                                    ? candidateReference(chosenReplacement(row)!, true)
+                                    : undefined
+                                }
+                              >
+                                Replaces existing description
+                                {chosenReplacement(row)
+                                  ? ` · ${candidateReference(chosenReplacement(row)!)}`
+                                  : ""}
+                              </span>
+                            ) : null}
+                            {ambiguousMatchPending(row) ? (
+                              <span
+                                className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
+                              >
+                                Needs match decision
                               </span>
                             ) : null}
                             {suppressed(row) ? (
@@ -1852,7 +2169,9 @@ export default function ReviewWorkspace({
                                 key={warning}
                                 title={warning}
                               >
-                                {VALIDATION_MESSAGES[warning] ?? warning}
+                                {warning === "description_unavailable" && row.entered_description
+                                  ? "Extracted description unavailable; using your description."
+                                  : (VALIDATION_MESSAGES[warning] ?? warning)}
                               </span>
                             ))}
                             {row.skip ||
@@ -1867,6 +2186,18 @@ export default function ReviewWorkspace({
                         </td>
                         <td data-label="Actions" className={TD_CLASS}>
                           <div className="flex flex-col items-end gap-2">
+                            {descriptionUnavailable(row) && !row.entered_description ? (
+                              <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+                                <input
+                                  aria-label={`Keep row ${rowNumber} without description`}
+                                  checked={row.keep_without_description === true}
+                                  disabled={busy || row.skip}
+                                  onChange={() => toggleKeepWithoutDescription(row)}
+                                  type="checkbox"
+                                />
+                                Keep without description
+                              </label>
+                            ) : null}
                             <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink">
                               <input
                                 aria-label={`Skip row ${rowNumber}`}
@@ -1890,6 +2221,61 @@ export default function ReviewWorkspace({
                               >
                                 {row.override ? "Override active" : "Include anyway"}
                               </button>
+                            ) : null}
+                            {row.duplicate_reasons.includes("ambiguous_description_match") ? (
+                              <>
+                                {!row.replace_transaction_id ? (
+                                  <>
+                                    <button
+                                      className={
+                                        row.override
+                                          ? "rounded-full border border-warning-line bg-warning-soft px-3 py-1.5 text-xs font-bold text-warning-ink"
+                                          : "rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink"
+                                      }
+                                      disabled={busy || row.skip}
+                                      onClick={() => toggleOverride(row)}
+                                      type="button"
+                                    >
+                                      {row.override
+                                        ? "Included as distinct"
+                                        : "Include as distinct"}
+                                    </button>
+                                    {replacementCandidates(row).length === 1 ? (
+                                      <button
+                                        className="rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink"
+                                        disabled={busy || row.skip}
+                                        onClick={() =>
+                                          replaceExistingDescription(
+                                            row,
+                                            replacementCandidates(row)[0],
+                                          )
+                                        }
+                                        type="button"
+                                      >
+                                        Replace existing description
+                                      </button>
+                                    ) : replacementCandidates(row).length > 1 ? (
+                                      <button
+                                        className="rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink"
+                                        disabled={busy || row.skip}
+                                        onClick={() => setExpandedRowId(row.row_id)}
+                                        type="button"
+                                      >
+                                        Choose replacement target
+                                      </button>
+                                    ) : null}
+                                  </>
+                                ) : (
+                                  <button
+                                    className="rounded-full border border-warning-line bg-warning-soft px-3 py-1.5 text-xs font-bold text-warning-ink"
+                                    disabled={busy}
+                                    onClick={() => clearReplacement(row)}
+                                    type="button"
+                                  >
+                                    Cancel replacement
+                                  </button>
+                                )}
+                              </>
                             ) : null}
                             <button
                               aria-controls={detailId}
@@ -1923,7 +2309,7 @@ export default function ReviewWorkspace({
                                 <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
                                   {selected.map(({ id, tag }) => (
                                     <span
-                                      className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border border-success-line bg-page px-2 py-1 font-semibold break-words text-ink"
+                                      className={`${CLASSIFICATION_CHIP_CLASS} max-w-full flex-wrap items-center gap-2 border-success-line bg-page break-words text-ink`}
                                       key={id}
                                     >
                                       {tag ? tag.display_name : `Unavailable tag ${id.slice(0, 8)}`}
@@ -1958,7 +2344,7 @@ export default function ReviewWorkspace({
                                           key={tag.id}
                                         >
                                           <button
-                                            className="max-w-full rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold break-words text-suggestion-ink disabled:opacity-60"
+                                            className={`${CLASSIFICATION_CHIP_CLASS} max-w-full border-dashed border-suggestion-line bg-suggestion-soft break-words text-suggestion-ink disabled:opacity-60`}
                                             disabled={busy}
                                             onClick={() => addTag(row, tag.id)}
                                             type="button"
@@ -2058,10 +2444,10 @@ export default function ReviewWorkspace({
                                   <span
                                     className={
                                       row.selected_category_id === null
-                                        ? "rounded-full border border-warning-line bg-surface px-2 py-1 font-semibold text-ink"
+                                        ? `${CLASSIFICATION_CHIP_CLASS} border-dashed border-warning-line bg-surface text-ink`
                                         : row.category_decided
-                                          ? "rounded-full border border-line bg-page px-2 py-1 font-semibold text-ink"
-                                          : "rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold text-suggestion-ink"
+                                          ? `${CLASSIFICATION_CHIP_CLASS} border-line bg-page text-ink`
+                                          : `${CLASSIFICATION_CHIP_CLASS} border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink`
                                     }
                                   >
                                     {categoryLabel(row)}
@@ -2283,11 +2669,68 @@ export default function ReviewWorkspace({
                                     <p className="font-semibold text-ink">
                                       {suppressed(row)
                                         ? "Matches an existing occurrence"
-                                        : "Possible duplicate warning"}
+                                        : row.duplicate_reasons.includes(
+                                              "ambiguous_description_match",
+                                            )
+                                          ? "Uncertain match with an existing transaction"
+                                          : "Possible duplicate warning"}
                                     </p>
                                     <p className="mt-1 text-muted">
                                       {row.duplicate_reasons.join(" · ")}
                                     </p>
+                                    {row.duplicate_reasons.includes(
+                                      "ambiguous_description_match",
+                                    ) ? (
+                                      <>
+                                        <p className="mt-2 text-muted">
+                                          {row.replace_transaction_id
+                                            ? `The existing transaction will receive this row's description when you commit; this row will not be imported separately.${
+                                                chosenReplacement(row)
+                                                  ? ` Chosen target: ${candidateReference(chosenReplacement(row)!, true)}.`
+                                                  : ""
+                                              }`
+                                            : replacementCandidates(row).length > 0
+                                              ? "The existing transaction had no readable extracted description. Choose Skip row, Include as distinct, or Replace existing description before committing."
+                                              : `The existing match cannot be replaced because its description provenance is unknown or readable. Choose Skip row or Include as distinct before committing.${
+                                                  row.near_candidate_total === 0
+                                                    ? " Refresh duplicates to load current match targets."
+                                                    : ""
+                                                }`}
+                                        </p>
+                                        {ambiguousDescriptionCandidates(row).map((candidate) => (
+                                          <div
+                                            className="mt-2 rounded-lg border border-line bg-page p-2 text-xs text-muted"
+                                            key={candidate.candidate_id}
+                                          >
+                                            <p>
+                                              Existing description: “{candidate.description}” · New
+                                              description: “{row.description}” · Reference:{" "}
+                                              {candidateReference(candidate, true)}
+                                            </p>
+                                            {row.replace_transaction_id ===
+                                            candidate.candidate_id ? (
+                                              <p className="mt-1 font-semibold text-warning-ink">
+                                                Chosen replacement target
+                                              </p>
+                                            ) : null}
+                                            {candidate.existing_description_replaceable === true &&
+                                            !row.replace_transaction_id ? (
+                                              <button
+                                                aria-label={`Replace existing description ${candidate.description} ${candidateReference(candidate, true)}`}
+                                                className="mt-2 rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
+                                                disabled={busy || row.skip}
+                                                onClick={() =>
+                                                  replaceExistingDescription(row, candidate)
+                                                }
+                                                type="button"
+                                              >
+                                                Replace this existing description
+                                              </button>
+                                            ) : null}
+                                          </div>
+                                        ))}
+                                      </>
+                                    ) : null}
                                     {row.matching_import_ids.length > 0 ? (
                                       <p className="mt-1 flex flex-wrap gap-2 text-xs">
                                         {row.matching_import_ids.map((id) => (

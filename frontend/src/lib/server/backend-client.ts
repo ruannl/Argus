@@ -159,6 +159,17 @@ export type MerchantAliasInput = {
   category_id: string | null;
 };
 
+export type SuggestionExclusion = {
+  id: string;
+  keyword: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SuggestionExclusionInput = {
+  keyword: string;
+};
+
 export type CategoryBudgetImpact = {
   category: Category;
   planned_amount: string | null;
@@ -1374,6 +1385,7 @@ function isBudgetPeriod(value: unknown): value is BudgetPeriod {
       value.preset === "previous_month" ||
       value.preset === "last_three_months" ||
       value.preset === "last_six_months" ||
+      value.preset === "last_twelve_months" ||
       value.preset === "month") &&
     typeof value.matched_period_label === "string" &&
     value.matched_period_label.length > 0 &&
@@ -1789,6 +1801,59 @@ export async function deleteMerchantAlias(
     sessionToken,
     "DELETE",
     `/v1/finance/merchant-aliases/${encodeURIComponent(id)}`,
+  );
+}
+
+// --- Suggestion keyword exclusions ----------------------------------------
+
+export async function listSuggestionExclusions(sessionToken: string): Promise<
+  FinanceRequestResult<{
+    suggestion_exclusions: SuggestionExclusion[];
+    built_in_keywords: string[];
+  }>
+> {
+  return financeRequest<{
+    suggestion_exclusions: SuggestionExclusion[];
+    built_in_keywords: string[];
+  }>("suggestion_exclusions.list", sessionToken, "GET", "/v1/finance/suggestion-exclusions");
+}
+
+export async function createSuggestionExclusion(
+  sessionToken: string,
+  input: SuggestionExclusionInput,
+): Promise<FinanceRequestResult<SuggestionExclusion>> {
+  return financeRequest<SuggestionExclusion>(
+    "suggestion_exclusions.create",
+    sessionToken,
+    "POST",
+    "/v1/finance/suggestion-exclusions",
+    input,
+  );
+}
+
+export async function updateSuggestionExclusion(
+  sessionToken: string,
+  id: string,
+  input: SuggestionExclusionInput,
+): Promise<FinanceRequestResult<SuggestionExclusion>> {
+  return financeRequest<SuggestionExclusion>(
+    "suggestion_exclusions.update",
+    sessionToken,
+    "PATCH",
+    `/v1/finance/suggestion-exclusions/${encodeURIComponent(id)}`,
+    input,
+  );
+}
+
+export async function deleteSuggestionExclusion(
+  sessionToken: string,
+  id: string,
+): Promise<FinanceRequestResult<{ deleted: boolean }>> {
+  return financeRequest<{ deleted: boolean }>(
+    "suggestion_exclusions.delete",
+    sessionToken,
+    "DELETE",
+    `/v1/finance/suggestion-exclusions/${encodeURIComponent(id)}`,
   );
 }
 
@@ -2285,6 +2350,7 @@ export type ImportErrorKind =
   | "encrypted_pdf"
   | "text_pdf_required"
   | "unsupported_layout"
+  | "budget_facility_unsupported"
   | "processing_limit"
   | "format_confirmation_required"
   | "pdf_import_deferred"
@@ -2303,6 +2369,7 @@ export type ImportErrorKind =
   | "no_included_rows"
   | "invalid_rows"
   | "duplicate_decision_required"
+  | "description_decision_required"
   | "rate_limited"
   | "unavailable";
 
@@ -2317,7 +2384,7 @@ export type ImportRequestResult<T> =
     };
 
 export type ImportParserConfig = {
-  format?: "fnb" | "standard_bank" | "generic" | null;
+  format?: "fnb" | "standard_bank" | "fnb_credit_card" | "fnb_cheque" | "generic" | null;
   header_line?: number | null;
   delimiter?: string | null;
   date_format?: string | null;
@@ -2339,8 +2406,10 @@ export type ImportParserConfig = {
 
 export type ImportParseOptions = {
   financial_account_id: string;
-  source_kind: "fnb" | "generic_csv" | "standard_bank_pdf";
+  source_kind:
+    "fnb" | "generic_csv" | "standard_bank_pdf" | "fnb_credit_card_pdf" | "fnb_cheque_pdf";
   parser_config?: ImportParserConfig | null;
+  source_filename?: string | null;
   start_date?: string | null;
   end_date?: string | null;
   currency?: "ZAR" | null;
@@ -2373,6 +2442,7 @@ export type ImportPreviousStatement = {
   source_type: string;
   start_date: string;
   end_date: string;
+  source_filename: string | null;
   created_at: string;
 };
 
@@ -2382,6 +2452,8 @@ export type ImportInspectResult = {
   previous_imports: ImportPreviousStatement[];
   proposed_start_date: string | null;
   proposed_end_date: string | null;
+  earliest_transaction_date?: string | null;
+  latest_transaction_date?: string | null;
   mapping: Record<string, string>;
   required_confirmations: string[];
   warnings: string[];
@@ -2399,6 +2471,8 @@ export type ImportNearCandidate = {
   description: string;
   similarity: number;
   reasons: string[];
+  existing_description_unavailable?: boolean;
+  existing_description_replaceable?: boolean;
 };
 
 export type ImportReviewRow = {
@@ -2409,6 +2483,7 @@ export type ImportReviewRow = {
   raw_values: Record<string, string | null>;
   transaction_date: string | null;
   description: string;
+  entered_description?: string | null;
   amount: string | null;
   validation_codes: string[];
   warnings: string[];
@@ -2421,6 +2496,8 @@ export type ImportReviewRow = {
   within_file_state: string;
   skip: boolean;
   override: boolean;
+  replace_transaction_id?: string | null;
+  keep_without_description?: boolean;
   suggested_tag_ids: string[];
   selected_tag_ids: string[];
   suggested_category_id: string | null;
@@ -2434,6 +2511,7 @@ export type ImportReviewSummary = {
   id: string;
   financial_account_id: string;
   source_kind: string;
+  source_filename?: string | null;
   start_date: string | null;
   end_date: string | null;
   version: number;
@@ -2444,6 +2522,8 @@ export type ImportReviewSummary = {
   suppressed_count: number;
   skipped_count: number;
   invalid_unskipped_count: number;
+  description_decision_count?: number;
+  ambiguous_match_pending_count?: number;
   within_file_pending_count: number;
   possible_duplicate_count: number;
   exact_override_count: number;
@@ -2494,6 +2574,10 @@ export type ImportReviewDecision = {
   row_id: string;
   skip?: boolean;
   override?: boolean;
+  keep_without_description?: boolean;
+  description?: string;
+  replace_existing_description?: boolean;
+  replace_transaction_id?: string | null;
   within_file_state?: "keep" | "skip";
   within_file_group?: string;
   within_file_action?: "keep_all" | "skip_all";
@@ -2507,6 +2591,7 @@ export type ImportStatementSummary = {
   financial_account_id: string;
   source_type: string;
   statement_label: string;
+  source_filename: string | null;
   start_date: string;
   end_date: string;
   total_rows: number;
@@ -2576,6 +2661,7 @@ const IMPORT_ERROR_KINDS = new Set<string>([
   "encrypted_pdf",
   "text_pdf_required",
   "unsupported_layout",
+  "budget_facility_unsupported",
   "processing_limit",
   "format_confirmation_required",
   "pdf_import_deferred",
@@ -2594,6 +2680,7 @@ const IMPORT_ERROR_KINDS = new Set<string>([
   "no_included_rows",
   "invalid_rows",
   "duplicate_decision_required",
+  "description_decision_required",
   "rate_limited",
 ]);
 
@@ -2628,6 +2715,8 @@ function isImportReviewSummary(value: unknown): value is ImportReviewSummary {
     typeof value.suppressed_count === "number" &&
     typeof value.skipped_count === "number" &&
     typeof value.invalid_unskipped_count === "number" &&
+    (value.description_decision_count === undefined ||
+      typeof value.description_decision_count === "number") &&
     typeof value.within_file_pending_count === "number" &&
     typeof value.possible_duplicate_count === "number" &&
     typeof value.exact_override_count === "number" &&
@@ -2728,6 +2817,7 @@ const COMMIT_ERROR_STATUSES: Partial<Record<ImportErrorKind, readonly number[]>>
   invalid_rows: [400],
   no_included_rows: [400],
   duplicate_decision_required: [400],
+  description_decision_required: [400],
   processing_limit: [400],
   file_too_large: [413],
   unsupported_format: [415],
@@ -3175,7 +3265,13 @@ const REPORT_ERROR_KINDS = new Set<string>([
 
 export type ReportPeriodInput = {
   mode?: "salary_cycle" | "calendar" | "custom";
-  preset?: "month_to_date" | "previous_month" | "last_three_months" | "last_six_months" | "month";
+  preset?:
+    | "month_to_date"
+    | "previous_month"
+    | "last_three_months"
+    | "last_six_months"
+    | "last_twelve_months"
+    | "month";
   month?: string;
   start_date?: string;
   end_date?: string;

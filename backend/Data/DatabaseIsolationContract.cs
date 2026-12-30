@@ -153,7 +153,12 @@ public static class DatabaseIsolationContract
             ["merchant_tags"] = ["display_name", "normalized_name", "is_archived", "archived_at", "updated_at"],
             ["merchant_aliases"] = ["display_alias", "normalized_alias", "merchant_tag_id", "category_id", "updated_at"],
             ["statement_imports"] = ["is_hidden", "hidden_at", "version", "updated_at"],
-            ["transactions"] = ["category_id", "category_confirmed", "is_hidden_by_user", "version", "updated_at"],
+            ["transactions"] =
+            [
+                "category_id", "category_confirmed", "is_hidden_by_user", "version", "updated_at",
+                "description", "normalized_description", "identity_key", "occurrence_index",
+                "description_unavailable", "description_provenance",
+            ],
             ["import_quota_locks"] = ["locked_at"],
             ["import_reviews"] =
             [
@@ -168,7 +173,7 @@ public static class DatabaseIsolationContract
                 "raw_values", "transaction_date", "description", "normalized_description", "amount_cents",
                 "duplicate_state", "duplicate_reasons", "matching_transaction_ids", "matching_import_ids",
                 "near_candidates", "near_candidate_total", "within_file_group", "within_file_state",
-                "skip", "override", "suggested_tag_ids", "selected_tag_ids", "suggested_category_id",
+                "skip", "override", "replace_transaction_id", "keep_without_description", "suggested_tag_ids", "selected_tag_ids", "suggested_category_id",
                 "suggested_tag_evidence", "suggested_category_evidence",
                 "selected_category_id", "category_decided", "validation_codes", "warnings", "updated_at",
             ],
@@ -186,14 +191,43 @@ public static class DatabaseIsolationContract
             ["category_group_state"] = ["revision", "updated_at"],
         };
 
-    public static string[] RuntimeUpdateColumnsFor(string table, int prefix) =>
-        table == "savings_goals" && prefix <= 13
-            ? SavingsGoalPrefix13UpdateColumns
-            : table == "import_review_rows" && prefix <= 18
-                ? RuntimeUpdateColumns["import_review_rows"]
-                    .Where(column => column is not ("suggested_tag_evidence" or "suggested_category_evidence"))
-                    .ToArray()
-                : RuntimeUpdateColumns.TryGetValue(table, out string[]? columns) ? columns : [];
+    public static string[] RuntimeUpdateColumnsFor(string table, int prefix)
+    {
+        if (table == "savings_goals" && prefix <= 13)
+        {
+            return SavingsGoalPrefix13UpdateColumns;
+        }
+        if (table == "transactions" && prefix <= 23)
+        {
+            return ["category_id", "category_confirmed", "is_hidden_by_user", "version", "updated_at"];
+        }
+        if (table == "transactions" && prefix < 26)
+        {
+            return RuntimeUpdateColumns["transactions"]
+                .Where(column => column != "description_provenance")
+                .ToArray();
+        }
+        if (table == "import_review_rows")
+        {
+            IEnumerable<string> reviewColumns = RuntimeUpdateColumns["import_review_rows"];
+            if (prefix <= 18)
+            {
+                reviewColumns = reviewColumns.Where(column => column is not ("suggested_tag_evidence" or "suggested_category_evidence"));
+            }
+            if (prefix <= 20)
+            {
+                reviewColumns = reviewColumns.Where(column => column is not "keep_without_description");
+            }
+            if (prefix <= 23)
+            {
+                reviewColumns = reviewColumns.Where(column => column is not "replace_transaction_id");
+            }
+
+            return reviewColumns.ToArray();
+        }
+
+        return RuntimeUpdateColumns.TryGetValue(table, out string[]? columns) ? columns : [];
+    }
 
     /// <summary>
     /// Tables runtime may delete from. Retained receipts and audit ledgers are
@@ -252,6 +286,11 @@ public static class DatabaseIsolationContract
     public static readonly string[] CustomerUpdateColumns =
     [
         "password_hash", "email_verified_at", "subscriber_activated_at", "next_billing_at",
-        "failed_login_count", "locked_until", "updated_at", "categories_seeded_at",
+        "failed_login_count", "locked_until", "updated_at", "categories_seeded_at", "suggestion_exclusions",
     ];
+
+    public static string[] CustomerUpdateColumnsFor(int prefix) =>
+        prefix >= 22
+            ? CustomerUpdateColumns
+            : CustomerUpdateColumns.Where(column => column != "suggestion_exclusions").ToArray();
 }
