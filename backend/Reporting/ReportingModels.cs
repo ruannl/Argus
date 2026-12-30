@@ -496,7 +496,7 @@ public static class ReportRequestParser
                     }
                     return true;
                 }
-                if (request.Preset is not ("month_to_date" or "previous_month" or "last_three_months" or "last_six_months"))
+                if (request.Preset is not ("month_to_date" or "previous_month" or "last_three_months" or "last_six_months" or "last_twelve_months"))
                 {
                     invalidReason = "calendar preset is invalid";
                     return false;

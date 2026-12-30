@@ -21,7 +21,7 @@ The period modes are:
 | Salary cycle             | latest or an explicit `cycle_start_id`                       | previous actual full cycle, or equal elapsed days capped at the prior cycle end for the latest open cycle |
 | Calendar month to date   | current month start through today                            | same day-of-month range in the prior month, capped at its month end                                       |
 | Calendar previous month  | previous full month                                          | the month before it                                                                                       |
-| Calendar last 3/6 months | first day two/five months before today's month through today | immediately preceding inclusive range of equal day length                                                 |
+| Calendar last 3/6/12 months | first day two/five/eleven months before today's month through today | immediately preceding inclusive range of equal day length                                                 |
 | Calendar month           | an explicit `YYYY-MM`                                        | previous full calendar month                                                                              |
 | Custom                   | explicit inclusive `start_date`/`end_date` only              | immediately preceding inclusive range of equal day length                                                 |
 
@@ -37,6 +37,10 @@ with a visible partial/future note.
 - One workspace-wide sequence applies independently of account, category and
   tag filters. A later confirmed start closes the previous cycle on the day
   before it.
+- The `/home/cycles` confirmed-start list shows each cycle's inclusive from and
+  to dates (the start through the day before the next later start, or through
+  today for the latest open cycle), its inclusive day count and the confirmed
+  timestamp date.
 - Multiple eligible receipts on the same calendar date share one boundary. A
   second receipt on that date reports `already_confirmed` and changes no
   source, boundary, revision or cycle.
@@ -59,11 +63,11 @@ with a visible partial/future note.
 
 ### Salary-cycle trends
 
-When salary-cycle mode is active, the 2/3/6 selector on the Category spending
-trend and the main Trend card means the last 2/3/6 confirmed cycles ending at the
-selected cycle. Each cycle runs from its start to the day before the next start,
-or through today for the open cycle. The money cards, coverage and
-current-versus-prior comparison remain tied to the one selected cycle.
+When salary-cycle mode is active, the 2/3/6/12 selector on the Category
+spending trend and the main Trend card means the last 2/3/6/12 confirmed cycles
+ending at the selected cycle. Each cycle runs from its start to the day before
+the next start, or through today for the open cycle. The money cards, coverage
+and current-versus-prior comparison remain tied to the one selected cycle.
 
 ### Change in category spending
 
@@ -72,11 +76,12 @@ Every displayed period has its own change against the period immediately
 before it. An older displayed period still compares with its full
 predecessor even when that predecessor is outside the columns on screen, and
 one period's missing coverage does not hide another period's change.
-In Calendar and Custom modes, the chart ends at the current calendar month
-using reporting today in Africa/Johannesburg, even if the Overview is set to
-a different date range. Only the account filter applies to the chart.
-Choosing 2, 3, or 6 periods changes the visible history, not the comparison
-for a period that remains visible.
+In Calendar and Custom modes, the chart retains the latest twelve calendar
+months ending at the current calendar month using reporting today in
+Africa/Johannesburg, even if the Overview is set to a different date range.
+Only the account filter applies to the chart. Choosing 2, 3, 6, or 12 periods
+changes the visible history, not the comparison for a period that remains
+visible.
 
 - Salary cycles use the confirmed start and end dates of each cycle. A closed
   cycle compares the whole previous cycle. The open cycle compares its

@@ -41,6 +41,17 @@ describe("reporting URL state", () => {
     );
   });
 
+  it("accepts the last-twelve-months calendar preset", () => {
+    const parsed = parseReportingState({
+      mode: "calendar",
+      preset: "last_twelve_months",
+    });
+
+    expect(parsed.error).toBeNull();
+    expect(parsed.state.preset).toBe("last_twelve_months");
+    expect(reportingHref(parsed.state)).toBe("/home?mode=calendar&preset=last_twelve_months");
+  });
+
   it("preserves an inclusive custom range without day-count controls", () => {
     const parsed = parseReportingState({
       mode: "custom",

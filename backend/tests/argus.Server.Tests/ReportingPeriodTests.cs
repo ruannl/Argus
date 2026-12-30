@@ -66,11 +66,11 @@ public sealed class ReportingPeriodTests
     }
 
     [Fact]
-    public void SalaryCycleTrendKeepsTheSixMostRecentCycles()
+    public void SalaryCycleTrendKeepsTheTwelveMostRecentCycles()
     {
-        var today = new DateOnly(2026, 9, 30);
-        SalaryCycleStartRef[] starts = Enumerable.Range(0, 8)
-            .Select(index => new SalaryCycleStartRef(Guid.NewGuid(), new DateOnly(2025, 12, 25).AddMonths(index)))
+        var today = new DateOnly(2026, 12, 31);
+        SalaryCycleStartRef[] starts = Enumerable.Range(0, 14)
+            .Select(index => new SalaryCycleStartRef(Guid.NewGuid(), new DateOnly(2025, 10, 25).AddMonths(index)))
             .ToArray();
         SalaryCycleStartRef selected = starts[^1];
         PeriodResolution period = ReportingPeriods.Resolve(
@@ -80,8 +80,8 @@ public sealed class ReportingPeriodTests
         Assert.NotNull(period.Period);
 
         IReadOnlyList<TrendBucket> buckets = ReportingPeriods.BuildSalaryCycleBuckets(period.Period!, today, starts);
-        Assert.Equal(6, buckets.Count);
-        Assert.Equal(starts[^6].StartDate, buckets[0].Start);
+        Assert.Equal(12, buckets.Count);
+        Assert.Equal(starts[^12].StartDate, buckets[0].Start);
         Assert.Equal(selected.StartDate, buckets[^1].Start);
         Assert.Equal(today, buckets[^1].End);
     }
@@ -292,6 +292,18 @@ public sealed class ReportingPeriodTests
         Assert.Equal(new DateOnly(2025, 10, 1), lastSix.Period!.Start);
         Assert.Equal(new DateOnly(2025, 4, 18), lastSixComparison.Period!.Start);
         Assert.Equal(new DateOnly(2025, 9, 30), lastSixComparison.Period.End);
+
+        PeriodResolution lastTwelve = ReportingPeriods.Resolve(
+            new ReportPeriodRequest("calendar", "last_twelve_months", null, null, null, null),
+            today,
+            []);
+        ComparisonResolution lastTwelveComparison = ReportingPeriods.Compare(lastTwelve.Period!, today, []);
+        Assert.Equal(new DateOnly(2025, 4, 1), lastTwelve.Period!.Start);
+        Assert.Equal(today, lastTwelve.Period.End);
+        Assert.True(lastTwelve.Period.IsPartial);
+        Assert.Equal("Last twelve months", lastTwelve.Period.Label);
+        Assert.Equal(new DateOnly(2024, 4, 17), lastTwelveComparison.Period!.Start);
+        Assert.Equal(new DateOnly(2025, 3, 31), lastTwelveComparison.Period.End);
     }
 
     [Fact]

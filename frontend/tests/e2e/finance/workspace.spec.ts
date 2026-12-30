@@ -286,8 +286,8 @@ test("category spending trend switches ranges and keeps exact monthly drill-down
   await expect(table.getByRole("columnheader", { name: "Sep 2026", exact: true })).toBeVisible();
   await expect(table.getByRole("columnheader", { name: "Aug 2026", exact: true })).toHaveCount(0);
 
-  await trend.getByRole("button", { name: "2 months" }).click();
-  await expect(trend.getByRole("button", { name: "2 months" })).toHaveAttribute(
+  await trend.getByRole("button", { name: "2 months", exact: true }).click();
+  await expect(trend.getByRole("button", { name: "2 months", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );

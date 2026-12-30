@@ -141,7 +141,7 @@ public sealed class ReportingContractTests(KitFactory factory) : TransactionTest
     }
 
     [Fact]
-    public async Task CategoryTrendReturnsBoundedSixMonthMoneyOutSeries()
+    public async Task CategoryTrendReturnsBoundedTwelveMonthMoneyOutSeries()
     {
         var (session, customerId) = await NewCustomerAsync();
         Guid accountId = await CreateAccountAsync(session);
@@ -153,7 +153,7 @@ public sealed class ReportingContractTests(KitFactory factory) : TransactionTest
         Guid otherStatementId = await SeedStatementAsync(customerId, otherAccountId, label: "Other account");
         DateOnly today = ReportingClock.Today(TimeProvider.System);
         DateOnly firstMonth = new(today.Year, today.Month, 1);
-        firstMonth = firstMonth.AddMonths(-5);
+        firstMonth = firstMonth.AddMonths(-11);
         await ExecuteSqlAsync($"""
             UPDATE statement_imports
             SET start_date = DATE '{firstMonth:yyyy-MM-dd}', end_date = DATE '{today:yyyy-MM-dd}'
@@ -169,14 +169,14 @@ public sealed class ReportingContractTests(KitFactory factory) : TransactionTest
         JsonElement report = await ReportAsync(session, CustomBody(firstMonth, today));
         JsonElement trend = report.GetProperty("category_trend");
         JsonElement months = trend.GetProperty("months");
-        Assert.Equal(6, months.GetArrayLength());
-        Assert.Equal(today.ToString("yyyy-MM-dd"), months[5].GetProperty("end_date").GetString());
+        Assert.Equal(12, months.GetArrayLength());
+        Assert.Equal(today.ToString("yyyy-MM-dd"), months[11].GetProperty("end_date").GetString());
 
         JsonElement[] categories = trend.GetProperty("categories").EnumerateArray().ToArray();
         Assert.Equal(3, categories.Length);
         JsonElement travel = Assert.Single(categories, category => category.GetProperty("id").GetGuid() == travelId);
         Assert.Equal("25.00", travel.GetProperty("money_out").GetString());
-        JsonElement travelLast = travel.GetProperty("months")[5];
+        JsonElement travelLast = travel.GetProperty("months")[11];
         Assert.Equal("25.00", travelLast.GetProperty("amount").GetString());
         Assert.Equal(1, travelLast.GetProperty("count").GetInt64());
         Assert.Equal("out", travelLast.GetProperty("descriptor").GetProperty("direction").GetString());
@@ -248,12 +248,12 @@ public sealed class ReportingContractTests(KitFactory factory) : TransactionTest
         AssertLatestChange(categories[2], "0.00", "100.00", "decrease", "-100.0");
         Assert.Equal("1120.00", categories[0].GetProperty("money_out").GetString());
         Assert.Equal(4, categories[0].GetProperty("count").GetInt64());
-        JsonElement priorCell = categories[0].GetProperty("months")[4];
+        JsonElement priorCell = categories[0].GetProperty("months")[10];
         Assert.Equal("1000.00", priorCell.GetProperty("amount").GetString());
         Assert.Equal(3, priorCell.GetProperty("count").GetInt64());
         JsonElement descriptor = priorCell.GetProperty("descriptor");
         Assert.Equal("2024-02-29", descriptor.GetProperty("end_date").GetString());
-        Assert.Equal("partial", trend.GetProperty("months")[4].GetProperty("coverage").GetString());
+        Assert.Equal("partial", trend.GetProperty("months")[10].GetProperty("coverage").GetString());
         JsonElement drilldown = await QueryAsync(session, descriptor);
         Assert.Equal("1000.00", drilldown.GetProperty("money_totals").GetProperty("money_out").GetString());
         Assert.Equal(3, drilldown.GetProperty("filtered_total").GetInt64());
@@ -310,6 +310,36 @@ public sealed class ReportingContractTests(KitFactory factory) : TransactionTest
         AssertLatestChange(TrendCategory(withSpending, tinyId), "99.99", "100.00", "decrease", "0.0");
     }
 
+    [Fact]
+    public async Task LastTwelveMonthsCalendarPresetReturnsTwelveMonthlyTrendBuckets()
+    {
+        using WebApplicationFactory<Program> datedHost = Factory.WithReportingDate(new DateOnly(2026, 3, 15));
+        using HttpClient reporting = datedHost.CreateClient();
+        (string session, Guid customerId) = await NewCustomerAsync();
+        Guid accountId = await CreateAccountAsync(session);
+        (Guid _, Guid expenseId) = await DefaultCategoriesAsync(session);
+        Guid statement = await SeedStatementAsync(customerId, accountId);
+        await ExecuteSqlAsync($"""
+            UPDATE statement_imports SET start_date = DATE '2025-04-01', end_date = DATE '2026-03-15' WHERE id = '{statement}';
+            """);
+        await SeedTransactionAsync(customerId, accountId, statement, expenseId, new DateOnly(2025, 4, 15), "Oldest month", -10m, 1);
+
+        JsonElement report = await ReportAsync(session, CalendarBody("last_twelve_months"), reporting);
+        JsonElement period = report.GetProperty("period");
+        Assert.Equal("Last twelve months", period.GetProperty("label").GetString());
+        Assert.Equal("2025-04-01", period.GetProperty("start_date").GetString());
+        Assert.Equal("2026-03-15", period.GetProperty("end_date").GetString());
+        Assert.True(period.GetProperty("is_partial").GetBoolean());
+
+        JsonElement[] trend = report.GetProperty("trend").EnumerateArray().ToArray();
+        Assert.Equal(12, trend.Length);
+        Assert.All(trend, bucket => Assert.Equal("month", bucket.GetProperty("granularity").GetString()));
+        Assert.Equal("2025-04-01", trend[0].GetProperty("start_date").GetString());
+        Assert.Equal("2026-03-01", trend[11].GetProperty("start_date").GetString());
+        Assert.Equal("2026-03-15", trend[11].GetProperty("end_date").GetString());
+        Assert.Equal(12, report.GetProperty("category_trend").GetProperty("months").GetArrayLength());
+    }
+
     [Theory]
     [InlineData(2, 29, "2024-02-01", "2024-01-01", "2024-01-31", false, false)]
     [InlineData(3, 1, "2024-03-01", "2024-02-01", "2024-02-01", true, false)]
@@ -338,7 +368,7 @@ public sealed class ReportingContractTests(KitFactory factory) : TransactionTest
         JsonElement latest = trend.GetProperty("latest_comparison");
         AssertLatestRanges(latest, currentStart, today.ToString("yyyy-MM-dd"), priorStart, priorEnd, partial, shorter);
         Assert.Equal(partial ? "Same period last month" : "Previous calendar month", latest.GetProperty("label").GetString());
-        Assert.Equal(partial, trend.GetProperty("months")[5].GetProperty("is_partial").GetBoolean());
+        Assert.Equal(partial, trend.GetProperty("months")[11].GetProperty("is_partial").GetBoolean());
     }
 
     [Fact]
@@ -419,21 +449,21 @@ public sealed class ReportingContractTests(KitFactory factory) : TransactionTest
         (Guid _, Guid expenseId) = await DefaultCategoriesAsync(session);
         Guid priorOnlyId = await CreateCategoryAsync(session, "Outside visible history", "Expense");
         Guid statement = await SeedStatementAsync(customerId, accountId);
-        await ExecuteSqlAsync($"UPDATE statement_imports SET start_date = DATE '2024-01-01', end_date = DATE '2024-07-15' WHERE id = '{statement}'");
-        await SeedTransactionAsync(customerId, accountId, statement, expenseId, new DateOnly(2024, 1, 31), "Undisplayed prior", -100m, 1);
-        await SeedTransactionAsync(customerId, accountId, statement, priorOnlyId, new DateOnly(2024, 1, 31), "Undisplayed category", -300m, 2);
-        await SeedTransactionAsync(customerId, accountId, statement, expenseId, new DateOnly(2024, 2, 29), "Earliest displayed month", -120m, 3);
+        await ExecuteSqlAsync($"UPDATE statement_imports SET start_date = DATE '2023-07-01', end_date = DATE '2024-07-15' WHERE id = '{statement}'");
+        await SeedTransactionAsync(customerId, accountId, statement, expenseId, new DateOnly(2023, 7, 31), "Undisplayed prior", -100m, 1);
+        await SeedTransactionAsync(customerId, accountId, statement, priorOnlyId, new DateOnly(2023, 7, 31), "Undisplayed category", -300m, 2);
+        await SeedTransactionAsync(customerId, accountId, statement, expenseId, new DateOnly(2023, 8, 31), "Earliest displayed month", -120m, 3);
 
         JsonElement trend = (await ReportAsync(session, CalendarBody("month_to_date"), reporting)).GetProperty("category_trend");
         JsonElement months = trend.GetProperty("months");
-        Assert.Equal(6, months.GetArrayLength());
-        AssertLatestRanges(months[0].GetProperty("comparison"), "2024-02-01", "2024-02-29", "2024-01-01", "2024-01-31", partial: false, shorter: false);
+        Assert.Equal(12, months.GetArrayLength());
+        AssertLatestRanges(months[0].GetProperty("comparison"), "2023-08-01", "2023-08-31", "2023-07-01", "2023-07-31", partial: false, shorter: false);
         JsonElement category = Assert.Single(trend.GetProperty("categories").EnumerateArray());
         Assert.Equal(expenseId, category.GetProperty("id").GetGuid());
         Assert.Equal("120.00", category.GetProperty("money_out").GetString());
         Assert.Equal(1, category.GetProperty("count").GetInt64());
         JsonElement earliest = category.GetProperty("months")[0];
-        Assert.Equal("2024-02-29", earliest.GetProperty("descriptor").GetProperty("end_date").GetString());
+        Assert.Equal("2023-08-31", earliest.GetProperty("descriptor").GetProperty("end_date").GetString());
         AssertCategoryChange(earliest.GetProperty("change"), "120.00", "100.00", "increase", "20.0");
     }
 

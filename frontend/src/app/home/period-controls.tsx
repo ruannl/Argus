@@ -101,6 +101,7 @@ const PRESETS = [
   ["previous_month", "Previous month"],
   ["last_three_months", "Last 3 months"],
   ["last_six_months", "Last 6 months"],
+  ["last_twelve_months", "Last 12 months"],
 ] as const;
 
 const SHORT_MONTHS = [

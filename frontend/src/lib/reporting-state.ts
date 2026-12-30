@@ -25,6 +25,7 @@ export const CALENDAR_PRESETS = [
   "previous_month",
   "last_three_months",
   "last_six_months",
+  "last_twelve_months",
   "month",
 ] as const;
 export type CalendarPreset = (typeof CALENDAR_PRESETS)[number];

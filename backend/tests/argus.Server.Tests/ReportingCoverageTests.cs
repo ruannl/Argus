@@ -94,18 +94,18 @@ public sealed class ReportingCoverageTests(KitFactory factory) : TransactionTest
         await ExecuteSqlAsync($"UPDATE statement_imports SET is_hidden = TRUE, hidden_at = NOW() WHERE id = '{bridge}'");
         JsonElement hidden = await TrendAsync();
         AssertComparisonCoverage(hidden, "covered", "partial", false, "incomplete_coverage", null, "120.00", "0.00");
-        Assert.Equal("partial", hidden.GetProperty("months")[4].GetProperty("coverage").GetString());
+        Assert.Equal("partial", hidden.GetProperty("months")[10].GetProperty("coverage").GetString());
 
         await ExecuteSqlAsync($"UPDATE statement_imports SET is_hidden = FALSE, hidden_at = NULL WHERE id = '{bridge}'");
         await SeedTransactionAsync(customerId, accountB, prior, systemId, new DateOnly(2024, 2, 1), "Prior income evidence", 1m, 2);
         AssertComparisonCoverage(await TrendAsync(accountB), "uncovered", "covered", true, "incomplete_coverage", null, "0.00", "0.00");
         JsonElement complete = await TrendAsync();
-        Assert.Equal("partial", complete.GetProperty("months")[4].GetProperty("coverage").GetString());
+        Assert.Equal("partial", complete.GetProperty("months")[10].GetProperty("coverage").GetString());
         AssertComparisonCoverage(complete, "covered", "covered", true, "available", null, "120.00", "0.00");
 
         await ExecuteSqlAsync($"UPDATE statement_imports SET end_date = DATE '2024-03-14' WHERE id = '{current}'");
         JsonElement shorterCurrent = await TrendAsync();
-        Assert.Equal("partial", shorterCurrent.GetProperty("months")[5].GetProperty("coverage").GetString());
+        Assert.Equal("partial", shorterCurrent.GetProperty("months")[11].GetProperty("coverage").GetString());
         AssertComparisonCoverage(shorterCurrent, "partial", "covered", true, "incomplete_coverage", null, "120.00", "0.00");
         await ExecuteSqlAsync($"""
             UPDATE statement_imports SET end_date = DATE '2024-03-15' WHERE id = '{current}';

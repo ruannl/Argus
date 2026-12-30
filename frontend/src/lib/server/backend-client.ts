@@ -1385,6 +1385,7 @@ function isBudgetPeriod(value: unknown): value is BudgetPeriod {
       value.preset === "previous_month" ||
       value.preset === "last_three_months" ||
       value.preset === "last_six_months" ||
+      value.preset === "last_twelve_months" ||
       value.preset === "month") &&
     typeof value.matched_period_label === "string" &&
     value.matched_period_label.length > 0 &&
@@ -3264,7 +3265,13 @@ const REPORT_ERROR_KINDS = new Set<string>([
 
 export type ReportPeriodInput = {
   mode?: "salary_cycle" | "calendar" | "custom";
-  preset?: "month_to_date" | "previous_month" | "last_three_months" | "last_six_months" | "month";
+  preset?:
+    | "month_to_date"
+    | "previous_month"
+    | "last_three_months"
+    | "last_six_months"
+    | "last_twelve_months"
+    | "month";
   month?: string;
   start_date?: string;
   end_date?: string;

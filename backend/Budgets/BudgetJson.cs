@@ -180,6 +180,7 @@ public static class BudgetJson
                 case "previous_month":
                 case "last_three_months":
                 case "last_six_months":
+                case "last_twelve_months":
                     if (month is not null)
                     {
                         return false;

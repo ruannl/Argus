@@ -654,6 +654,10 @@ describe("home page", () => {
     expect(screen.getByRole("region", { name: "Selected period" })).toHaveTextContent(
       /Salary cycle to date: 01 Nov 2026 to 15 Nov 2026 · Partial period · Open cycle to date/,
     );
+    expect(screen.getByRole("link", { name: "Last 12 months" })).toHaveAttribute(
+      "href",
+      "/home?mode=calendar&preset=last_twelve_months",
+    );
     expect(screen.getByRole("link", { name: "Manage salary cycles" })).toHaveAttribute(
       "href",
       "/home/cycles",
@@ -1068,6 +1072,10 @@ describe("home page", () => {
     expect(within(trend).getByRole("button", { name: "3 salary cycles" })).toHaveAttribute(
       "aria-pressed",
       "true",
+    );
+    expect(within(trend).getByRole("button", { name: "12 salary cycles" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
     );
 
     await user.click(within(trend).getByRole("button", { name: "2 salary cycles" }));

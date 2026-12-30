@@ -155,6 +155,36 @@ function renderWorkspace(overrides: Partial<Parameters<typeof SalaryCycleWorkspa
 }
 
 describe("salary cycle management", () => {
+  it("shows each confirmed cycle's inclusive from and to dates, day count and confirmation date", () => {
+    const confirmedLaterA = { ...startA, created_at: "2026-01-26T10:00:00Z" };
+    const confirmedLaterB = { ...startB, created_at: "2026-02-25T10:00:00Z" };
+    renderWorkspace({
+      initialStarts: [confirmedLaterB, confirmedLaterA],
+      today: "2026-11-15",
+    });
+
+    expect(screen.getByText("Cycle: 2026-02-24 to 2026-11-15 · 265 days")).toBeInTheDocument();
+    expect(screen.getByText("Cycle: 2026-01-25 to 2026-02-23 · 30 days")).toBeInTheDocument();
+    expect(screen.getByText("Confirmed 2026-02-25")).toBeInTheDocument();
+    expect(screen.getByText("Confirmed 2026-01-26")).toBeInTheDocument();
+  });
+
+  it("counts a one-day cycle inclusively and uses the singular day label", () => {
+    const nextDayStart = {
+      ...startB,
+      id: "44444444-4444-4444-4444-444444444444",
+      start_date: "2026-01-26",
+      created_at: "2026-01-26T10:00:00Z",
+    };
+    renderWorkspace({
+      initialStarts: [nextDayStart, startA],
+      today: "2026-01-27",
+    });
+
+    expect(screen.getByText("Cycle: 2026-01-25 to 2026-01-25 · 1 day")).toBeInTheDocument();
+    expect(screen.getByText("Cycle: 2026-01-26 to 2026-01-27 · 2 days")).toBeInTheDocument();
+  });
+
   beforeEach(() => {
     vi.mocked(queryTransactionsAction).mockReset();
     vi.mocked(loadSalaryCyclesAction).mockReset();
