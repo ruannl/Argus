@@ -318,6 +318,13 @@ namespace argus.Server.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("subscriber_activated_at");
 
+                    b.Property<JsonDocument>("SuggestionExclusions")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("suggestion_exclusions")
+                        .HasDefaultValueSql("'[]'::jsonb");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
@@ -604,6 +611,10 @@ namespace argus.Server.Data.Migrations
                     b.Property<int>("SkippedCount")
                         .HasColumnType("integer")
                         .HasColumnName("skipped_count");
+
+                    b.Property<string>("SourceFilename")
+                        .HasColumnType("text")
+                        .HasColumnName("source_filename");
 
                     b.Property<string>("SourceKind")
                         .IsRequired()
@@ -1360,6 +1371,10 @@ namespace argus.Server.Data.Migrations
                         .HasColumnType("integer")
                         .HasDefaultValue(0)
                         .HasColumnName("skipped_count");
+
+                    b.Property<string>("SourceFilename")
+                        .HasColumnType("text")
+                        .HasColumnName("source_filename");
 
                     b.Property<string>("SourceType")
                         .IsRequired()

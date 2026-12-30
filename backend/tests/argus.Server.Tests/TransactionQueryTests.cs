@@ -568,6 +568,111 @@ public sealed class TransactionQueryTests(KitFactory factory, ITestOutputHelper 
     }
 
     [Fact]
+    public async Task BankPrefixExclusionStopsFamilySuggestionAndLeavesDescriptionSearchable()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var (systemId, expenseId) = await DefaultCategoriesAsync(session);
+        var statementId = await SeedStatementAsync(customerId, accountId);
+        var householdTag = await CreateTagAsync(session, "Household");
+
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2024, 5, 1), "MAGTAPE ALPHA SUPPLIER", -100m, 1, tagIds: [householdTag]);
+        var targetId = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 5, 2), "MAGTAPE BETA SERVICES", -50m, 2);
+
+        var before = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{targetId}", session: session)));
+        Assert.Equal(expenseId, before.GetProperty("suggested_category").GetProperty("id").GetGuid());
+        Assert.DoesNotContain(
+            before.GetProperty("suggested_tags").EnumerateArray(),
+            tag => tag.GetProperty("id").GetGuid() == householdTag);
+
+        var exclusion = await SendAsync(Post("/v1/finance/suggestion-exclusions", Json(new { keyword = "magtape" }), session: session));
+        Assert.Equal(HttpStatusCode.Created, exclusion.StatusCode);
+
+        var after = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{targetId}", session: session)));
+        Assert.Equal(JsonValueKind.Null, after.GetProperty("suggested_category").ValueKind);
+        Assert.Empty(after.GetProperty("suggested_tags").EnumerateArray());
+        Assert.Equal("MAGTAPE BETA SERVICES", (await StringScalarAsync($"SELECT description FROM transactions WHERE id = '{targetId}'"))!);
+
+        var search = Rows(await QueryAsync(session, new { filters = new { search = "MAGTAPE" } }));
+        Assert.Equal(2, search.Length);
+        Assert.All(search, row => Assert.StartsWith("MAGTAPE", row.GetProperty("description").GetString(), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ExcludedKeywordKeepsHistoryForTheSameRemainingMerchantKey()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var (systemId, expenseId) = await DefaultCategoriesAsync(session);
+        var statementId = await SeedStatementAsync(customerId, accountId);
+        var householdTag = await CreateTagAsync(session, "Household");
+
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2024, 5, 1), "MAGTAPE WOOLWORTHS", -100m, 1, tagIds: [householdTag]);
+        var targetId = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 5, 2), "MAGTAPE WOOLWORTHS SANDTON", -50m, 2);
+        var exclusion = await SendAsync(Post("/v1/finance/suggestion-exclusions", Json(new { keyword = "magtape" }), session: session));
+        Assert.Equal(HttpStatusCode.Created, exclusion.StatusCode);
+
+        var after = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{targetId}", session: session)));
+        Assert.Contains(
+            after.GetProperty("suggested_tags").EnumerateArray(),
+            tag => tag.GetProperty("id").GetGuid() == householdTag);
+        Assert.Equal(expenseId, after.GetProperty("suggested_category").GetProperty("id").GetGuid());
+        JsonElement tagEvidence = after.GetProperty("suggested_tag_evidence").GetProperty(householdTag.ToString());
+        Assert.Equal("history", tagEvidence.GetProperty("kind").GetString());
+        Assert.Equal(1, tagEvidence.GetProperty("used_count").GetInt32());
+        Assert.Equal(2, tagEvidence.GetProperty("total_count").GetInt32());
+    }
+
+    [Fact]
+    public async Task ExcludedFamilyFallbackMergesCountsForCollapsedStoredKeys()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var (systemId, expenseId) = await DefaultCategoriesAsync(session);
+        var statementId = await SeedStatementAsync(customerId, accountId);
+
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2024, 5, 1), "MAGTAPE WOOLWORTHS", -100m, 1);
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2024, 5, 2), "WOOLWORTHS 123", -80m, 2);
+        var targetId = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 5, 3), "WOOLWORTHS FOOD MENLYN", -50m, 3);
+        var exclusion = await SendAsync(Post("/v1/finance/suggestion-exclusions", Json(new { keyword = "magtape" }), session: session));
+        Assert.Equal(HttpStatusCode.Created, exclusion.StatusCode);
+
+        var after = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{targetId}", session: session)));
+        Assert.Equal(expenseId, after.GetProperty("suggested_category").GetProperty("id").GetGuid());
+        JsonElement evidence = after.GetProperty("suggested_category_evidence");
+        Assert.Equal("history", evidence.GetProperty("kind").GetString());
+        Assert.Equal(2, evidence.GetProperty("used_count").GetInt32());
+        Assert.Equal(2, evidence.GetProperty("total_count").GetInt32());
+    }
+
+    [Fact]
+    public async Task ExcludingMerchantWordRemovesExactHistoryTagAndCategorySuggestions()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        var accountId = await CreateAccountAsync(session);
+        var (systemId, expenseId) = await DefaultCategoriesAsync(session);
+        var statementId = await SeedStatementAsync(customerId, accountId);
+        var householdTag = await CreateTagAsync(session, "Household");
+
+        await SeedTransactionAsync(customerId, accountId, statementId, expenseId, new DateOnly(2024, 5, 1), "WOOLWORTHS 123", -100m, 1, tagIds: [householdTag]);
+        var targetId = await SeedTransactionAsync(customerId, accountId, statementId, systemId, new DateOnly(2024, 5, 2), "WOOLWORTHS 456", -50m, 2);
+
+        var before = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{targetId}", session: session)));
+        Assert.Contains(
+            before.GetProperty("suggested_tags").EnumerateArray(),
+            tag => tag.GetProperty("id").GetGuid() == householdTag);
+        Assert.Equal(expenseId, before.GetProperty("suggested_category").GetProperty("id").GetGuid());
+
+        var exclusion = await SendAsync(Post("/v1/finance/suggestion-exclusions", Json(new { keyword = "woolworths" }), session: session));
+        Assert.Equal(HttpStatusCode.Created, exclusion.StatusCode);
+
+        var after = await BodyAsync(await SendAsync(Get($"/v1/finance/transactions/{targetId}", session: session)));
+        Assert.Empty(after.GetProperty("suggested_tags").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, after.GetProperty("suggested_category").ValueKind);
+        Assert.Equal("WOOLWORTHS 456", (await StringScalarAsync($"SELECT description FROM transactions WHERE id = '{targetId}'"))!);
+    }
+
+    [Fact]
     public async Task PageIncludesAtMostThreeUnassignedSuggestedTagsPerRow()
     {
         var (session, customerId) = await NewCustomerAsync();

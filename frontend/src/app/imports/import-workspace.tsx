@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 
 import SectionTabs from "@/components/section-tabs";
 import {
@@ -112,6 +112,7 @@ export default function ImportWorkspace({
 }: ImportWorkspaceProps) {
   const router = useRouter();
   const fileInput = useRef<HTMLInputElement>(null);
+  const messageRef = useRef<HTMLParagraphElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const activeAccounts = accounts.filter((account) => !account.is_archived);
   const archivedAccounts = accounts.filter((account) => account.is_archived);
@@ -129,6 +130,12 @@ export default function ImportWorkspace({
   const [message, setMessage] = useState<Message | null>(null);
   const [mismatchAcknowledged, setMismatchAcknowledged] = useState(false);
   const [pending, startTransition] = useTransition();
+
+  useEffect(() => {
+    if (message?.tone === "error") {
+      messageRef.current?.scrollIntoView?.({ block: "center" });
+    }
+  }, [message]);
 
   function resetInspection() {
     setInspect(null);
@@ -165,6 +172,7 @@ export default function ImportWorkspace({
       mapping,
       mode,
       century,
+      selectedFile.name,
     );
 
     const form = new FormData();
@@ -289,7 +297,25 @@ export default function ImportWorkspace({
     detectedBank !== null &&
     selectedAccountBank !== null &&
     selectedAccountBank !== detectedBank;
-  const canPrepare = ready && (!accountInstitutionMismatch || mismatchAcknowledged);
+  const canPrepare = Boolean(
+    ready &&
+    !mappingDirty &&
+    startDate &&
+    endDate &&
+    startDate <= endDate &&
+    (!accountInstitutionMismatch || mismatchAcknowledged),
+  );
+  const prepareBlockedReason = !ready
+    ? "This file has no rows that can be prepared for review."
+    : !startDate || !endDate
+      ? "Enter the statement start and end dates before preparing the review."
+      : startDate > endDate
+        ? "The start date must not be after the end date."
+        : mappingDirty
+          ? "The mapping changed. Inspect the statement again before preparing."
+          : accountInstitutionMismatch && !mismatchAcknowledged
+            ? "Confirm the destination account warning above to continue."
+            : null;
 
   return (
     <div className="mt-8">
@@ -369,7 +395,8 @@ export default function ImportWorkspace({
                         </h2>
                         <p className="mt-2 max-w-2xl text-sm leading-6 text-muted">
                           Files are processed in memory. Only sanitized, reviewed rows are stored.
-                          The original filename is not displayed or retained.
+                          The selected file name is shown on this page while you work; it is not
+                          uploaded, stored or logged.
                         </p>
                       </div>
                       <span className="rounded-full border border-line px-3 py-1 text-xs font-semibold text-muted">
@@ -442,10 +469,18 @@ export default function ImportWorkspace({
                           Choose statement file
                         </button>
                       </div>
-                      <p className="mt-3 text-sm text-muted" role="status">
-                        {selectedFile
-                          ? `Selected ${fileTypeLabel(selectedFile)} statement · ${formatBytes(selectedFile.size)}`
-                          : "No statement selected."}
+                      <p className="mt-3 break-words text-sm text-muted" role="status">
+                        {selectedFile ? (
+                          <>
+                            <span>Selected file: </span>
+                            <span className="break-all font-medium text-ink">
+                              {selectedFile.name}
+                            </span>
+                            {` · ${fileTypeLabel(selectedFile)} statement · ${formatBytes(selectedFile.size)}`}
+                          </>
+                        ) : (
+                          "No statement selected."
+                        )}
                       </p>
                       <div className="mt-4 flex flex-wrap gap-2">
                         <button
@@ -497,6 +532,7 @@ export default function ImportWorkspace({
                             ? "mt-4 rounded-xl border border-warning-line bg-warning-soft p-3 text-sm font-semibold text-warning-ink"
                             : "mt-4 rounded-xl border border-line bg-elevated p-3 text-sm font-semibold text-ink"
                         }
+                        ref={messageRef}
                         role={message.tone === "error" ? "alert" : "status"}
                       >
                         {message.text}
@@ -564,9 +600,12 @@ export default function ImportWorkspace({
                                 <ul className="mt-3 space-y-2">
                                   {previousImports.map((item) => (
                                     <li
-                                      className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 rounded-xl border border-line bg-surface px-3 py-2 text-sm"
+                                      className="grid gap-0.5 rounded-xl border border-line bg-surface px-3 py-2 text-sm"
                                       key={item.id}
                                     >
+                                      <span className="break-all font-semibold text-ink">
+                                        {item.source_filename ?? "Filename not recorded"}
+                                      </span>
                                       <span className="font-mono text-ink">
                                         {item.start_date} to {item.end_date}
                                       </span>
@@ -708,25 +747,32 @@ export default function ImportWorkspace({
                           ) : null}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-3">
-                          <button
-                            className="primary-link inline-flex items-center justify-center rounded-full px-5 py-3 text-sm font-bold disabled:opacity-60"
-                            disabled={!canPrepare || working || mappingDirty}
-                            onClick={handlePrepare}
-                            type="button"
-                          >
-                            {busy === "preparing" ? "Preparing review…" : "Prepare review"}
-                          </button>
-                          <button
-                            className="inline-flex items-center justify-center rounded-full border border-line px-5 py-3 text-sm font-bold text-ink"
-                            onClick={() => {
-                              chooseFile(null);
-                              if (fileInput.current) fileInput.current.value = "";
-                            }}
-                            type="button"
-                          >
-                            Start over
-                          </button>
+                        <div className="grid gap-2">
+                          {prepareBlockedReason ? (
+                            <p className="text-sm font-semibold text-warning-ink" role="status">
+                              {prepareBlockedReason}
+                            </p>
+                          ) : null}
+                          <div className="flex flex-wrap items-center gap-3">
+                            <button
+                              className="primary-link inline-flex items-center justify-center rounded-full px-5 py-3 text-sm font-bold disabled:opacity-60"
+                              disabled={!canPrepare || working}
+                              onClick={handlePrepare}
+                              type="button"
+                            >
+                              {busy === "preparing" ? "Preparing review…" : "Prepare review"}
+                            </button>
+                            <button
+                              className="inline-flex items-center justify-center rounded-full border border-line px-5 py-3 text-sm font-bold text-ink"
+                              onClick={() => {
+                                chooseFile(null);
+                                if (fileInput.current) fileInput.current.value = "";
+                              }}
+                              type="button"
+                            >
+                              Start over
+                            </button>
+                          </div>
                         </div>
                       </div>
                     ) : null}
@@ -866,11 +912,11 @@ export default function ImportWorkspace({
                           );
                           return (
                             <tr className={TABLE_ROW_CLASS} key={item.id}>
-                              <td
-                                data-label="Statement"
-                                className={`${TD_CLASS} font-semibold text-ink`}
-                              >
-                                {item.statement_label}
+                              <td data-label="Statement" className={TD_CLASS}>
+                                <p className="font-semibold text-ink">{item.statement_label}</p>
+                                <p className="mt-0.5 break-all text-xs font-normal text-muted">
+                                  {item.source_filename ?? "Filename not recorded"}
+                                </p>
                               </td>
                               <td data-label="Account" className={`${TD_CLASS} text-muted`}>
                                 {itemAccount ? (

@@ -183,6 +183,7 @@ describe("imports page", () => {
             financial_account_id: "financial-account-id",
             source_type: "fnb_csv",
             statement_label: "Statement 2024-01-01 to 2024-01-31",
+            source_filename: "fnb-cheque-2024-01.csv",
             start_date: "2024-01-01",
             end_date: "2024-01-31",
             total_rows: 1,
@@ -211,6 +212,7 @@ describe("imports page", () => {
     const historyTable = screen.getByRole("table", { name: "Committed import history" });
     expect(within(historyTable).getByRole("columnheader", { name: "Account" })).toBeInTheDocument();
     expect(within(historyTable).getByText("Cheque")).toBeInTheDocument();
+    expect(within(historyTable).getByText("fnb-cheque-2024-01.csv")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Load older imports" })).toHaveAttribute(
       "href",
       "/imports?tab=history&cursor=cursor-1",

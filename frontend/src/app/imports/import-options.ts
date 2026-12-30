@@ -51,10 +51,13 @@ export function buildUploadOptions(
   mapping: Record<string, string>,
   mode: "inspect" | "prepare",
   century = "",
+  sourceFilename = "",
 ): ImportParseOptions {
+  const trimmedFilename = sourceFilename.trim();
   const options: ImportParseOptions = {
     financial_account_id: accountId,
     source_kind: sourceKind,
+    source_filename: trimmedFilename === "" ? null : trimmedFilename,
     start_date: startDate || null,
     end_date: endDate || null,
     currency: "ZAR",

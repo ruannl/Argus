@@ -80,6 +80,26 @@ describe("import upload options", () => {
     ).toEqual({ format: "fnb_cheque" });
   });
 
+  it("carries the selected basename separately from the generated upload name", () => {
+    const options = buildUploadOptions(
+      "fnb_credit_card_pdf",
+      "account",
+      "",
+      "",
+      false,
+      {},
+      "inspect",
+      "",
+      "  FNB_PRIVATE_WEALTH_CREDIT_CARD_117.pdf  ",
+    );
+
+    expect(options.source_filename).toBe("FNB_PRIVATE_WEALTH_CREDIT_CARD_117.pdf");
+    expect(
+      buildUploadOptions("fnb_credit_card_pdf", "account", "", "", false, {}, "inspect")
+        .source_filename,
+    ).toBeNull();
+  });
+
   it("sends a valid PDF century and omits an invalid one", () => {
     expect(
       buildUploadOptions("standard_bank_pdf", "account", "", "", false, {}, "inspect", "2000")

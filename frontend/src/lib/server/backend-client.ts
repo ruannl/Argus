@@ -159,6 +159,17 @@ export type MerchantAliasInput = {
   category_id: string | null;
 };
 
+export type SuggestionExclusion = {
+  id: string;
+  keyword: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SuggestionExclusionInput = {
+  keyword: string;
+};
+
 export type CategoryBudgetImpact = {
   category: Category;
   planned_amount: string | null;
@@ -1792,6 +1803,59 @@ export async function deleteMerchantAlias(
   );
 }
 
+// --- Suggestion keyword exclusions ----------------------------------------
+
+export async function listSuggestionExclusions(sessionToken: string): Promise<
+  FinanceRequestResult<{
+    suggestion_exclusions: SuggestionExclusion[];
+    built_in_keywords: string[];
+  }>
+> {
+  return financeRequest<{
+    suggestion_exclusions: SuggestionExclusion[];
+    built_in_keywords: string[];
+  }>("suggestion_exclusions.list", sessionToken, "GET", "/v1/finance/suggestion-exclusions");
+}
+
+export async function createSuggestionExclusion(
+  sessionToken: string,
+  input: SuggestionExclusionInput,
+): Promise<FinanceRequestResult<SuggestionExclusion>> {
+  return financeRequest<SuggestionExclusion>(
+    "suggestion_exclusions.create",
+    sessionToken,
+    "POST",
+    "/v1/finance/suggestion-exclusions",
+    input,
+  );
+}
+
+export async function updateSuggestionExclusion(
+  sessionToken: string,
+  id: string,
+  input: SuggestionExclusionInput,
+): Promise<FinanceRequestResult<SuggestionExclusion>> {
+  return financeRequest<SuggestionExclusion>(
+    "suggestion_exclusions.update",
+    sessionToken,
+    "PATCH",
+    `/v1/finance/suggestion-exclusions/${encodeURIComponent(id)}`,
+    input,
+  );
+}
+
+export async function deleteSuggestionExclusion(
+  sessionToken: string,
+  id: string,
+): Promise<FinanceRequestResult<{ deleted: boolean }>> {
+  return financeRequest<{ deleted: boolean }>(
+    "suggestion_exclusions.delete",
+    sessionToken,
+    "DELETE",
+    `/v1/finance/suggestion-exclusions/${encodeURIComponent(id)}`,
+  );
+}
+
 // --- Transaction workspace -------------------------------------------------
 
 export type TransactionVisibility = "visible" | "hidden" | "all";
@@ -2344,6 +2408,7 @@ export type ImportParseOptions = {
   source_kind:
     "fnb" | "generic_csv" | "standard_bank_pdf" | "fnb_credit_card_pdf" | "fnb_cheque_pdf";
   parser_config?: ImportParserConfig | null;
+  source_filename?: string | null;
   start_date?: string | null;
   end_date?: string | null;
   currency?: "ZAR" | null;
@@ -2376,6 +2441,7 @@ export type ImportPreviousStatement = {
   source_type: string;
   start_date: string;
   end_date: string;
+  source_filename: string | null;
   created_at: string;
 };
 
@@ -2412,6 +2478,7 @@ export type ImportReviewRow = {
   raw_values: Record<string, string | null>;
   transaction_date: string | null;
   description: string;
+  entered_description?: string | null;
   amount: string | null;
   validation_codes: string[];
   warnings: string[];
@@ -2438,6 +2505,7 @@ export type ImportReviewSummary = {
   id: string;
   financial_account_id: string;
   source_kind: string;
+  source_filename?: string | null;
   start_date: string | null;
   end_date: string | null;
   version: number;
@@ -2500,6 +2568,7 @@ export type ImportReviewDecision = {
   skip?: boolean;
   override?: boolean;
   keep_without_description?: boolean;
+  description?: string;
   within_file_state?: "keep" | "skip";
   within_file_group?: string;
   within_file_action?: "keep_all" | "skip_all";
@@ -2513,6 +2582,7 @@ export type ImportStatementSummary = {
   financial_account_id: string;
   source_type: string;
   statement_label: string;
+  source_filename: string | null;
   start_date: string;
   end_date: string;
   total_rows: number;

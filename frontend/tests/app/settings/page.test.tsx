@@ -18,6 +18,7 @@ vi.mock("@/lib/server/backend-client", () => ({
   listCategoryGroups: vi.fn(),
   listMerchantAliases: vi.fn(),
   listMerchantTags: vi.fn(),
+  listSuggestionExclusions: vi.fn(),
 }));
 
 vi.mock("@/lib/server/category-group-actions", () => ({
@@ -33,6 +34,12 @@ vi.mock("@/lib/server/alias-actions", () => ({
   createAliasAction: vi.fn(),
   deleteAliasAction: vi.fn(),
   updateAliasAction: vi.fn(),
+}));
+
+vi.mock("@/lib/server/suggestion-exclusion-actions", () => ({
+  createSuggestionExclusionAction: vi.fn(),
+  deleteSuggestionExclusionAction: vi.fn(),
+  updateSuggestionExclusionAction: vi.fn(),
 }));
 
 vi.mock("@/lib/server/finance-actions", () => ({
@@ -66,6 +73,7 @@ import {
   listFinancialAccounts,
   listMerchantAliases,
   listMerchantTags,
+  listSuggestionExclusions,
 } from "@/lib/server/backend-client";
 import {
   archiveCategoryAction,
@@ -83,6 +91,11 @@ import {
   setCategoryGroupMembershipAction,
 } from "@/lib/server/category-group-actions";
 import { deleteAliasAction } from "@/lib/server/alias-actions";
+import {
+  createSuggestionExclusionAction,
+  deleteSuggestionExclusionAction,
+  updateSuggestionExclusionAction,
+} from "@/lib/server/suggestion-exclusion-actions";
 
 const account = {
   id: "account-id",
@@ -346,6 +359,7 @@ describe("settings page", () => {
     vi.mocked(listCategoryGroups).mockReset();
     vi.mocked(listMerchantAliases).mockReset();
     vi.mocked(listMerchantTags).mockReset();
+    vi.mocked(listSuggestionExclusions).mockReset();
     vi.mocked(createCategoryGroupAction).mockReset();
     vi.mocked(deleteCategoryGroupAction).mockReset();
     vi.mocked(applySuggestedCategoryGroupAction).mockReset();
@@ -357,10 +371,17 @@ describe("settings page", () => {
     vi.mocked(getCategoryBudgetImpactAction).mockReset();
     vi.mocked(updateCategoryAction).mockReset();
     vi.mocked(deleteAliasAction).mockReset();
+    vi.mocked(createSuggestionExclusionAction).mockReset();
+    vi.mocked(updateSuggestionExclusionAction).mockReset();
+    vi.mocked(deleteSuggestionExclusionAction).mockReset();
     vi.mocked(redirect).mockReset();
     vi.mocked(listMerchantAliases).mockResolvedValue({
       ok: true,
       value: { merchant_aliases: [] },
+    });
+    vi.mocked(listSuggestionExclusions).mockResolvedValue({
+      ok: true,
+      value: { suggestion_exclusions: [], built_in_keywords: [] },
     });
     vi.mocked(listCategoryGroups).mockResolvedValue({
       ok: true,
@@ -381,7 +402,15 @@ describe("settings page", () => {
       within(tablist)
         .getAllByRole("tab")
         .map((tab) => tab.textContent),
-    ).toEqual(["Accounts", "Categories", "Expense groups", "Tags", "Aliases", "Profile"]);
+    ).toEqual([
+      "Accounts",
+      "Categories",
+      "Expense groups",
+      "Tags",
+      "Aliases",
+      "Ignored keywords",
+      "Profile",
+    ]);
     expect(screen.getByRole("tab", { name: "Accounts" })).toHaveAttribute("aria-selected", "true");
 
     const accountsPanel = activePanel();
@@ -468,6 +497,11 @@ describe("settings page", () => {
     await openTab(user, "Aliases");
     expect(within(activePanel()).getByText("No aliases yet. Add one above.")).toBeInTheDocument();
 
+    await openTab(user, "Ignored keywords");
+    expect(
+      within(activePanel()).getByText("No ignored keywords yet. Add one above."),
+    ).toBeInTheDocument();
+
     await openTab(user, "Profile");
     const profilePanel = activePanel();
     expect(
@@ -544,6 +578,99 @@ describe("settings page", () => {
       "aria-expanded",
       "false",
     );
+  });
+
+  it("renders ignored suggestion keywords and saves or deletes them", async () => {
+    signedIn();
+    loadedWorkspace();
+    vi.mocked(listSuggestionExclusions).mockResolvedValue({
+      ok: true,
+      value: {
+        suggestion_exclusions: [
+          {
+            id: "exclusion-id",
+            keyword: "magtape",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+        built_in_keywords: ["card", "payment", "pos", "purchase"],
+      },
+    });
+    vi.mocked(createSuggestionExclusionAction).mockResolvedValue({
+      ok: true,
+      message: "Ignored keyword added.",
+    });
+    vi.mocked(updateSuggestionExclusionAction).mockResolvedValue({
+      ok: true,
+      message: "Ignored keyword updated.",
+    });
+    vi.mocked(deleteSuggestionExclusionAction).mockResolvedValue({
+      ok: false,
+      message: "That ignored keyword no longer exists. Refresh the page and try again.",
+      errorKind: "not_found",
+    });
+    const user = userEvent.setup();
+
+    render(await SettingsPage());
+    await openTab(user, "Ignored keywords");
+
+    const panel = activePanel();
+    expect(within(panel).getByText("magtape")).toBeInTheDocument();
+    await user.click(within(panel).getByText("Words ignored automatically (4)"));
+    expect(within(panel).getByRole("list", { name: "Built-in ignored words" })).toHaveTextContent(
+      "pos",
+    );
+    await user.type(within(panel).getByLabelText("Keyword to ignore"), "debicheck");
+    await user.click(within(panel).getByRole("button", { name: "Add keyword" }));
+    await waitFor(() => {
+      expect(createSuggestionExclusionAction).toHaveBeenCalledTimes(1);
+      expect(within(panel).getByText("Ignored keyword added.")).toBeInTheDocument();
+    });
+    const createFormData = vi.mocked(createSuggestionExclusionAction).mock.calls[0][0];
+    expect(createFormData.get("keyword")).toBe("debicheck");
+
+    await user.click(within(panel).getByRole("button", { name: "Edit ignored keyword magtape" }));
+    await user.clear(within(panel).getByLabelText("Keyword"));
+    await user.type(within(panel).getByLabelText("Keyword"), "magtape ref");
+    await user.click(within(panel).getByRole("button", { name: "Save keyword" }));
+    await waitFor(() => {
+      expect(updateSuggestionExclusionAction).toHaveBeenCalledTimes(1);
+      expect(within(panel).getByText("Ignored keyword updated.")).toBeInTheDocument();
+    });
+    const updateFormData = vi.mocked(updateSuggestionExclusionAction).mock.calls[0][0];
+    expect(updateFormData.get("id")).toBe("exclusion-id");
+    expect(updateFormData.get("keyword")).toBe("magtape ref");
+
+    await user.click(within(panel).getByRole("button", { name: "Delete ignored keyword magtape" }));
+    await user.click(
+      within(panel).getByRole("button", { name: "Confirm delete ignored keyword magtape" }),
+    );
+    await waitFor(() =>
+      expect(
+        within(panel).getByText(
+          "That ignored keyword no longer exists. Refresh the page and try again.",
+        ),
+      ).toBeInTheDocument(),
+    );
+    const deleteFormData = vi.mocked(deleteSuggestionExclusionAction).mock.calls[0][0];
+    expect(deleteFormData.get("id")).toBe("exclusion-id");
+  });
+
+  it("shows unavailable state when ignored keywords cannot be loaded", async () => {
+    signedIn();
+    loadedWorkspace();
+    vi.mocked(listSuggestionExclusions).mockResolvedValue({ ok: false, kind: "unavailable" });
+    const user = userEvent.setup();
+
+    render(await SettingsPage());
+    await openTab(user, "Ignored keywords");
+
+    expect(
+      within(activePanel()).getByText(
+        "This section could not be loaded. Refresh the page to try again.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("keeps the active tab in sync with same-route navigation", async () => {

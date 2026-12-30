@@ -128,6 +128,7 @@ public static class FnbCreditCardPdfFixture
         bool missingPage = spec.Variant == "missing-page";
         bool missingTransactions = spec.Variant == "missing-transactions";
         bool badPageMarker = spec.Variant == "bad-page-marker";
+        bool rightMarginCode = spec.Variant == "right-margin";
 
         var allRows = spec.Groups.SelectMany(group => group.Rows).Concat(spec.AccountRows).ToList();
         long signed = allRows.Sum(row => row.AmountCents);
@@ -166,6 +167,12 @@ public static class FnbCreditCardPdfFixture
         AddSummaryLine(pageOne, 393, "Overdue Amount", (0, false), null);
         AddLine(pageOne, 281, 365, "To Be Debited To Your Account");
         AddAmountTokens(pageOne, 365, (payments, false), 455, 470, 470);
+        if (rightMarginCode)
+        {
+            AddLine(pageOne, 140, 419, "Travel & Accom.");
+            AddLine(pageOne, 140, 403, "1 Other 112");
+            AddLine(pageOne, 140, 393, "61 Retail 456");
+        }
 
         if (missingPage)
         {
@@ -176,7 +183,7 @@ public static class FnbCreditCardPdfFixture
 
         List<PdfText> pageTwo = [];
         AddLine(pageTwo, 20, 744, "FNB PRIVATE WEALTH CREDIT CARD 4000 0000 0000 0000");
-        AddLine(pageTwo, 427, 744, badPageMarker ? "Page 3 of 2" : "Page 2 of 2");
+        AddLine(pageTwo, 427, 744, badPageMarker ? "Page 3 of 2" : rightMarginCode ? "Page2 of 2" : "Page 2 of 2");
         if (!missingTransactions)
         {
             AddLine(pageTwo, 28, 698, "Tran");
@@ -239,6 +246,14 @@ public static class FnbCreditCardPdfFixture
             AddLine(pageTwo, 59, y, "Closing Balance");
             AddAmountTokens(pageTwo, y, (printedClosing, false), 329, 344, 329);
             AddLine(pageTwo, 436, y, "0.00");
+            if (rightMarginCode)
+            {
+                // Right-margin control glyphs outside the transaction table:
+                // one group above Closing Balance and one on the same line.
+                AddLine(pageTwo, 560, y + 4.2, "C");
+                AddLine(pageTwo, 560, y, "FS");
+                AddLine(pageTwo, 560, y - 5.0, "Z");
+            }
             y -= 25;
             AddLine(pageTwo, 76, y, "First National Bank, a division of FirstRand Bank Limited.");
             AddLine(pageTwo, 112, y - 10, "An Authorised Financial Services and Credit Provider (NCRCP20).");

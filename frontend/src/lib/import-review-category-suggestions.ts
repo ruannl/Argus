@@ -47,34 +47,64 @@ const MONTHS = new Set([
   "dec",
 ]);
 
-// Mirrors backend SuggestionLoader generic-token filtering so the two
-// suggestion sources stay predictable.
+// Mirrors backend MerchantKey generic-token filtering so the two suggestion
+// sources stay predictable. Bank-specific words are added per customer in
+// Settings as excluded keywords.
 const GENERIC_MERCHANT_TOKENS = new Set([
   "account",
+  "adjustment",
+  "adjustments",
+  "app",
   "atm",
+  "balance",
   "bank",
   "card",
   "cash",
+  "charge",
+  "charges",
+  "cheque",
+  "cr",
   "credit",
+  "credits",
   "debit",
+  "debits",
+  "deposit",
+  "deposits",
+  "dr",
   "eft",
+  "electronic",
   "fee",
   "fees",
+  "fixed",
   "for",
   "from",
+  "fuel",
+  "immediate",
   "instalment",
   "instalments",
+  "instant",
+  "int",
+  "interest",
+  "internal",
   "into",
   "merchant",
   "mobile",
+  "monthly",
+  "on",
   "online",
   "order",
+  "overdraft",
   "payment",
+  "payments",
   "pos",
   "purchase",
+  "purchases",
+  "rebate",
   "ref",
   "reference",
   "retail",
+  "reversal",
+  "savings",
   "scheduled",
   "service",
   "services",
@@ -82,9 +112,15 @@ const GENERIC_MERCHANT_TOKENS = new Set([
   "statement",
   "store",
   "the",
+  "to",
   "transfer",
+  "transfers",
+  "unpaid",
+  "vat",
   "via",
   "with",
+  "withdrawal",
+  "withdrawals",
 ]);
 
 const MINIMUM_FAMILY_TOKEN_LENGTH = 4;
@@ -97,7 +133,12 @@ type Descriptor = {
 function significantTokens(description: string): string[] {
   const tokens: string[] = [];
   for (const token of description.toLowerCase().split(/[^a-z0-9]+/)) {
-    if (token.length <= 1 || /^[0-9]+$/.test(token) || MONTHS.has(token)) {
+    if (
+      token.length <= 1 ||
+      /^[0-9]+$/.test(token) ||
+      MONTHS.has(token) ||
+      GENERIC_MERCHANT_TOKENS.has(token)
+    ) {
       continue;
     }
     tokens.push(token);
@@ -109,15 +150,18 @@ function significantTokens(description: string): string[] {
   return tokens;
 }
 
-function describe(description: string): Descriptor {
-  const tokens = significantTokens(description);
+function describe(
+  description: string,
+  excludedTokens: ReadonlySet<string> = new Set(),
+): Descriptor {
+  const builtIn = significantTokens(description).slice(0, 2);
+  const tokens =
+    excludedTokens.size === 0 ? builtIn : builtIn.filter((token) => !excludedTokens.has(token));
   const primaryToken = tokens[0] ?? null;
   return {
     merchantKey: tokens.join(" "),
     primaryToken:
-      primaryToken !== null &&
-      primaryToken.length >= MINIMUM_FAMILY_TOKEN_LENGTH &&
-      !GENERIC_MERCHANT_TOKENS.has(primaryToken)
+      primaryToken !== null && primaryToken.length >= MINIMUM_FAMILY_TOKEN_LENGTH
         ? primaryToken
         : null,
   };
@@ -172,6 +216,7 @@ export function sameReviewCategorySuggestions(
   rows: readonly ReviewCategorySuggestionRow[],
   categoriesById: ReadonlyMap<string, ReviewCategoryOption>,
   extraChoices: readonly ReviewCategoryChoiceHint[] = [],
+  excludedTokens: ReadonlySet<string> = new Set(),
 ): Map<string, SameReviewCategorySuggestion> {
   const sources = new Map<
     string,
@@ -187,7 +232,7 @@ export function sameReviewCategorySuggestions(
     sources.set(row.row_id, {
       description: row.description,
       categoryId: row.selected_category_id,
-      descriptor: describe(row.description),
+      descriptor: describe(row.description, excludedTokens),
     });
   }
 
@@ -202,7 +247,7 @@ export function sameReviewCategorySuggestions(
     sources.set(choice.rowId, {
       description: choice.description,
       categoryId: choice.categoryId,
-      descriptor: describe(choice.description),
+      descriptor: describe(choice.description, excludedTokens),
     });
   }
 
@@ -221,7 +266,7 @@ export function sameReviewCategorySuggestions(
       continue;
     }
 
-    const target = describe(row.description);
+    const target = describe(row.description, excludedTokens);
     const matchedCategories = new Set<string>();
     let sourceCount = 0;
     for (const source of sources.values()) {

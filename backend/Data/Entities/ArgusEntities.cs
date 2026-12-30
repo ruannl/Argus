@@ -17,6 +17,7 @@ public sealed class Customer
     public int FailedLoginCount { get; set; }
     public DateTime? LockedUntil { get; set; }
     public DateTime? CategoriesSeededAt { get; set; }
+    public JsonDocument? SuggestionExclusions { get; set; }
 }
 
 public sealed class Session
@@ -123,6 +124,7 @@ public sealed class StatementImport
     public Guid FinancialAccountId { get; set; }
     public string SourceType { get; set; } = string.Empty;
     public string StatementLabel { get; set; } = string.Empty;
+    public string? SourceFilename { get; set; }
     public string StatementFingerprint { get; set; } = string.Empty;
     public DateOnly StartDate { get; set; }
     public DateOnly EndDate { get; set; }
@@ -190,6 +192,7 @@ public sealed class ImportReview
     public Guid CustomerId { get; set; }
     public Guid FinancialAccountId { get; set; }
     public string SourceKind { get; set; } = string.Empty;
+    public string? SourceFilename { get; set; }
     public JsonDocument ParserConfig { get; set; } = JsonDocument.Parse("{}");
     public string Currency { get; set; } = "ZAR";
     public DateOnly? StartDate { get; set; }

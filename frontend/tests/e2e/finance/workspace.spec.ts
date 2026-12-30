@@ -514,6 +514,7 @@ for (const theme of ["light", "dark"]) {
         ["/settings?tab=category-groups", "Settings"],
         ["/settings?tab=merchant-tags", "Settings"],
         ["/settings?tab=aliases", "Settings"],
+        ["/settings?tab=ignored-keywords", "Settings"],
         ["/settings?tab=profile", "Settings"],
       ]) {
         await page.goto(route);

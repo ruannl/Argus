@@ -158,6 +158,14 @@ row. It can never delete `category_group_state`, so a previously presented
 revision cannot become valid again. All three tables are checked for PUBLIC
 table and column grants.
 
+The prefix-22 suggestion-keyword work stores per-customer ignored keywords in
+the non-null `customers.suggestion_exclusions` JSONB array (default `[]`) and
+grants the runtime only `UPDATE (suggestion_exclusions)` on `customers` in
+addition to its existing column grants. The value is read and written only
+through customer-scoped stores; it carries no protected-table RLS policy of its
+own. Migration 0022 also replaces `argus_merchant_key` and regenerates the
+stored `transactions.merchant_key` generated column and its index.
+
 Two no-argument owner-owned `SECURITY DEFINER` functions perform the existing
 cleanup duties:
 

@@ -28,6 +28,10 @@ public static class FnbCreditCardPdfParser
     private const double PrimaryDescriptionRight = 210.0;
     private const double DescriptionRight = 315.0;
     private const double BudgetColumnLeft = 395.0;
+    // The transaction table ends at the Budget amount column. Some statements
+    // carry a tiny vertical control/reference glyph column in the right page
+    // margin; those glyphs are not table content.
+    private const double TableRight = 555.0;
 
     private const double SummaryLabelLeft = 280.0;
     private const double SummaryStraightRight = 505.0;
@@ -382,7 +386,14 @@ public static class FnbCreditCardPdfParser
                 continue;
             }
 
-            List<PdfWord> tokens = line.Words.OrderBy(word => word.Left).ToList();
+            List<PdfWord> tokens = line.Words
+                .Where(word => word.CenterX <= TableRight)
+                .OrderBy(word => word.Left)
+                .ToList();
+            if (tokens.Count == 0)
+            {
+                continue;
+            }
             List<PdfWord> dateTokens = tokens.Where(word => word.CenterX < DateColumnRight).ToList();
             if (dateTokens.Count > 0)
             {

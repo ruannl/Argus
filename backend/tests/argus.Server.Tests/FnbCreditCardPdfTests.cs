@@ -149,6 +149,19 @@ public sealed class FnbCreditCardPdfTests
     }
 
     [Fact]
+    public void RightMarginReferenceGlyphsAndCompactPageMarkerKeepAllRows()
+    {
+        ParsedStatement result = FnbCreditCardPdfParser.Parse(FnbCreditCardPdfFixture.BuildAprilLike("right-margin"), null, null);
+
+        Assert.Equal(StatementFormat.FnbCreditCardPdf, result.Format);
+        Assert.Equal(13, result.Rows.Count);
+        Assert.Equal(9, result.Rows.Count(row => row.AmountCents < 0));
+        Assert.Equal(4, result.Rows.Count(row => row.AmountCents > 0));
+        Assert.Empty(result.Rows.SelectMany(row => row.ValidationCodes));
+        Assert.DoesNotContain(result.Rows, row => row.Description.Contains('C') || row.Description.Contains("FS"));
+    }
+
+    [Fact]
     public void OtherStatementLayoutsAreRefused()
     {
         var exception = Assert.Throws<StatementRejectedException>(() =>

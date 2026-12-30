@@ -15,6 +15,7 @@ import {
   getImportReview,
   listCategories,
   listMerchantTags,
+  listSuggestionExclusions,
 } from "@/lib/server/backend-client";
 import type { ImportErrorKind } from "@/lib/server/backend-client";
 import CommitRecovery from "./commit-recovery";
@@ -134,7 +135,7 @@ export default async function ReviewPage({
       return <WorkspaceExpired returnTo={reviewReturn} />;
     }
 
-    const [review, tags, categories] = await Promise.all([
+    const [review, tags, categories, exclusions] = await Promise.all([
       getImportReview(
         token,
         reviewId,
@@ -148,6 +149,7 @@ export default async function ReviewPage({
       ),
       listMerchantTags(token),
       listCategories(token),
+      listSuggestionExclusions(token),
     ]);
 
     if (!review.ok) {
@@ -165,6 +167,10 @@ export default async function ReviewPage({
     }
     if (!tags.ok) markOperationFailure(tags.kind);
     if (!categories.ok) markOperationFailure(categories.kind);
+    if (!exclusions.ok) markOperationFailure(exclusions.kind);
+    const excludedKeywords = exclusions.ok
+      ? exclusions.value.suggestion_exclusions.map((item) => item.keyword)
+      : [];
 
     return (
       <AppShell
@@ -182,6 +188,7 @@ export default async function ReviewPage({
           untaggedOnly={untaggedOnly}
           categories={categories.ok ? categories.value.categories : []}
           categoriesUnavailable={!categories.ok}
+          excludedKeywords={excludedKeywords}
           sortDirection={sortDirection}
           tags={tags.ok ? tags.value.merchant_tags : []}
         />

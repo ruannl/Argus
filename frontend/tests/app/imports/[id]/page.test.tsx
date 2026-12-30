@@ -42,6 +42,7 @@ const detail = {
     financial_account_id: "financial-account-id",
     source_type: "fnb_csv",
     statement_label: "Statement 2024-01-01 to 2024-01-31",
+    source_filename: "statement.csv",
     start_date: "2024-01-01",
     end_date: "2024-01-31",
     total_rows: 2,

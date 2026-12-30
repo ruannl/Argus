@@ -49,11 +49,14 @@ import {
 } from "./commit-tuple";
 import { REVIEW_PAGE_SIZES } from "./review-page-sizes";
 
+const CLASSIFICATION_CHIP_CLASS = "review-classification-chip rounded-full border font-semibold";
+
 type ReviewWorkspaceProps = {
   review: ImportReviewDetail;
   categories: Category[];
   categoriesUnavailable: boolean;
   tags: MerchantTag[];
+  excludedKeywords: string[];
   pageSize: number;
   possibleOnly: boolean;
   excludePossible: boolean;
@@ -97,7 +100,12 @@ function descriptionUnavailable(row: ImportReviewRow): boolean {
 }
 
 function descriptionDecisionPending(row: ImportReviewRow): boolean {
-  return !row.skip && descriptionUnavailable(row) && row.keep_without_description !== true;
+  return (
+    !row.skip &&
+    descriptionUnavailable(row) &&
+    row.keep_without_description !== true &&
+    !row.entered_description
+  );
 }
 
 function blockingReason(row: ImportReviewRow): string | null {
@@ -105,7 +113,7 @@ function blockingReason(row: ImportReviewRow): string | null {
     return "Invalid row: mark it skipped or fix the source before importing.";
   }
   if (descriptionDecisionPending(row)) {
-    return "Description unavailable: keep it without the description or skip it.";
+    return "Description unavailable: enter a description, keep it without the description, or skip it.";
   }
   if (row.within_file_state === "pending" && !row.skip) {
     return "Repeated row: choose keep-all, skip-all, or a per-row decision.";
@@ -159,12 +167,31 @@ function decideRow(row: ImportReviewRow, decision: ImportReviewDecision): Import
     : decision.selected_category_id !== undefined
       ? true
       : row.category_decided;
+  const normalizedInput =
+    decision.description === undefined
+      ? undefined
+      : decision.description.trim().replace(/\s+/g, " ");
+  const description =
+    normalizedInput === undefined
+      ? row.description
+      : normalizedInput === ""
+        ? (row.raw_values.description ?? "No description")
+        : normalizedInput;
+  const enteredDescription =
+    normalizedInput === undefined
+      ? (row.entered_description ?? null)
+      : normalizedInput === ""
+        ? null
+        : normalizedInput;
   return {
     ...row,
+    description,
+    entered_description: enteredDescription,
     skip: decision.skip ?? row.skip,
     override: decision.override ?? row.override,
-    keep_without_description:
-      decision.keep_without_description ?? row.keep_without_description ?? false,
+    keep_without_description: enteredDescription
+      ? false
+      : (decision.keep_without_description ?? row.keep_without_description ?? false),
     within_file_state: decision.within_file_state ?? row.within_file_state,
     selected_tag_ids: decision.selected_tag_ids ?? row.selected_tag_ids,
     selected_category_id: selectedCategoryId,
@@ -217,11 +244,69 @@ function reviewHref(
   return `/imports/review/${reviewId}?${params.toString()}`;
 }
 
+function DescriptionEntry({
+  row,
+  rowNumber,
+  busy,
+  disabled,
+  onSave,
+}: {
+  row: ImportReviewRow;
+  rowNumber: number;
+  busy: boolean;
+  disabled: boolean;
+  onSave: (description: string) => void;
+}) {
+  const saved = row.entered_description ?? "";
+  const [value, setValue] = useState(saved);
+  const trimmed = value.trim().replace(/\s+/g, " ");
+  const dirty = trimmed !== saved;
+  const blocked = busy || disabled;
+
+  return (
+    <form
+      className="mt-2 grid gap-1.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!blocked && dirty) {
+          onSave(value);
+        }
+      }}
+    >
+      <label className="grid gap-1 text-xs font-semibold text-muted">
+        Description (optional)
+        <input
+          aria-label={`Description for row ${rowNumber}`}
+          className="w-full rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink disabled:opacity-60"
+          disabled={blocked}
+          maxLength={4096}
+          onChange={(event) => setValue(event.target.value)}
+          placeholder="Add a description"
+          value={value}
+        />
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          className="rounded-full border border-line px-3 py-1 text-xs font-bold text-ink disabled:opacity-60"
+          disabled={blocked || !dirty}
+          type="submit"
+        >
+          Save description
+        </button>
+        {row.entered_description ? (
+          <span className="text-[11px] font-medium text-muted">Using your description</span>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
 export default function ReviewWorkspace({
   review,
   categories,
   categoriesUnavailable,
   tags,
+  excludedKeywords,
   pageSize,
   possibleOnly,
   excludePossible,
@@ -248,10 +333,19 @@ export default function ReviewWorkspace({
   const assignableCategories = sortByDisplayName(
     categoryList.filter((category) => !category.is_archived && category.kind !== "Uncategorised"),
   );
+  const excludedKeywordTokens = new Set(
+    excludedKeywords.flatMap((keyword) =>
+      keyword
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((token) => token.length > 1),
+    ),
+  );
   const sameReviewSuggestions = sameReviewCategorySuggestions(
     rows,
     categoriesById,
     Object.values(categoryChoiceHints),
+    excludedKeywordTokens,
   );
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
@@ -330,7 +424,7 @@ export default function ReviewWorkspace({
     commitBlockers.push(
       `${descriptionPendingCount} row${
         descriptionPendingCount === 1 ? "" : "s"
-      } without a readable description need a keep-without-description decision or must be skipped before committing.`,
+      } without a readable description need a description entry, a keep-without-description decision, or must be skipped before committing.`,
     );
   }
   if (pendingGroups) {
@@ -780,7 +874,9 @@ export default function ReviewWorkspace({
       decision.within_file_action === undefined
         ? (rows.find((row) => row.row_id === decision.row_id) ?? null)
         : null;
-    const refreshAfter = (possibleOnly || untaggedOnly) && options?.membershipChange !== false;
+    const refreshAfter =
+      decision.description !== undefined ||
+      ((possibleOnly || untaggedOnly) && options?.membershipChange !== false);
     void run(
       () => patchImportReviewAction(summary.id, expectedVersion, [decision], statementOverride),
       () => {
@@ -856,6 +952,10 @@ export default function ReviewWorkspace({
       undefined,
       { membershipChange: possibleOnly },
     );
+  }
+
+  function saveDescription(row: ImportReviewRow, description: string) {
+    patch({ row_id: row.row_id, description }, undefined, { membershipChange: possibleOnly });
   }
 
   function groupDecision(row: ImportReviewRow, action: "keep_all" | "skip_all") {
@@ -1220,7 +1320,10 @@ export default function ReviewWorkspace({
       </section>
 
       <section className="rounded-2xl border border-line bg-surface p-4 text-sm text-muted">
-        <p className="font-semibold text-ink">
+        <p className="break-all font-semibold text-ink">
+          File: {summary.source_filename ?? "Filename not recorded"}
+        </p>
+        <p className="mt-1 font-semibold text-ink">
           {summary.start_date ?? "Unknown start"} to {summary.end_date ?? "Unknown end"} ·{" "}
           {summary.source_kind}
         </p>
@@ -1338,8 +1441,8 @@ export default function ReviewWorkspace({
           role="alert"
         >
           {descriptionPendingCount} row{descriptionPendingCount === 1 ? "" : "s"} without a readable
-          description need a “Keep without description” decision or must be skipped before
-          committing.
+          description need a description entry, a “Keep without description” decision, or must be
+          skipped before committing.
         </p>
       ) : null}
       {pendingGroups ? (
@@ -1739,6 +1842,16 @@ export default function ReviewWorkspace({
                           <p className="whitespace-normal break-words text-sm font-semibold text-ink">
                             {row.description}
                           </p>
+                          {descriptionUnavailable(row) ? (
+                            <DescriptionEntry
+                              busy={busy}
+                              disabled={row.skip}
+                              key={`${row.row_id}:${row.entered_description ?? ""}`}
+                              onSave={(description) => saveDescription(row, description)}
+                              row={row}
+                              rowNumber={rowNumber}
+                            />
+                          ) : null}
                         </td>
                         <td
                           data-label="Amount (ZAR)"
@@ -1752,7 +1865,7 @@ export default function ReviewWorkspace({
                               suggestions.length > 0 ? (
                                 <button
                                   aria-label={`Use suggested tag ${suggestions[0].display_name} for row ${rowNumber}`}
-                                  className="max-w-full rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-semibold break-words text-suggestion-ink disabled:opacity-60"
+                                  className={`${CLASSIFICATION_CHIP_CLASS} max-w-full border-dashed border-suggestion-line bg-suggestion-soft break-words text-suggestion-ink disabled:opacity-60`}
                                   disabled={busy || mutationBlocked}
                                   onClick={() => addTag(row, suggestions[0].id)}
                                   type="button"
@@ -1760,14 +1873,16 @@ export default function ReviewWorkspace({
                                   Use {suggestions[0].display_name}
                                 </button>
                               ) : (
-                                <span className="rounded-full border border-warning-line bg-surface px-2 py-0.5 font-semibold text-ink">
+                                <span
+                                  className={`${CLASSIFICATION_CHIP_CLASS} border-dashed border-warning-line bg-surface text-ink`}
+                                >
                                   None
                                 </span>
                               )
                             ) : null}
                             {selected.slice(0, 2).map(({ id, tag }) => (
                               <span
-                                className="max-w-full truncate rounded-full border border-success-line bg-page px-2 py-0.5 font-semibold text-ink"
+                                className={`${CLASSIFICATION_CHIP_CLASS} max-w-full break-words border-success-line bg-page text-ink`}
                                 key={id}
                               >
                                 {tag ? tag.display_name : `Unavailable ${id.slice(0, 8)}`}
@@ -1775,7 +1890,9 @@ export default function ReviewWorkspace({
                               </span>
                             ))}
                             {selected.length > 2 ? (
-                              <span className="rounded-full bg-elevated px-2 py-0.5 font-semibold text-muted">
+                              <span
+                                className={`${CLASSIFICATION_CHIP_CLASS} border-transparent bg-elevated text-muted`}
+                              >
                                 +{selected.length - 2}
                               </span>
                             ) : null}
@@ -1806,21 +1923,37 @@ export default function ReviewWorkspace({
                             {sameReviewSuggestion ? (
                               <button
                                 aria-label={`Use suggested category ${sameReviewSuggestion.categoryName} for row ${rowNumber}`}
-                                className="max-w-full break-words rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-bold text-suggestion-ink disabled:opacity-60"
+                                className={`${CLASSIFICATION_CHIP_CLASS} max-w-full break-words border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink disabled:opacity-60`}
                                 disabled={busy || mutationBlocked || categoriesUnavailable}
                                 onClick={() => changeCategory(row, sameReviewSuggestion.categoryId)}
                                 type="button"
                               >
                                 Use {sameReviewSuggestion.categoryName}
                               </button>
+                            ) : row.selected_category_id !== null &&
+                              !row.category_decided &&
+                              suggestionCategory !== undefined &&
+                              suggestionAvailable &&
+                              canCategorise ? (
+                              <button
+                                aria-label={`Use suggested category ${suggestionName} for row ${rowNumber}`}
+                                className={`${CLASSIFICATION_CHIP_CLASS} max-w-full break-words border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink disabled:opacity-60`}
+                                disabled={
+                                  busy || mutationBlocked || categoriesUnavailable || viewPending
+                                }
+                                onClick={() => acceptSuggestion(row)}
+                                type="button"
+                              >
+                                Use {suggestionName}
+                              </button>
                             ) : (
                               <span
                                 className={
                                   row.selected_category_id === null
-                                    ? "max-w-full break-words rounded-full border border-warning-line bg-surface px-2 py-0.5 font-semibold text-ink"
+                                    ? `${CLASSIFICATION_CHIP_CLASS} max-w-full break-words border-dashed border-warning-line bg-surface text-ink`
                                     : row.category_decided
-                                      ? "max-w-full break-words rounded-full border border-line bg-page px-2 py-0.5 font-semibold text-ink"
-                                      : "max-w-full break-words rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-0.5 font-semibold text-suggestion-ink"
+                                      ? `${CLASSIFICATION_CHIP_CLASS} max-w-full break-words border-line bg-page text-ink`
+                                      : `${CLASSIFICATION_CHIP_CLASS} max-w-full break-words border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink`
                                 }
                               >
                                 {categorySummaryLabel}
@@ -1896,7 +2029,9 @@ export default function ReviewWorkspace({
                                 key={warning}
                                 title={warning}
                               >
-                                {VALIDATION_MESSAGES[warning] ?? warning}
+                                {warning === "description_unavailable" && row.entered_description
+                                  ? "Extracted description unavailable; using your description."
+                                  : (VALIDATION_MESSAGES[warning] ?? warning)}
                               </span>
                             ))}
                             {row.skip ||
@@ -1911,7 +2046,7 @@ export default function ReviewWorkspace({
                         </td>
                         <td data-label="Actions" className={TD_CLASS}>
                           <div className="flex flex-col items-end gap-2">
-                            {descriptionUnavailable(row) ? (
+                            {descriptionUnavailable(row) && !row.entered_description ? (
                               <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink">
                                 <input
                                   aria-label={`Keep row ${rowNumber} without description`}
@@ -1979,7 +2114,7 @@ export default function ReviewWorkspace({
                                 <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
                                   {selected.map(({ id, tag }) => (
                                     <span
-                                      className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border border-success-line bg-page px-2 py-1 font-semibold break-words text-ink"
+                                      className={`${CLASSIFICATION_CHIP_CLASS} max-w-full flex-wrap items-center gap-2 border-success-line bg-page break-words text-ink`}
                                       key={id}
                                     >
                                       {tag ? tag.display_name : `Unavailable tag ${id.slice(0, 8)}`}
@@ -2014,7 +2149,7 @@ export default function ReviewWorkspace({
                                           key={tag.id}
                                         >
                                           <button
-                                            className="max-w-full rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold break-words text-suggestion-ink disabled:opacity-60"
+                                            className={`${CLASSIFICATION_CHIP_CLASS} max-w-full border-dashed border-suggestion-line bg-suggestion-soft break-words text-suggestion-ink disabled:opacity-60`}
                                             disabled={busy}
                                             onClick={() => addTag(row, tag.id)}
                                             type="button"
@@ -2114,10 +2249,10 @@ export default function ReviewWorkspace({
                                   <span
                                     className={
                                       row.selected_category_id === null
-                                        ? "rounded-full border border-warning-line bg-surface px-2 py-1 font-semibold text-ink"
+                                        ? `${CLASSIFICATION_CHIP_CLASS} border-dashed border-warning-line bg-surface text-ink`
                                         : row.category_decided
-                                          ? "rounded-full border border-line bg-page px-2 py-1 font-semibold text-ink"
-                                          : "rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 font-semibold text-suggestion-ink"
+                                          ? `${CLASSIFICATION_CHIP_CLASS} border-line bg-page text-ink`
+                                          : `${CLASSIFICATION_CHIP_CLASS} border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink`
                                     }
                                   >
                                     {categoryLabel(row)}

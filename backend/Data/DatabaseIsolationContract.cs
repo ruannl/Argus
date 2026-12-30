@@ -267,6 +267,11 @@ public static class DatabaseIsolationContract
     public static readonly string[] CustomerUpdateColumns =
     [
         "password_hash", "email_verified_at", "subscriber_activated_at", "next_billing_at",
-        "failed_login_count", "locked_until", "updated_at", "categories_seeded_at",
+        "failed_login_count", "locked_until", "updated_at", "categories_seeded_at", "suggestion_exclusions",
     ];
+
+    public static string[] CustomerUpdateColumnsFor(int prefix) =>
+        prefix >= 22
+            ? CustomerUpdateColumns
+            : CustomerUpdateColumns.Where(column => column != "suggestion_exclusions").ToArray();
 }

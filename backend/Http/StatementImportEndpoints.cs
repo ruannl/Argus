@@ -125,7 +125,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
             if (!parsedOptions.Parsed) return Errors.InvalidRequest();
 
             var options = parsedOptions.Value!;
-            if (options.FinancialAccountId is null || !StatementSourceKinds.TryParse(options.SourceKind, out var sourceKind) || (options.StartDate is null) != (options.EndDate is null))
+            if (options.FinancialAccountId is null || !StatementSourceKinds.TryParse(options.SourceKind, out var sourceKind) || (options.StartDate is null) != (options.EndDate is null) || !StatementSourceFilename.TryNormalize(options.SourceFilename, out _))
             {
                 return Errors.InvalidRequest();
             }
@@ -193,7 +193,8 @@ public sealed class StatementImportApi(FinanceGuard guard,
                 !TryDate(options.EndDate, out var end) ||
                 start > end ||
                 !string.Equals(options.Currency, "ZAR", StringComparison.Ordinal) ||
-                options.ConfirmZar != true)
+                options.ConfirmZar != true ||
+                !StatementSourceFilename.TryNormalize(options.SourceFilename, out string? sourceFilename))
             {
                 return Errors.InvalidRequest();
             }
@@ -208,7 +209,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
                 Format = sourceKind == StatementSourceKind.GenericCsv ? "generic" : null,
             };
             var parsed = await StatementParser.PrepareAsync(multipart.FileBytes, sourceKind, config, start, end, pdfRunner, parserAdmission, cancellationToken);
-            var detail = await store.CreateReviewAsync(authority!, options.FinancialAccountId.Value, sourceKind, config, start, end, parsed, cancellationToken);
+            var detail = await store.CreateReviewAsync(authority!, options.FinancialAccountId.Value, sourceKind, config, start, end, parsed, sourceFilename, cancellationToken);
             context.Features.Get<BackendObservation>()?.Import(ImportMilestone.Prepared);
 
             _audit.LogInformation("audit.import_review_created customer_id={CustomerId} review_id={ReviewId} rows={Rows}", authority!.CustomerId, detail.Summary.Id, detail.Summary.TotalRows);
@@ -393,7 +394,8 @@ public sealed class StatementImportApi(FinanceGuard guard,
                     selectedCategoryId,
                     hasSelectedCategory,
                     resetCategory,
-                    decision.KeepWithoutDescription));
+                    decision.KeepWithoutDescription,
+                    decision.Description));
             }
 
             var summary = await store.PatchReviewAsync(authority!, id.Value, parsed.Value.ExpectedReviewVersion.Value, decisions, parsed.Value.StatementOverride, cancellationToken);
@@ -627,6 +629,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
 
 public sealed record ImportOptionsRequest(Guid? FinancialAccountId,
                                           string? SourceKind,
+                                          string? SourceFilename,
                                           ParserConfig? ParserConfig,
                                           string? StartDate,
                                           string? EndDate,
@@ -648,6 +651,7 @@ public sealed record ReviewDecisionRequest(Guid? RowId,
                                            bool? Skip,
                                            bool? Override,
                                            bool? KeepWithoutDescription,
+                                           string? Description,
                                            string? WithinFileState,
                                            string? WithinFileGroup,
                                            string? WithinFileAction,
@@ -689,6 +693,7 @@ public sealed record PreviousImportResponse(Guid Id,
                                             string SourceType,
                                             string StartDate,
                                             string EndDate,
+                                            string? SourceFilename,
                                             string CreatedAt)
 {
     public static PreviousImportResponse From(ImportPreviousStatement statement) => new(
@@ -696,6 +701,7 @@ public sealed record PreviousImportResponse(Guid Id,
         statement.SourceType,
         statement.StartDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
         statement.EndDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        statement.SourceFilename,
         Timestamps.Format(statement.CreatedAt));
 }
 
@@ -709,6 +715,7 @@ public sealed record ReviewResponse(ReviewSummaryResponse Summary, ReviewPageRes
 public sealed record ReviewSummaryResponse(Guid Id,
                                            Guid FinancialAccountId,
                                            string SourceKind,
+                                           string? SourceFilename,
                                            string? StartDate,
                                            string? EndDate,
                                            int Version,
@@ -732,6 +739,7 @@ public sealed record ReviewSummaryResponse(Guid Id,
         record.Id,
         record.FinancialAccountId,
         record.SourceKind,
+        record.SourceFilename,
         record.StartDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
         record.EndDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
         record.Version,
@@ -771,6 +779,7 @@ public sealed record ReviewRowResponse(Guid RowId,
                                        Dictionary<string, string?> RawValues,
                                        string? TransactionDate,
                                        string Description,
+                                       string? EnteredDescription,
                                        string? Amount,
                                        string[] ValidationCodes,
                                        string[] Warnings,
@@ -800,6 +809,7 @@ public sealed record ReviewRowResponse(Guid RowId,
         new Dictionary<string, string?>(row.RawValues, StringComparer.Ordinal),
         row.TransactionDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
         row.Description,
+        row.EnteredDescription,
         row.AmountCents is null ? null : StatementText.FormatCents(row.AmountCents.Value),
         row.ValidationCodes.ToArray(),
         row.Warnings.ToArray(),
@@ -874,6 +884,7 @@ public sealed record StatementSummaryResponse(Guid Id,
                                               Guid FinancialAccountId,
                                               string SourceType,
                                               string StatementLabel,
+                                              string? SourceFilename,
                                               string StartDate,
                                               string EndDate,
                                               int TotalRows,
@@ -894,6 +905,7 @@ public sealed record StatementSummaryResponse(Guid Id,
         record.FinancialAccountId,
         record.SourceType,
         record.StatementLabel,
+        record.SourceFilename,
         record.StartDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
         record.EndDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
         record.TotalRows,

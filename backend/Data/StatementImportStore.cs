@@ -57,11 +57,45 @@ public sealed record ImportReviewRowRecord(Guid RowId,
                                            Guid? SelectedCategoryId,
                                            bool CategoryDecided,
                                            IReadOnlyDictionary<Guid, SuggestionEvidence>? SuggestedTagEvidence = null,
-                                           SuggestionEvidence? SuggestedCategoryEvidence = null);
+                                           SuggestionEvidence? SuggestedCategoryEvidence = null)
+{
+    /// <summary>
+    /// Returns the customer-entered description for an affected PDF row, or
+    /// null while the row still carries only its extracted fallback text.
+    /// </summary>
+    [JsonIgnore]
+    public string? EnteredDescription
+    {
+        get
+        {
+            if (!Warnings.Contains(argus.Server.Imports.ValidationCodes.DescriptionUnavailable, StringComparer.Ordinal))
+            {
+                return null;
+            }
+            string source = RawValues.TryGetValue("description", out string? value) && value is not null
+                ? value
+                : string.Empty;
+            if (string.Equals(source, "No description", StringComparison.Ordinal) &&
+                NormalizedDescription.Length == 0)
+            {
+                return null;
+            }
+            (string sourceDisplay, string sourceNormalized, _, _) = StatementText.NormalizeDescription(source);
+            if (string.Equals(Description, sourceDisplay, StringComparison.Ordinal) &&
+                string.Equals(NormalizedDescription, sourceNormalized, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            return Description;
+        }
+    }
+}
 
 public sealed record ImportReviewSummaryRecord(Guid Id,
                                                Guid FinancialAccountId,
                                                string SourceKind,
+                                               string? SourceFilename,
                                                DateOnly? StartDate,
                                                DateOnly? EndDate,
                                                int Version,
@@ -110,6 +144,7 @@ public sealed record ImportStatementSummary(Guid Id,
                                             Guid FinancialAccountId,
                                             string SourceType,
                                             string StatementLabel,
+                                            string? SourceFilename,
                                             DateOnly StartDate,
                                             DateOnly EndDate,
                                             int TotalRows,
@@ -129,6 +164,7 @@ public sealed record ImportPreviousStatement(Guid Id,
                                              string SourceType,
                                              DateOnly StartDate,
                                              DateOnly EndDate,
+                                             string? SourceFilename,
                                              DateTime CreatedAt);
 
 public sealed record ImportTagRecord(Guid Id, string DisplayName);
@@ -167,7 +203,8 @@ public sealed record ImportDecision(Guid RowId,
                                     Guid? SelectedCategoryId,
                                     bool HasSelectedCategory,
                                     bool ResetCategoryToSuggestion,
-                                    bool? KeepWithoutDescription = null);
+                                    bool? KeepWithoutDescription = null,
+                                    string? Description = null);
 
 public sealed class ImportStoreException(string error) : Exception(error)
 {
@@ -223,6 +260,7 @@ public sealed class StatementImportStore
                s.financial_account_id AS "FinancialAccountId",
                s.source_type AS "SourceType",
                s.statement_label AS "StatementLabel",
+               s.source_filename AS "SourceFilename",
                s.start_date AS "StartDate",
                s.end_date AS "EndDate",
                s.total_rows AS "TotalRows",
@@ -250,6 +288,7 @@ public sealed class StatementImportStore
                s.financial_account_id AS "FinancialAccountId",
                s.source_type AS "SourceType",
                s.statement_label AS "StatementLabel",
+               s.source_filename AS "SourceFilename",
                s.start_date AS "StartDate",
                s.end_date AS "EndDate",
                s.total_rows AS "TotalRows",
@@ -309,6 +348,7 @@ public sealed class StatementImportStore
                                                             DateOnly startDate,
                                                             DateOnly endDate,
                                                             ParsedStatement parsed,
+                                                            string? sourceFilename = null,
                                                             CancellationToken cancellationToken = default)
     {
         Guid customerId = authority.CustomerId;
@@ -361,6 +401,7 @@ public sealed class StatementImportStore
             customerId,
             accountId,
             parsed.SourceType,
+            sourceFilename,
             config,
             startDate,
             endDate,
@@ -380,6 +421,7 @@ public sealed class StatementImportStore
             reviewId,
             accountId,
             parsed.SourceType,
+            sourceFilename,
             startDate,
             endDate,
             1,
@@ -552,7 +594,8 @@ public sealed class StatementImportStore
                 if (decision.WithinFileGroup is null ||
                     decision.WithinFileAction is not ("keep_all" or "skip_all") ||
                     decision.HasSelectedCategory ||
-                    decision.ResetCategoryToSuggestion)
+                    decision.ResetCategoryToSuggestion ||
+                    decision.Description is not null)
                 {
                     throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
                 }
@@ -579,6 +622,48 @@ public sealed class StatementImportStore
             bool skipValue = decision.Skip ?? row.Skip;
             bool overrideValue = decision.Override ?? row.Override;
             bool keepWithoutDescriptionValue = decision.KeepWithoutDescription ?? row.KeepWithoutDescription;
+            string descriptionValue = row.Description;
+            string normalizedDescriptionValue = row.NormalizedDescription;
+            if (decision.Description is not null)
+            {
+                if (!row.Warnings.Contains(ValidationCodes.DescriptionUnavailable, StringComparer.Ordinal))
+                {
+                    throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
+                }
+                if (decision.Description.Trim().Length == 0)
+                {
+                    string source = row.RawValues.TryGetValue("description", out string? sourceDescription) &&
+                                    sourceDescription is not null
+                        ? sourceDescription
+                        : string.Empty;
+                    (string fallbackDisplay, string fallbackNormalized, _, bool fallbackTooLong) = StatementText.NormalizeDescription(source);
+                    if (fallbackTooLong)
+                    {
+                        throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
+                    }
+                    descriptionValue = fallbackDisplay;
+                    normalizedDescriptionValue = fallbackNormalized;
+                }
+                else
+                {
+                    (string enteredDisplay, string enteredNormalized, _, bool tooLong) = StatementText.NormalizeDescription(decision.Description);
+                    if (tooLong)
+                    {
+                        throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
+                    }
+                    descriptionValue = enteredDisplay;
+                    normalizedDescriptionValue = enteredNormalized;
+                }
+                var candidateRow = row with
+                {
+                    Description = descriptionValue,
+                    NormalizedDescription = normalizedDescriptionValue,
+                };
+                if (candidateRow.EnteredDescription is not null)
+                {
+                    keepWithoutDescriptionValue = false;
+                }
+            }
             if (skipValue && overrideValue)
             {
                 throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
@@ -632,10 +717,24 @@ public sealed class StatementImportStore
                 categoryDecided = true;
             }
 
-            await UpdateRowDecisionsAsync(context, row.RowId, skipValue, overrideValue, keepWithoutDescriptionValue, withinFileState, selectedTagIds, selectedCategoryId, categoryDecided, cancellationToken);
+            await UpdateRowDecisionsAsync(
+                context,
+                row.RowId,
+                descriptionValue,
+                normalizedDescriptionValue,
+                skipValue,
+                overrideValue,
+                keepWithoutDescriptionValue,
+                withinFileState,
+                selectedTagIds,
+                selectedCategoryId,
+                categoryDecided,
+                cancellationToken);
 
             byId[row.RowId] = row with
             {
+                Description = descriptionValue,
+                NormalizedDescription = normalizedDescriptionValue,
                 Skip = skipValue,
                 Override = overrideValue,
                 KeepWithoutDescription = keepWithoutDescriptionValue,
@@ -741,6 +840,7 @@ public sealed class StatementImportStore
             if (decision.Skip is not null ||
                 decision.Override is not null ||
                 decision.KeepWithoutDescription is not null ||
+                decision.Description is not null ||
                 decision.WithinFileState is not null ||
                 decision.WithinFileGroup is not null ||
                 decision.WithinFileAction is not null ||
@@ -1676,6 +1776,7 @@ public sealed class StatementImportStore
             SELECT id AS "Id",
                    financial_account_id AS "FinancialAccountId",
                    source_kind AS "SourceKind",
+                   source_filename AS "SourceFilename",
                    start_date AS "StartDate",
                    end_date AS "EndDate",
                    version AS "Version",
@@ -1694,7 +1795,13 @@ public sealed class StatementImportStore
                    (SELECT COUNT(*) FROM import_review_rows r
                     WHERE r.review_id = import_reviews.id
                       AND r.skip = FALSE AND r.keep_without_description = FALSE
-                      AND r.warnings @> '["description_unavailable"]'::jsonb) AS "DescriptionDecisionCount",
+                      AND r.warnings @> '["description_unavailable"]'::jsonb
+                      AND (r.raw_values->>'description' IS NULL OR r.description = r.raw_values->>'description')
+                      AND (
+                          ((r.raw_values->>'description' IS NULL OR r.raw_values->>'description' = 'No description')
+                           AND r.normalized_description = '')
+                          OR lower(r.description) = r.normalized_description
+                      )) AS "DescriptionDecisionCount",
                    (SELECT COUNT(*) FROM import_review_rows r
                     WHERE r.review_id = import_reviews.id
                       AND r.within_file_state = 'pending' AND r.skip = FALSE) AS "WithinFilePendingCount",
@@ -1726,6 +1833,7 @@ public sealed class StatementImportStore
                 row.Id,
                 row.FinancialAccountId,
                 row.SourceKind,
+                row.SourceFilename,
                 row.StartDate,
                 row.EndDate,
                 row.Version,
@@ -1950,6 +2058,7 @@ public sealed class StatementImportStore
                                                 Guid customerId,
                                                 Guid accountId,
                                                 string sourceKind,
+                                                string? sourceFilename,
                                                 ParserConfig config,
                                                 DateOnly startDate,
                                                 DateOnly endDate,
@@ -1969,6 +2078,7 @@ public sealed class StatementImportStore
             CustomerId = customerId,
             FinancialAccountId = accountId,
             SourceKind = sourceKind,
+            SourceFilename = sourceFilename,
             ParserConfig = ToJsonDocument(config),
             Currency = "ZAR",
             StartDate = startDate,
@@ -2251,6 +2361,8 @@ public sealed class StatementImportStore
 
     private static async Task UpdateRowDecisionsAsync(ArgusDbContext context,
                                                       Guid rowId,
+                                                      string description,
+                                                      string normalizedDescription,
                                                       bool skip,
                                                       bool overrideValue,
                                                       bool keepWithoutDescription,
@@ -2263,7 +2375,9 @@ public sealed class StatementImportStore
         string selectedTagsJson = JsonSerializer.Serialize(selectedTagIds, _storageJson);
         await context.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE import_review_rows
-            SET skip = {skip},
+            SET description = {description},
+                normalized_description = {normalizedDescription},
+                skip = {skip},
                 override = {overrideValue},
                 keep_without_description = {keepWithoutDescription},
                 within_file_state = {withinFileState},
@@ -2499,6 +2613,7 @@ public sealed class StatementImportStore
         rows.Count(row =>
             !row.Skip &&
             !row.KeepWithoutDescription &&
+            row.EnteredDescription is null &&
             row.Warnings.Contains(ValidationCodes.DescriptionUnavailable, StringComparer.Ordinal));
 
     private static string ComputeSummaryHash(Guid reviewId,
@@ -2672,6 +2787,7 @@ public sealed class StatementImportStore
         }
         if (rows.Any(row => !row.Skip &&
                            !row.KeepWithoutDescription &&
+                           row.EnteredDescription is null &&
                            row.Warnings.Contains(ValidationCodes.DescriptionUnavailable, StringComparer.Ordinal)))
         {
             throw new ImportStoreException(ImportErrorCodes.DescriptionDecisionRequired);
@@ -2761,6 +2877,7 @@ public sealed class StatementImportStore
             FinancialAccountId = accountId.Value,
             SourceType = review.SourceKind,
             StatementLabel = label,
+            SourceFilename = review.SourceFilename,
             StatementFingerprint = review.StatementFingerprint,
             StartDate = review.StartDate!.Value,
             EndDate = review.EndDate!.Value,
@@ -2938,6 +3055,7 @@ public sealed class StatementImportStore
                 statement.SourceType,
                 statement.StartDate,
                 statement.EndDate,
+                statement.SourceFilename,
                 statement.CreatedAt))
             .ToListAsync(cancellationToken);
         await scope.CommitAsync(cancellationToken);
@@ -3331,6 +3449,7 @@ public sealed class StatementImportStore
         row.FinancialAccountId,
         row.SourceType,
         row.StatementLabel,
+        row.SourceFilename,
         row.StartDate,
         row.EndDate,
         row.TotalRows,
@@ -3662,6 +3781,7 @@ public sealed class StatementImportStore
         public Guid Id { get; set; }
         public Guid FinancialAccountId { get; set; }
         public string SourceKind { get; set; } = string.Empty;
+        public string? SourceFilename { get; set; }
         public DateOnly? StartDate { get; set; }
         public DateOnly? EndDate { get; set; }
         public int Version { get; set; }
@@ -3742,6 +3862,7 @@ public sealed class StatementImportStore
         public Guid FinancialAccountId { get; set; }
         public string SourceType { get; set; } = string.Empty;
         public string StatementLabel { get; set; } = string.Empty;
+        public string? SourceFilename { get; set; }
         public DateOnly StartDate { get; set; }
         public DateOnly EndDate { get; set; }
         public int TotalRows { get; set; }

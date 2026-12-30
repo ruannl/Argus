@@ -24,6 +24,7 @@ public sealed class CustomerConfiguration : IEntityTypeConfiguration<Customer>
         builder.Property(customer => customer.FailedLoginCount).HasColumnType("integer").HasDefaultValue(0).IsRequired();
         builder.Property(customer => customer.LockedUntil).HasColumnType("timestamp with time zone");
         builder.Property(customer => customer.CategoriesSeededAt).HasColumnType("timestamp with time zone");
+        builder.Property(customer => customer.SuggestionExclusions).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();
     }
 }
 
@@ -273,6 +274,7 @@ public sealed class StatementImportConfiguration : IEntityTypeConfiguration<Stat
         builder.Property(import => import.FinancialAccountId).HasColumnType("uuid").IsRequired();
         builder.Property(import => import.SourceType).HasColumnType("text").IsRequired();
         builder.Property(import => import.StatementLabel).HasColumnType("text").IsRequired();
+        builder.Property(import => import.SourceFilename).HasColumnType("text");
         builder.Property(import => import.StatementFingerprint).HasColumnType("text").IsRequired();
         builder.Property(import => import.StartDate).HasColumnType("date").IsRequired();
         builder.Property(import => import.EndDate).HasColumnType("date").IsRequired();
@@ -473,6 +475,7 @@ public sealed class ImportReviewConfiguration : IEntityTypeConfiguration<ImportR
         builder.Property(review => review.CustomerId).HasColumnType("uuid").IsRequired();
         builder.Property(review => review.FinancialAccountId).HasColumnType("uuid").IsRequired();
         builder.Property(review => review.SourceKind).HasColumnType("text").IsRequired();
+        builder.Property(review => review.SourceFilename).HasColumnType("text");
         builder.Property(review => review.ParserConfig).HasColumnType("jsonb").IsRequired();
         builder.Property(review => review.Currency).HasColumnType("text").HasDefaultValue("ZAR").IsRequired();
         builder.Property(review => review.StartDate).HasColumnType("date");

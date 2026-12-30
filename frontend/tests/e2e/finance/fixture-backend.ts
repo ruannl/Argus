@@ -43,6 +43,12 @@ const category = {
 };
 let categoryState = { ...category, kind: category.kind as string };
 let categoryDeleted = false;
+let suggestionExclusions: {
+  id: string;
+  keyword: string;
+  created_at: string;
+  updated_at: string;
+}[] = [];
 let budgetAmount: string | null = "5000.00";
 let budgetRevision = 1;
 
@@ -289,6 +295,7 @@ const statement = {
   financial_account_id: ids.account,
   source_type: "fnb_csv",
   statement_label: transaction.statement_import.statement_label,
+  source_filename: "synthetic-november-statement.csv",
   start_date: "2026-11-01",
   end_date: "2026-11-21",
   total_rows: 2,
@@ -987,6 +994,7 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
       groups = [];
       groupMemberships = new Map();
       groupRevision = 0;
+      suggestionExclusions = [];
       return send({ scenario });
     }
     if (
@@ -1171,6 +1179,80 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
           },
         ],
       });
+    if (path === "/v1/finance/suggestion-exclusions") {
+      if (req.method === "GET")
+        return send({
+          suggestion_exclusions: suggestionExclusions,
+          built_in_keywords: [
+            "account",
+            "card",
+            "cash",
+            "credit",
+            "debit",
+            "fee",
+            "payment",
+            "pos",
+            "purchase",
+            "transfer",
+          ],
+        });
+      if (req.method === "POST") {
+        const keyword = String(body.keyword ?? "")
+          .trim()
+          .replace(/\s+/g, " ");
+        const normalized = keyword
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, " ")
+          .trim()
+          .split(" ")
+          .filter((token) => token.length > 1)
+          .join(" ");
+        if (!normalized) return send({ error: "invalid_request" }, 400);
+        if (
+          suggestionExclusions.some(
+            (item) =>
+              item.keyword
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, " ")
+                .trim()
+                .split(" ")
+                .filter((token) => token.length > 1)
+                .join(" ") === normalized,
+          )
+        ) {
+          return send({ error: "duplicate_name" }, 409);
+        }
+        const entry = {
+          id: crypto.randomUUID(),
+          keyword,
+          created_at: timestamp(),
+          updated_at: timestamp(),
+        };
+        suggestionExclusions.push(entry);
+        return send(entry, 201);
+      }
+    }
+    if (path.startsWith("/v1/finance/suggestion-exclusions/")) {
+      const id = path.slice("/v1/finance/suggestion-exclusions/".length);
+      const index = suggestionExclusions.findIndex((item) => item.id === id);
+      if (index < 0) return send({ error: "not_found" }, 404);
+      if (req.method === "PATCH") {
+        const keyword = String(body.keyword ?? "")
+          .trim()
+          .replace(/\s+/g, " ");
+        if (!keyword.replace(/[^a-zA-Z0-9]/g, "")) return send({ error: "invalid_request" }, 400);
+        suggestionExclusions[index] = {
+          ...suggestionExclusions[index],
+          keyword,
+          updated_at: timestamp(),
+        };
+        return send(suggestionExclusions[index]);
+      }
+      if (req.method === "DELETE") {
+        suggestionExclusions.splice(index, 1);
+        return send({ deleted: true });
+      }
+    }
     if (path === "/v1/finance/goals" && req.method === "GET") {
       const status = url.searchParams.get("status") === "archived" ? "archived" : "active";
       const items = [...goals.values()]

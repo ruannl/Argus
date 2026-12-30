@@ -22,8 +22,9 @@ public sealed record InitializationState(
 public static class SchemaValidator
 {
     private const int MerchantKeyFunctionPrefix = 8;
+    private const int FilteredMerchantKeyFunctionPrefix = 22;
 
-    private const string MerchantKeyFunctionDefinition = """
+    private const string LegacyMerchantKeyFunctionDefinition = """
         CREATE FUNCTION argus_merchant_key(description TEXT) RETURNS TEXT
         LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
             SELECT string_agg(token, ' ' ORDER BY ordinality)
@@ -34,6 +35,25 @@ public static class SchemaValidator
                 WHERE token <> ''
                   AND token !~ '^[0-9]+$'
                   AND token !~ '^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)$'
+                  AND length(token) > 1
+                ORDER BY ordinality
+                LIMIT 2
+            ) AS significant
+        $$;
+        """;
+
+    private const string FilteredMerchantKeyFunctionDefinition = """
+        CREATE FUNCTION argus_merchant_key(description TEXT) RETURNS TEXT
+        LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+            SELECT string_agg(token, ' ' ORDER BY ordinality)
+            FROM (
+                SELECT token, ordinality
+                FROM unnest(regexp_split_to_array(lower(coalesce(description, '')), '[^a-z0-9]+'))
+                     WITH ORDINALITY AS parts(token, ordinality)
+                WHERE token <> ''
+                  AND token !~ '^[0-9]+$'
+                  AND token !~ '^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)$'
+                  AND token !~ '^(account|adjustment|adjustments|app|atm|balance|bank|card|cash|charge|charges|cheque|cr|credit|credits|debit|debits|deposit|deposits|dr|eft|electronic|fee|fees|fixed|for|from|fuel|immediate|instalment|instalments|instant|int|interest|internal|into|merchant|mobile|monthly|on|online|order|overdraft|payment|payments|pos|purchase|purchases|rebate|ref|reference|retail|reversal|savings|scheduled|service|services|shop|statement|store|the|to|transfer|transfers|unpaid|vat|via|with|withdrawal|withdrawals)$'
                   AND length(token) > 1
                 ORDER BY ordinality
                 LIMIT 2
@@ -78,8 +98,10 @@ public static class SchemaValidator
         ["customers.failed_login_count"] = 4,
         ["customers.locked_until"] = 4,
         ["customers.categories_seeded_at"] = 5,
+        ["customers.suggestion_exclusions"] = 22,
         ["financial_accounts.import_version"] = 6,
         ["statement_imports.version"] = 6,
+        ["statement_imports.source_filename"] = 23,
         ["statement_imports.fingerprint_occurrence"] = 6,
         ["statement_imports.duplicate_policy_version"] = 6,
         ["statement_imports.possible_duplicate_count"] = 6,
@@ -95,6 +117,7 @@ public static class SchemaValidator
         ["import_review_rows.suggested_category_id"] = 9,
         ["import_review_rows.selected_category_id"] = 9,
         ["import_review_rows.category_decided"] = 9,
+        ["import_reviews.source_filename"] = 23,
         ["import_review_rows.suggested_tag_evidence"] = 19,
         ["import_review_rows.suggested_category_evidence"] = 19,
         ["import_review_rows.keep_without_description"] = 21,
@@ -416,7 +439,10 @@ public static class SchemaValidator
             {
                 throw new InvalidOperationException("schema drift: argus_merchant_key function is missing");
             }
-            if (!string.Equals(NormalizeFunction(catalog.MerchantKeyFunction), NormalizeFunction(MerchantKeyFunctionDefinition), StringComparison.Ordinal))
+            string expectedFunction = prefix >= FilteredMerchantKeyFunctionPrefix
+                ? FilteredMerchantKeyFunctionDefinition
+                : LegacyMerchantKeyFunctionDefinition;
+            if (!string.Equals(NormalizeFunction(catalog.MerchantKeyFunction), NormalizeFunction(expectedFunction), StringComparison.Ordinal))
             {
                 throw new InvalidOperationException("schema drift: argus_merchant_key function definition changed");
             }

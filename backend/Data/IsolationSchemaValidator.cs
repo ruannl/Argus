@@ -208,7 +208,7 @@ public static class IsolationSchemaValidator
             "isolation drift: runtime customer INSERT columns differ from the contract");
         Require(customerColumns.Where(item => item.CanUpdate).Select(item => item.Column)
                 .OrderBy(name => name, StringComparer.Ordinal)
-                .SequenceEqual(DatabaseIsolationContract.CustomerUpdateColumns.OrderBy(name => name, StringComparer.Ordinal), StringComparer.Ordinal),
+                .SequenceEqual(DatabaseIsolationContract.CustomerUpdateColumnsFor(contractPrefix).OrderBy(name => name, StringComparer.Ordinal), StringComparer.Ordinal),
             "isolation drift: runtime customer UPDATE columns differ from the contract");
 
         string[] sessionUpdateColumns = columnPrivileges
