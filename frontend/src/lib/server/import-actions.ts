@@ -247,7 +247,11 @@ export async function patchImportReviewAction(
         statementOverride,
       );
       if (!result.ok) return failureFrom(result);
-      revalidateWorkspace();
+      // The review route is force-dynamic and the workspace applies the
+      // returned review state in place. Calling revalidatePath here makes
+      // Next.js re-render the entire route after every row change, fetching
+      // five extra backend responses per decision and exhausting the finance
+      // rate-limit budget during a large statement review.
       return { ok: true, message: "Review updated.", review: result.value };
     } catch {
       return failure("unavailable");
@@ -267,7 +271,6 @@ export async function refreshImportReviewAction(
     try {
       const result = await refreshImportReview(token, reviewId, expectedReviewVersion);
       if (!result.ok) return failureFrom(result);
-      revalidateWorkspace();
       return {
         ok: true,
         message: "Duplicates refreshed. Confirm the updated review before committing.",
