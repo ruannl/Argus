@@ -189,6 +189,7 @@ export default async function ReviewPage({
           categories={categories.ok ? categories.value.categories : []}
           categoriesUnavailable={!categories.ok}
           excludedKeywords={excludedKeywords}
+          exclusionsUnavailable={!exclusions.ok}
           sortDirection={sortDirection}
           tags={tags.ok ? tags.value.merchant_tags : []}
         />

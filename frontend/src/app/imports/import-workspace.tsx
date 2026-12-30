@@ -61,7 +61,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   statement_repeat: "This statement was already imported.",
   account_archived: "That financial account is archived. Restore it in Settings.",
   invalid_rows: "Invalid rows must be skipped before committing.",
-  duplicate_decision_required: "Resolve every repeated-row group before committing.",
+  duplicate_decision_required:
+    "Resolve every repeated-row group or uncertain description match before committing.",
   description_decision_required:
     "Rows without a readable description need a keep-without-description decision or must be skipped before committing.",
   no_included_rows: "Include at least one valid row before committing.",
@@ -395,8 +396,9 @@ export default function ImportWorkspace({
                         </h2>
                         <p className="mt-2 max-w-2xl text-sm leading-6 text-muted">
                           Files are processed in memory. Only sanitized, reviewed rows are stored.
-                          The selected file name is shown on this page while you work; it is not
-                          uploaded, stored or logged.
+                          The selected file name is sent with inspect and prepare requests and is
+                          retained with a prepared review and any committed import. It is never
+                          written to logs.
                         </p>
                       </div>
                       <span className="rounded-full border border-line px-3 py-1 text-xs font-semibold text-muted">
@@ -645,6 +647,16 @@ export default function ImportWorkspace({
                             />
                           </label>
                         </div>
+                        {inspect?.detected_source_kind === "fnb_credit_card_pdf" &&
+                        inspect.earliest_transaction_date &&
+                        inspect.latest_transaction_date ? (
+                          <p className="text-xs leading-5 text-muted">
+                            Extracted transaction dates span {inspect.earliest_transaction_date} to{" "}
+                            {inspect.latest_transaction_date}. These dates are shown for context
+                            only and are not proposed as statement coverage; enter the actual
+                            statement coverage dates above.
+                          </p>
+                        ) : null}
 
                         {sourceKind === "generic_csv" ? (
                           <fieldset className="rounded-2xl border border-line bg-page p-4">

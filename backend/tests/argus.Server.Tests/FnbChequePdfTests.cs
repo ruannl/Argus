@@ -1,10 +1,13 @@
 using System.Text;
 using argus.Server.Imports;
+using Xunit.Abstractions;
 
 namespace argus.Server.Tests;
 
-public sealed class FnbChequePdfTests
+public sealed class FnbChequePdfTests(ITestOutputHelper output)
 {
+    private readonly ITestOutputHelper _output = output;
+
     [Fact]
     public void DecemberLikeStatementParsesSeventySevenRowsAndPreservesSyntheticDetail()
     {
@@ -236,10 +239,14 @@ public sealed class FnbChequePdfTests
         string? folder = Environment.GetEnvironmentVariable("ARGUS_PRIVATE_FNB_CHEQUE_PDF_DIR");
         if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
         {
+            _output.WriteLine("NOT RUN: private cheque specimens folder is not available (ARGUS_PRIVATE_FNB_CHEQUE_PDF_DIR).");
             return;
         }
 
         int parsed = 0;
+        bool saw75 = false;
+        bool saw77 = false;
+        bool saw111 = false;
         foreach (string path in Directory.GetFiles(folder, "*.pdf"))
         {
             try
@@ -253,14 +260,15 @@ public sealed class FnbChequePdfTests
                     Assert.Empty(row.ValidationCodes);
                     Assert.Equal(["date", "description", "amount"], row.RawValues.Keys.ToArray());
                 });
-                Assert.Contains(result.Rows.Count, new[] { 75, 77, 111 });
                 if (result.Rows.Count == 75)
                 {
+                    saw75 = true;
                     Assert.Equal(12, result.Rows.Count(row => row.AmountCents > 0));
                     Assert.Equal(63, result.Rows.Count(row => row.AmountCents < 0));
                 }
                 else if (result.Rows.Count == 77)
                 {
+                    saw77 = true;
                     Assert.Equal(5, result.Rows.Count(row => row.AmountCents > 0));
                     Assert.Equal(72, result.Rows.Count(row => row.AmountCents < 0));
                     Assert.Contains(result.Rows, row => row.TransactionDate?.Year == 2025);
@@ -268,13 +276,18 @@ public sealed class FnbChequePdfTests
                     Assert.Contains(result.Rows, row => row.SourcePage == 1);
                     Assert.Contains(result.Rows, row => row.SourcePage == 2);
                 }
-                else
+                else if (result.Rows.Count == 111)
                 {
+                    saw111 = true;
                     Assert.Equal(4, result.Rows.Count(row => row.AmountCents > 0));
                     Assert.Equal(107, result.Rows.Count(row => row.AmountCents < 0));
                     Assert.Contains(result.Rows, row => row.SourcePage == 1);
                     Assert.Contains(result.Rows, row => row.SourcePage == 2);
                     Assert.Contains(result.Rows, row => row.SourcePage == 3);
+                }
+                else
+                {
+                    Assert.Fail("a private cheque-account statement produced an unexpected row count");
                 }
                 Assert.Contains(result.Rows, row => row.Warnings.Contains(ValidationCodes.DescriptionUnavailable));
             }
@@ -284,6 +297,13 @@ public sealed class FnbChequePdfTests
             }
         }
 
-        Assert.True(parsed >= 1, "expected at least one supported private cheque-account statement");
+        Assert.True(saw77, "expected the 77-row private cheque-account specimen");
+        Assert.True(saw111, "expected the 111-row private cheque-account specimen");
+        Assert.True(parsed >= 2, "expected at least two supported private cheque-account statements");
+        _output.WriteLine($"PASS: private cheque aggregate checks passed (75-row specimen present={saw75}, 77-row present={saw77}, 111-row present={saw111}); row-by-row sequence comparison NOT RUN (no authorized expected sequence supplied).");
+        if (!saw75)
+        {
+            _output.WriteLine("NOT RUN: the 11 April-11 May 2026 75-row private cheque specimen was not available.");
+        }
     }
 }

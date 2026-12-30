@@ -3808,4 +3808,277 @@ describe("import review page", () => {
       "/imports",
     );
   });
+
+  it("pauses same-review suggestions and warns when ignored keywords fail to load", async () => {
+    vi.mocked(listSuggestionExclusions).mockResolvedValue({
+      ok: false,
+      kind: "unavailable",
+      message: "unavailable",
+      authRequired: false,
+    } as never);
+    const decided = {
+      ...rows[0],
+      row_id: "row-paused-1",
+      description: "Woolworths groceries",
+      selected_category_id: "cat-groceries",
+      category_decided: true,
+    };
+    const target = {
+      ...rows[0],
+      row_id: "row-paused-2",
+      description: "Woolworths groceries north",
+      selected_category_id: null,
+      category_decided: false,
+      suggested_category_id: null,
+    };
+    vi.mocked(listCategories).mockResolvedValue({
+      ok: true,
+      value: {
+        categories: [
+          {
+            id: "cat-groceries",
+            display_name: "Groceries",
+            kind: "Expense" as const,
+            is_system: false,
+            is_default: false,
+            is_archived: false,
+            transaction_count: 1,
+            created_at: "2024-01-01T00:00:00Z",
+            updated_at: "2024-01-01T00:00:00Z",
+          },
+        ],
+      },
+    });
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: {
+        summary: { ...summary, imported_count: 2 },
+        page: { rows: [decided, target], total: 2, page: 1, page_size: 50 },
+      },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    expect(
+      screen.getByText(/Ignored keywords could not be loaded, so suggestions from similar rows/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Suggested in this import")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Use suggested category Groceries for row 2/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("blocks an uncertain description match and offers include-as-distinct or replace", async () => {
+    const user = userEvent.setup();
+    const ambiguousRow = {
+      ...rows[0],
+      row_id: "row-ambiguous",
+      source_line: 20,
+      source_row_number: 1,
+      raw_values: { date: "09 Mar", description: "Synthetic Readable Now", amount: "-100.00" },
+      transaction_date: "2026-05-01",
+      description: "Synthetic Readable Now",
+      amount: "-100.00",
+      validation_codes: [],
+      warnings: [],
+      duplicate_state: "none",
+      duplicate_reasons: ["near_match", "ambiguous_description_match"],
+      matching_import_ids: [],
+      near_candidates: [
+        {
+          candidate_id: "existing-transaction-id",
+          source: "existing",
+          import_id: "import-id",
+          transaction_date: "2026-05-01",
+          amount: "-100.00",
+          description: "SYNTHCARD 01 May",
+          similarity: 0.2,
+          reasons: ["near_match", "ambiguous_description_match"],
+          existing_description_unavailable: true,
+        },
+      ],
+      near_candidate_total: 1,
+      within_file_group: null,
+      within_file_state: "none",
+      skip: false,
+      override: false,
+      replace_transaction_id: null,
+      suggested_tag_ids: [],
+      selected_tag_ids: [],
+      suggested_category_id: null,
+      selected_category_id: null,
+      category_decided: false,
+    };
+    const ambiguousSummary = {
+      ...summary,
+      source_kind: "fnb_cheque_pdf",
+      total_rows: 1,
+      imported_count: 1,
+      suppressed_count: 0,
+      skipped_count: 0,
+      invalid_unskipped_count: 0,
+      description_decision_count: 0,
+      ambiguous_match_pending_count: 1,
+      within_file_pending_count: 0,
+      possible_duplicate_count: 1,
+      exact_override_count: 0,
+    };
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: {
+        summary: ambiguousSummary,
+        page: { rows: [ambiguousRow], total: 1, page: 1, page_size: 50 },
+      },
+    });
+    vi.mocked(patchImportReviewAction).mockResolvedValue({
+      ok: true,
+      message: "Review updated.",
+      review: {
+        ...ambiguousSummary,
+        version: 4,
+        ambiguous_match_pending_count: 0,
+        suppressed_count: 1,
+        imported_count: 0,
+      },
+    });
+    vi.mocked(queryImportReviewAction).mockResolvedValue({
+      ok: true,
+      review: {
+        summary: {
+          ...ambiguousSummary,
+          version: 4,
+          ambiguous_match_pending_count: 0,
+          suppressed_count: 1,
+          imported_count: 0,
+        },
+        page: {
+          rows: [
+            {
+              ...ambiguousRow,
+              replace_transaction_id: "existing-transaction-id",
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 50,
+        },
+      },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    expect(screen.getByText("Blocks import")).toHaveAttribute(
+      "title",
+      expect.stringContaining("Uncertain description match"),
+    );
+    expect(screen.getByText("Needs match decision")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Commit import" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Include as distinct" })).toBeInTheDocument();
+
+    await openClassification(user, 1);
+    expect(screen.getByText(/Existing description: “SYNTHCARD 01 May”/)).toBeInTheDocument();
+    expect(screen.getByText(/New description: “Synthetic Readable Now”/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Replace existing description" }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Replace existing description" }));
+
+    await waitFor(() =>
+      expect(patchImportReviewAction).toHaveBeenCalledWith(
+        "review-id",
+        3,
+        [
+          {
+            row_id: "row-ambiguous",
+            replace_existing_description: true,
+            replace_transaction_id: "existing-transaction-id",
+          },
+        ],
+        undefined,
+      ),
+    );
+    expect(screen.getByText("Replaces existing description")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Commit import" })).toBeEnabled();
+  });
+
+  it("allows including an uncertain description match as a distinct transaction", async () => {
+    const user = userEvent.setup();
+    const ambiguousRow = {
+      ...rows[0],
+      row_id: "row-ambiguous",
+      duplicate_reasons: ["near_match", "ambiguous_description_match"],
+      near_candidates: [
+        {
+          candidate_id: "existing-transaction-id",
+          source: "existing",
+          import_id: "import-id",
+          transaction_date: "2026-05-01",
+          amount: "-100.00",
+          description: "SYNTHCARD 01 May",
+          similarity: 0.2,
+          reasons: ["near_match", "ambiguous_description_match"],
+          existing_description_unavailable: true,
+        },
+      ],
+      near_candidate_total: 1,
+      skip: false,
+      override: false,
+      replace_transaction_id: null,
+    };
+    const ambiguousSummary = {
+      ...summary,
+      source_kind: "fnb_cheque_pdf",
+      total_rows: 1,
+      imported_count: 1,
+      suppressed_count: 0,
+      skipped_count: 0,
+      invalid_unskipped_count: 0,
+      description_decision_count: 0,
+      ambiguous_match_pending_count: 1,
+      within_file_pending_count: 0,
+      possible_duplicate_count: 1,
+      exact_override_count: 0,
+    };
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: {
+        summary: ambiguousSummary,
+        page: { rows: [ambiguousRow], total: 1, page: 1, page_size: 50 },
+      },
+    });
+    vi.mocked(patchImportReviewAction).mockResolvedValue({
+      ok: true,
+      message: "Review updated.",
+      review: { ...ambiguousSummary, version: 4, ambiguous_match_pending_count: 0 },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Include as distinct" }));
+    await waitFor(() =>
+      expect(patchImportReviewAction).toHaveBeenCalledWith(
+        "review-id",
+        3,
+        [{ row_id: "row-ambiguous", override: true }],
+        undefined,
+      ),
+    );
+    expect(screen.getByRole("button", { name: "Included as distinct" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Commit import" })).toBeEnabled();
+  });
 });

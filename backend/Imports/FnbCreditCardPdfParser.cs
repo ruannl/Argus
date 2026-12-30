@@ -632,7 +632,7 @@ public static class FnbCreditCardPdfParser
         var raw = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             ["date"] = rawDate,
-            ["description"] = display,
+            ["description"] = rawDescription,
             ["amount"] = rawAmount,
             ["flow_column"] = "Straight Facility",
         };
@@ -906,9 +906,16 @@ public static class FnbCreditCardPdfParser
     private static DateOnly ResolveTransactionDate(int day, int month, DateOnly statementDate)
     {
         int year = statementDate.Year;
-        if (month > statementDate.Month || (month == statementDate.Month && day > statementDate.Day))
+        if (month > statementDate.Month)
         {
             year--;
+        }
+        else if (month == statementDate.Month && day > statementDate.Day)
+        {
+            // The row prints no year and the same-month later day could be
+            // either a future date or almost a year old; refuse instead of
+            // guessing a reporting year.
+            throw new StatementRejectedException(ParserReasons.UnsupportedLayout);
         }
         if (year is < 1900 or > 2099)
         {

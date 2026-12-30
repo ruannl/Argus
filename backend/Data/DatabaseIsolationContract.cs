@@ -153,7 +153,12 @@ public static class DatabaseIsolationContract
             ["merchant_tags"] = ["display_name", "normalized_name", "is_archived", "archived_at", "updated_at"],
             ["merchant_aliases"] = ["display_alias", "normalized_alias", "merchant_tag_id", "category_id", "updated_at"],
             ["statement_imports"] = ["is_hidden", "hidden_at", "version", "updated_at"],
-            ["transactions"] = ["category_id", "category_confirmed", "is_hidden_by_user", "version", "updated_at"],
+            ["transactions"] =
+            [
+                "category_id", "category_confirmed", "is_hidden_by_user", "version", "updated_at",
+                "description", "normalized_description", "identity_key", "occurrence_index",
+                "description_unavailable",
+            ],
             ["import_quota_locks"] = ["locked_at"],
             ["import_reviews"] =
             [
@@ -168,7 +173,7 @@ public static class DatabaseIsolationContract
                 "raw_values", "transaction_date", "description", "normalized_description", "amount_cents",
                 "duplicate_state", "duplicate_reasons", "matching_transaction_ids", "matching_import_ids",
                 "near_candidates", "near_candidate_total", "within_file_group", "within_file_state",
-                "skip", "override", "keep_without_description", "suggested_tag_ids", "selected_tag_ids", "suggested_category_id",
+                "skip", "override", "replace_transaction_id", "keep_without_description", "suggested_tag_ids", "selected_tag_ids", "suggested_category_id",
                 "suggested_tag_evidence", "suggested_category_evidence",
                 "selected_category_id", "category_decided", "validation_codes", "warnings", "updated_at",
             ],
@@ -192,6 +197,10 @@ public static class DatabaseIsolationContract
         {
             return SavingsGoalPrefix13UpdateColumns;
         }
+        if (table == "transactions" && prefix <= 23)
+        {
+            return ["category_id", "category_confirmed", "is_hidden_by_user", "version", "updated_at"];
+        }
         if (table == "import_review_rows")
         {
             IEnumerable<string> reviewColumns = RuntimeUpdateColumns["import_review_rows"];
@@ -202,6 +211,10 @@ public static class DatabaseIsolationContract
             if (prefix <= 20)
             {
                 reviewColumns = reviewColumns.Where(column => column is not "keep_without_description");
+            }
+            if (prefix <= 23)
+            {
+                reviewColumns = reviewColumns.Where(column => column is not "replace_transaction_id");
             }
 
             return reviewColumns.ToArray();

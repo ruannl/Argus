@@ -453,7 +453,7 @@ public static class FnbChequePdfParser
         var raw = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             ["date"] = rawDate,
-            ["description"] = display,
+            ["description"] = rawDescription,
             ["amount"] = rawAmount,
         };
         var row = new ParsedStatementRow(

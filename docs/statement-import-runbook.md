@@ -55,24 +55,32 @@ equal the card subtotal sum, and the printed opening/closing balances must equal
 the card and account-level detail reconciliation. Missing transaction pages,
 unexplained lines, malformed dates or amounts and reconciliation mismatches
 refuse as `unsupported_layout` before a review is created. A printed statement
-date resolves each `dd MMM` row to the latest matching date on or before that
-statement date; an unresolvable date refuses the statement. When the customer
-confirms coverage dates, earlier-dated card rows remain valid at their printed
+date resolves each `dd MMM` row: a day/month on or before the statement day/month
+uses the statement year, a month later than the statement month resolves to the
+previous year, and a same-month day later than the statement day is treated as
+ambiguous and refuses as `unsupported_layout` instead of guessing a year. The
+card statement prints no coverage period, so no coverage dates are proposed; the
+capture screen shows the earliest and latest extracted transaction dates as
+read-only context without filling in or substituting for customer-confirmed
+coverage. When the customer confirms coverage dates, earlier-dated card rows remain valid at their printed
 date with a `date_before_coverage` warning in review; the confirmed coverage
 range stored on the import and used by reports is never widened. Later-dated
 rows keep the ordinary `date_outside_period` validation.
 
 Rows with no text in the primary description column are flagged
 `description_unavailable`. Any readable secondary text is preserved, with the
-ordinary `No description` display fallback when none exists. The customer may
-enter an optional description for that transaction; a saved description replaces
-the display and matching text for that row while the original extracted value
-remains in its source values. Such a row cannot be committed until the customer
-enters a description, ticks `Keep without description`, or marks it skipped; the
-server enforces this as `description_decision_required`. Entering a description
-or keeping the row changes only that explicit decision and stores no new source
-metadata; an unacknowledged row is never silently committed. Existing CSV and
-Standard Bank flows keep their existing empty-description warning behavior.
+ordinary `No description` display fallback when none exists. The original source
+value remains in its source values (empty when no text was extracted), so
+clearing an entered description restores the original matching identity; a
+literal `No description` in extracted text remains distinct from an absent
+description. The customer may enter an optional description for that transaction;
+a saved description replaces the display and matching text for that row. Such a
+row cannot be committed until the customer enters a description, ticks
+`Keep without description`, or marks it skipped; the server enforces this as
+`description_decision_required`. Entering a description or keeping the row
+changes only that explicit decision and stores no new source metadata; an
+unacknowledged row is never silently committed. Existing CSV and Standard Bank
+flows keep their existing empty-description warning behavior.
 
 ### FNB Fusion Private Wealth Cheque PDF extraction
 
@@ -106,23 +114,35 @@ compares the extracted credit and debit row counts and exact cent totals with
 the printed `No. Credit Transactions` and `No. Debit Transactions` turnover
 figures. Missing pages, malformed dates or amounts, unexplained table lines,
 turnover mismatches and unsupported layouts refuse as `unsupported_layout`
-before a review is created. No account number, customer name, address, raw
-filename, stamp reference or full verification reference is returned, stored
-or logged.
+before a review is created. No account number, customer name, address, stamp
+reference or full verification reference is returned, stored or logged. The
+separate optional bounded source basename is handled as described under
+privacy below.
 
 Rows with no text in the primary description column are flagged
 `description_unavailable`. Readable secondary text is preserved, with the
-ordinary `No description` display fallback when none exists. The customer may
-enter an optional description for that transaction; a saved description replaces
-the display and matching text for that row while the original extracted value
-remains in its source values. Such a row cannot be committed until the customer
-enters a description, ticks `Keep without description`, or marks it skipped,
-enforced by the same `description_decision_required` guard as the card profile.
+ordinary `No description` display fallback when none exists. The original source
+value remains in its source values (empty when no text was extracted), so
+clearing an entered description restores the original matching identity; a
+literal `No description` in extracted text remains distinct from an absent
+description. The customer may enter an optional description for that transaction;
+a saved description replaces the display and matching text for that row. Such a
+row cannot be committed until the customer enters a description, ticks
+`Keep without description`, or marks it skipped, enforced by the same
+`description_decision_required` guard as the card profile.
 Re-uploading the same file or a matching stamped/unstamped copy suppresses
-already imported occurrences; when an unavailable description leaves a same-date,
-same-amount match uncertain, the row is flagged as a possible duplicate rather
-than silently dropped or duplicated. Distinct repeated rows still require a
-within-file group decision.
+already imported occurrences. The imported transaction retains whether its
+extracted description was unavailable, so a later same-date, same-amount match
+with an unavailable description on either side is flagged as an uncertain match
+even when the first copy had secondary text. Both FNB PDF profiles block commit
+on such a match until the customer chooses to skip the incoming row, import it
+as a distinct transaction, or replace the existing transaction's custom
+description with the readable incoming description. Replacement updates the
+existing transaction description, matching text, source-description uncertainty
+and identity without importing a second transaction and without changing its
+category or tags. Readable near matches remain advisory warnings, distinct
+repeated rows still require a within-file group decision, and other formats keep
+their existing near-match policy.
 
 ### Standard Bank PDF extraction
 
@@ -322,13 +342,14 @@ descriptions, amounts, statement contents, user-defined category or tag names,
 source filenames, or preambles. Authorized inspect, review, and statement responses do
 contain the mapped descriptions and amounts the customer is reviewing; that is
 the product content, not an error or log surface. Audit entries use generated identifiers and counts
-only. The selected file basename is shown client-side on the active Imports page
-while the file is being inspected or prepared and is sent in the prepare options
-as optional `source_filename` metadata (never as the multipart filename, which
-stays `statement.bin`). The server strips path components, validates a 255-rune
-bounded control-character-free basename, stores it on the prepared review, copies
-it to the committed statement, and returns it in import history; it never enters
-logs, audit events, URLs, telemetry, fingerprints or duplicate identity.
+only. The selected file basename is shown on the active Imports page and sent
+as optional `source_filename` metadata with both inspect and prepare requests
+(never as the multipart filename, which stays `statement.bin`). Inspect parses
+request-locally and persists nothing; prepare strips path components, validates
+a 255-rune bounded control-character-free basename, and stores it on the
+prepared review, which is copied to the committed statement and returned in
+import history. It never enters logs, audit events, URLs, telemetry, fingerprints
+or duplicate identity.
 
 ## Review lifecycle
 
@@ -411,7 +432,10 @@ Settings → Ignored keywords rather than a built-in bank list. That section
 lists the built-in words read-only from the backend and refuses an entry made
 only of built-in words so a saved keyword is never a silent no-op. Ignored
 keywords apply to same-review, historical and family suggestion matching only;
-they do not change stored descriptions, aliases or transaction search.
+they do not change stored descriptions, aliases or transaction search. If the
+review page cannot read the customer's ignored keywords, same-review suggestions
+from other rows are paused and a retry notice is shown rather than treating the
+failed list as empty.
 
 Category suggestions use the same alias/history composition but contribute no
 tag. Pattern:
@@ -787,6 +811,13 @@ The production PDF profile adds no route or password field. Private acceptance
 must not print real rows, filenames or diagnostics. The historical PDF NO-GO is
 not relabelled by this implementation; the revision-10 final implementation
 review is separate.
+
+Opt-in private specimen checks run only when `ARGUS_PRIVATE_FNB_CARD_PDF_DIR` or
+`ARGUS_PRIVATE_FNB_CHEQUE_PDF_DIR` points at an authorized private folder. They
+publish only pass/fail and row counts. Row-by-row date/amount sequence comparison
+requires an authorized expected sequence and is marked `NOT RUN` when that
+material or the required specimen is absent; aggregate checks alone do not claim
+sequence accuracy.
 
 `413 file_too_large`; `415 unsupported_format`; `400 invalid_request`,
 `unsupported_encoding`, `unsafe_archive`, `encrypted_pdf`, `text_pdf_required`,

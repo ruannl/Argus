@@ -2451,6 +2451,8 @@ export type ImportInspectResult = {
   previous_imports: ImportPreviousStatement[];
   proposed_start_date: string | null;
   proposed_end_date: string | null;
+  earliest_transaction_date?: string | null;
+  latest_transaction_date?: string | null;
   mapping: Record<string, string>;
   required_confirmations: string[];
   warnings: string[];
@@ -2468,6 +2470,7 @@ export type ImportNearCandidate = {
   description: string;
   similarity: number;
   reasons: string[];
+  existing_description_unavailable?: boolean;
 };
 
 export type ImportReviewRow = {
@@ -2491,6 +2494,7 @@ export type ImportReviewRow = {
   within_file_state: string;
   skip: boolean;
   override: boolean;
+  replace_transaction_id?: string | null;
   keep_without_description?: boolean;
   suggested_tag_ids: string[];
   selected_tag_ids: string[];
@@ -2517,6 +2521,7 @@ export type ImportReviewSummary = {
   skipped_count: number;
   invalid_unskipped_count: number;
   description_decision_count?: number;
+  ambiguous_match_pending_count?: number;
   within_file_pending_count: number;
   possible_duplicate_count: number;
   exact_override_count: number;
@@ -2569,6 +2574,8 @@ export type ImportReviewDecision = {
   override?: boolean;
   keep_without_description?: boolean;
   description?: string;
+  replace_existing_description?: boolean;
+  replace_transaction_id?: string | null;
   within_file_state?: "keep" | "skip";
   within_file_group?: string;
   within_file_action?: "keep_all" | "skip_all";

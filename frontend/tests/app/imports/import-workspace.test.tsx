@@ -241,7 +241,12 @@ describe("import workspace", () => {
     });
 
     expect(screen.getByText("synthetic-account-statement.pdf")).toBeInTheDocument();
-    expect(screen.getByText(/not uploaded, stored or logged/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /sent with inspect and prepare requests and is retained with a prepared review/,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/never written to logs/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Inspect statement" }));
     await waitFor(() => expect(uploads).toHaveLength(1));
@@ -552,6 +557,8 @@ describe("import workspace", () => {
           detected_source_kind: "fnb_credit_card_pdf",
           proposed_start_date: null,
           proposed_end_date: null,
+          earliest_transaction_date: "2026-04-06",
+          latest_transaction_date: "2026-05-06",
           preview: [
             {
               row_id: "preview-row",
@@ -605,6 +612,13 @@ describe("import workspace", () => {
     expect(
       screen.getByText("Enter the statement start and end dates before preparing the review."),
     ).toBeInTheDocument();
+
+    expect(
+      screen.getByText(/Extracted transaction dates span 2026-04-06 to 2026-05-06/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/not proposed as statement coverage/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Statement start date")).toHaveValue("");
+    expect(screen.getByLabelText("Statement end date")).toHaveValue("");
 
     fireEvent.change(screen.getByLabelText("Statement start date"), {
       target: { value: "2026-02-09" },

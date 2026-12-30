@@ -1110,13 +1110,10 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
         }
 
         Guid customerId = authority.CustomerId;
-        await using var scope = await CustomerDbScope.OpenSharedAsync(contextFactory, authority, cancellationToken);
+        await using var scope = await CustomerDbScope.OpenExclusiveAsync(contextFactory, authority, cancellationToken);
         ArgusDbContext context = scope.Context;
         try
         {
-            await context.Database.ExecuteSqlInterpolatedAsync($"""
-                SELECT pg_advisory_xact_lock(hashtextextended({customerId}::text, 0))
-                """, cancellationToken);
             JsonDocument? document = await context.Customers
                 .AsNoTracking()
                 .Where(customer => customer.Id == customerId)
@@ -1161,13 +1158,10 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
         }
 
         Guid customerId = authority.CustomerId;
-        await using var scope = await CustomerDbScope.OpenSharedAsync(contextFactory, authority, cancellationToken);
+        await using var scope = await CustomerDbScope.OpenExclusiveAsync(contextFactory, authority, cancellationToken);
         ArgusDbContext context = scope.Context;
         try
         {
-            await context.Database.ExecuteSqlInterpolatedAsync($"""
-                SELECT pg_advisory_xact_lock(hashtextextended({customerId}::text, 0))
-                """, cancellationToken);
             JsonDocument? document = await context.Customers
                 .AsNoTracking()
                 .Where(customer => customer.Id == customerId)
@@ -1206,11 +1200,8 @@ public sealed class FinanceStore(IDbContextFactory<ArgusDbContext> contextFactor
     public async Task<bool> DeleteSuggestionExclusionAsync(FinanceAuthority authority, Guid id, CancellationToken cancellationToken = default)
     {
         Guid customerId = authority.CustomerId;
-        await using var scope = await CustomerDbScope.OpenSharedAsync(contextFactory, authority, cancellationToken);
+        await using var scope = await CustomerDbScope.OpenExclusiveAsync(contextFactory, authority, cancellationToken);
         ArgusDbContext context = scope.Context;
-        await context.Database.ExecuteSqlInterpolatedAsync($"""
-            SELECT pg_advisory_xact_lock(hashtextextended({customerId}::text, 0))
-            """, cancellationToken);
         JsonDocument? document = await context.Customers
             .AsNoTracking()
             .Where(customer => customer.Id == customerId)

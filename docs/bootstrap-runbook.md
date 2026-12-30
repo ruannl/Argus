@@ -85,6 +85,10 @@ database.
 ## Step 4: verify the installation
 
 ```bash
+cd backend
+dotnet build -c Release -warnaserror
+
+cd ..
 node scripts/run-backend-tests.mjs
 
 cd frontend

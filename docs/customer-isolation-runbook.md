@@ -166,6 +166,15 @@ through customer-scoped stores; it carries no protected-table RLS policy of its
 own. Migration 0022 also replaces `argus_merchant_key` and regenerates the
 stored `transactions.merchant_key` generated column and its index.
 
+The prefix-24 description-ambiguity work adds non-null
+`transactions.description_unavailable` (default false, backfilled for blank FNB
+PDF fallback rows) and nullable `import_review_rows.replace_transaction_id`. It
+grants the runtime `UPDATE` on the transaction description, normalized
+description, identity, occurrence and description-unavailable columns needed for
+an explicit customer-approved replacement of an existing transaction's custom
+description, plus `replace_transaction_id` on review rows. The transaction
+attributes remain protected by the same customer RLS policy.
+
 Two no-argument owner-owned `SECURITY DEFINER` functions perform the existing
 cleanup duties:
 

@@ -1,10 +1,13 @@
 using System.Text;
 using argus.Server.Imports;
+using Xunit.Abstractions;
 
 namespace argus.Server.Tests;
 
-public sealed class FnbCreditCardPdfTests
+public sealed class FnbCreditCardPdfTests(ITestOutputHelper output)
 {
+    private readonly ITestOutputHelper _output = output;
+
     [Fact]
     public void AprilLikeStatementParsesThirteenRowsAndPreservesSyntheticDetail()
     {
@@ -130,6 +133,45 @@ public sealed class FnbCreditCardPdfTests
         Assert.Equal(new DateOnly(2027, 1, 5), result.Rows.Single(row => row.AmountCents == -500).TransactionDate);
     }
 
+    [Fact]
+    public void SameMonthLaterDayIsRefusedRatherThanGuessingTheYear()
+    {
+        var spec = new FnbCreditCardPdfFixture.FnbCardStatementSpec(
+            new DateOnly(2026, 5, 7),
+            new DateOnly(2026, 6, 1),
+            100_000,
+            [new FnbCreditCardPdfFixture.FnbCardGroupSpec("4000 00** **** 0001",
+            [
+                new FnbCreditCardPdfFixture.FnbCardRowSpec("08 May", "Synthetic Same Month", null, -1_000),
+            ])],
+            []);
+
+        var exception = Assert.Throws<StatementRejectedException>(() =>
+            FnbCreditCardPdfParser.Parse(FnbCreditCardPdfFixture.Build(spec), null, null));
+
+        Assert.Equal(ParserReasons.UnsupportedLayout, exception.Reason);
+    }
+
+    [Fact]
+    public void MonthAfterStatementMonthStillResolvesToPreviousYearCrossYear()
+    {
+        var spec = new FnbCreditCardPdfFixture.FnbCardStatementSpec(
+            new DateOnly(2026, 1, 7),
+            new DateOnly(2026, 2, 1),
+            100_000,
+            [new FnbCreditCardPdfFixture.FnbCardGroupSpec("4000 00** **** 0001",
+            [
+                new FnbCreditCardPdfFixture.FnbCardRowSpec("15 Dec", "Synthetic Old", null, -1_000),
+                new FnbCreditCardPdfFixture.FnbCardRowSpec("02 Jan", "Synthetic New", null, -2_000),
+            ])],
+            []);
+
+        ParsedStatement result = FnbCreditCardPdfParser.Parse(FnbCreditCardPdfFixture.Build(spec), null, null);
+
+        Assert.Equal(new DateOnly(2025, 12, 15), result.Rows.Single(row => row.AmountCents == -1_000).TransactionDate);
+        Assert.Equal(new DateOnly(2026, 1, 2), result.Rows.Single(row => row.AmountCents == -2_000).TransactionDate);
+    }
+
     [Theory]
     [InlineData("budget-summary", ParserReasons.BudgetFacilityUnsupported)]
     [InlineData("budget-row", ParserReasons.BudgetFacilityUnsupported)]
@@ -216,10 +258,13 @@ public sealed class FnbCreditCardPdfTests
         string? folder = Environment.GetEnvironmentVariable("ARGUS_PRIVATE_FNB_CARD_PDF_DIR");
         if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
         {
+            _output.WriteLine("NOT RUN: private credit-card specimens folder is not available (ARGUS_PRIVATE_FNB_CARD_PDF_DIR).");
             return;
         }
 
         int parsed = 0;
+        bool sawAprilLike = false;
+        bool sawMayLike = false;
         foreach (string path in Directory.GetFiles(folder, "*.pdf"))
         {
             try
@@ -232,16 +277,21 @@ public sealed class FnbCreditCardPdfTests
                     Assert.NotNull(row.AmountCents);
                     Assert.Empty(row.ValidationCodes);
                 });
-                Assert.Contains(result.Rows.Count, new[] { 13, 29 });
                 if (result.Rows.Count == 13)
                 {
+                    sawAprilLike = true;
                     Assert.Equal(9, result.Rows.Count(row => row.AmountCents < 0));
                     Assert.Equal(4, result.Rows.Count(row => row.AmountCents > 0));
                 }
-                else
+                else if (result.Rows.Count == 29)
                 {
+                    sawMayLike = true;
                     Assert.Equal(28, result.Rows.Count(row => row.AmountCents < 0));
                     Assert.Equal(1, result.Rows.Count(row => row.AmountCents > 0));
+                }
+                else
+                {
+                    Assert.Fail("a private credit-card statement produced an unexpected row count");
                 }
             }
             catch (StatementRejectedException)
@@ -250,6 +300,9 @@ public sealed class FnbCreditCardPdfTests
             }
         }
 
+        Assert.True(sawAprilLike, "expected the 13-row private credit-card specimen");
+        Assert.True(sawMayLike, "expected the 29-row private credit-card specimen");
         Assert.True(parsed >= 2, "expected at least the two supported private credit-card statements");
+        _output.WriteLine("PASS: private credit-card aggregate checks passed for the 13-row and 29-row specimens; row-by-row sequence comparison NOT RUN (no authorized expected sequence supplied).");
     }
 }

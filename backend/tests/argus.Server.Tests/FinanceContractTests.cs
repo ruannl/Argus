@@ -884,6 +884,33 @@ public sealed class FinanceContractTests(KitFactory factory) : ApiTestBase(facto
     }
 
     [Fact]
+    public async Task ConcurrentSuggestionExclusionAddsAndEditsSerializeWithoutDeadlock()
+    {
+        var (session, _) = await NewCustomerAsync();
+        const string exclusionsPath = "/v1/finance/suggestion-exclusions";
+
+        var added = await Task.WhenAll(
+            SendAsync(Post(exclusionsPath, Json(new { keyword = "concurrent alpha" }), session: session)),
+            SendAsync(Post(exclusionsPath, Json(new { keyword = "concurrent beta" }), session: session)));
+        Assert.All(added, response => Assert.Equal(HttpStatusCode.Created, response.StatusCode));
+        var addedBodies = await Task.WhenAll(added.Select(BodyAsync));
+        Guid firstId = addedBodies[0].GetProperty("id").GetGuid();
+        Guid secondId = addedBodies[1].GetProperty("id").GetGuid();
+
+        var edited = await Task.WhenAll(
+            SendAsync(Patch($"{exclusionsPath}/{firstId}", Json(new { keyword = "concurrent alpha edited" }), session: session)),
+            SendAsync(Patch($"{exclusionsPath}/{secondId}", Json(new { keyword = "concurrent beta edited" }), session: session)));
+        Assert.All(edited, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+
+        var listed = await BodyAsync(await SendAsync(Get(exclusionsPath, session: session)));
+        Assert.Equal(
+            ["concurrent alpha edited", "concurrent beta edited"],
+            listed.GetProperty("suggestion_exclusions").EnumerateArray()
+                .Select(item => item.GetProperty("keyword").GetString()!)
+                .ToArray());
+    }
+
+    [Fact]
     public async Task SuggestionExclusionsAreCappedPerCustomer()
     {
         var (session, customerId) = await NewCustomerAsync();

@@ -790,6 +790,10 @@ namespace argus.Server.Data.Migrations
                         .HasColumnType("jsonb")
                         .HasColumnName("raw_values");
 
+                    b.Property<Guid?>("ReplaceTransactionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("replace_transaction_id");
+
                     b.Property<Guid>("ReviewId")
                         .HasColumnType("uuid")
                         .HasColumnName("review_id");
@@ -1485,6 +1489,12 @@ namespace argus.Server.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("description");
+
+                    b.Property<bool>("DescriptionUnavailable")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("description_unavailable");
 
                     b.Property<Guid>("FinancialAccountId")
                         .HasColumnType("uuid")

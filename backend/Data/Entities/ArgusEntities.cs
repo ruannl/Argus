@@ -170,6 +170,7 @@ public sealed class Transaction
     public string? SourceIdValue { get; set; }
     public string? MerchantKey { get; set; }
     public bool CategoryConfirmed { get; set; }
+    public bool DescriptionUnavailable { get; set; }
 }
 
 public sealed class TransactionMerchantTag
@@ -244,6 +245,7 @@ public sealed class ImportReviewRow
     public string WithinFileState { get; set; } = "none";
     public bool Skip { get; set; }
     public bool Override { get; set; }
+    public Guid? ReplaceTransactionId { get; set; }
     public bool KeepWithoutDescription { get; set; }
     public JsonDocument SuggestedTagIds { get; set; } = JsonDocument.Parse("[]");
     public JsonDocument SuggestedTagEvidence { get; set; } = JsonDocument.Parse("{}");

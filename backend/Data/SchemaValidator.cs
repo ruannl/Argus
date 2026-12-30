@@ -113,6 +113,7 @@ public static class SchemaValidator
         ["transactions.source_id_value"] = 6,
         ["transactions.merchant_key"] = 8,
         ["transactions.category_confirmed"] = 10,
+        ["transactions.description_unavailable"] = 24,
         ["transaction_merchant_tags.customer_id"] = 6,
         ["import_review_rows.suggested_category_id"] = 9,
         ["import_review_rows.selected_category_id"] = 9,
@@ -121,6 +122,7 @@ public static class SchemaValidator
         ["import_review_rows.suggested_tag_evidence"] = 19,
         ["import_review_rows.suggested_category_evidence"] = 19,
         ["import_review_rows.keep_without_description"] = 21,
+        ["import_review_rows.replace_transaction_id"] = 24,
     };
 
     private static readonly Dictionary<string, int> _indexPrefixes = new(StringComparer.Ordinal)

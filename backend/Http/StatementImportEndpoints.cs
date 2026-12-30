@@ -150,6 +150,16 @@ public sealed class StatementImportApi(FinanceGuard guard,
 
             var result = await StatementParser.InspectAsync(multipart.FileBytes, sourceKind, options.ParserConfig, start, end, pdfRunner, parserAdmission, cancellationToken);
             var previousImports = await store.ListPreviousStatementsAsync(authority!, options.FinancialAccountId.Value, result.SourceType, PreviousImportLimit, cancellationToken);
+            DateOnly[] datedRows = result.Rows
+                .Where(row => row.TransactionDate is not null)
+                .Select(row => row.TransactionDate!.Value)
+                .ToArray();
+            string? earliestTransactionDate = datedRows.Length == 0
+                ? null
+                : datedRows.Min().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            string? latestTransactionDate = datedRows.Length == 0
+                ? null
+                : datedRows.Max().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             context.Features.Get<BackendObservation>()?.Import(ImportMilestone.Inspected);
 
             return Results.Json(new
@@ -165,6 +175,8 @@ public sealed class StatementImportApi(FinanceGuard guard,
                 previous_imports = previousImports.Select(PreviousImportResponse.From).ToArray(),
                 proposed_start_date = DateString(result.ProposedStartDate),
                 proposed_end_date = DateString(result.ProposedEndDate),
+                earliest_transaction_date = earliestTransactionDate,
+                latest_transaction_date = latestTransactionDate,
                 mapping = result.MappingSuggestions,
                 required_confirmations = result.RequiredConfirmations,
                 warnings = result.Warnings,
@@ -395,7 +407,9 @@ public sealed class StatementImportApi(FinanceGuard guard,
                     hasSelectedCategory,
                     resetCategory,
                     decision.KeepWithoutDescription,
-                    decision.Description));
+                    decision.Description,
+                    decision.ReplaceExistingDescription,
+                    decision.ReplaceTransactionId));
             }
 
             var summary = await store.PatchReviewAsync(authority!, id.Value, parsed.Value.ExpectedReviewVersion.Value, decisions, parsed.Value.StatementOverride, cancellationToken);
@@ -652,6 +666,8 @@ public sealed record ReviewDecisionRequest(Guid? RowId,
                                            bool? Override,
                                            bool? KeepWithoutDescription,
                                            string? Description,
+                                           bool? ReplaceExistingDescription,
+                                           Guid? ReplaceTransactionId,
                                            string? WithinFileState,
                                            string? WithinFileGroup,
                                            string? WithinFileAction,
@@ -727,6 +743,7 @@ public sealed record ReviewSummaryResponse(Guid Id,
                                            int SkippedCount,
                                            int InvalidUnskippedCount,
                                            int DescriptionDecisionCount,
+                                           int AmbiguousMatchPendingCount,
                                            int WithinFilePendingCount,
                                            int PossibleDuplicateCount,
                                            int ExactOverrideCount,
@@ -751,6 +768,7 @@ public sealed record ReviewSummaryResponse(Guid Id,
         record.SkippedCount,
         record.InvalidUnskippedCount,
         record.DescriptionDecisionCount,
+        record.AmbiguousMatchPendingCount,
         record.WithinFilePendingCount,
         record.PossibleDuplicateCount,
         record.ExactOverrideCount,
@@ -792,6 +810,7 @@ public sealed record ReviewRowResponse(Guid RowId,
                                        string WithinFileState,
                                        bool Skip,
                                        bool Override,
+                                       Guid? ReplaceTransactionId,
                                        bool KeepWithoutDescription,
                                        Guid[] SuggestedTagIds,
                                        Guid[] SelectedTagIds,
@@ -822,6 +841,7 @@ public sealed record ReviewRowResponse(Guid RowId,
         row.WithinFileState,
         row.Skip,
         row.Override,
+        row.ReplaceTransactionId,
         row.KeepWithoutDescription,
         row.SuggestedTagIds.ToArray(),
         row.SelectedTagIds.ToArray(),
@@ -839,7 +859,8 @@ public sealed record NearCandidateResponse(string CandidateId,
                                            string Amount,
                                            string Description,
                                            double Similarity,
-                                           string[] Reasons)
+                                           string[] Reasons,
+                                           bool ExistingDescriptionUnavailable)
 {
     public static NearCandidateResponse From(ImportNearCandidateRecord record) => new(
         record.CandidateId,
@@ -849,7 +870,8 @@ public sealed record NearCandidateResponse(string CandidateId,
         record.Amount,
         record.Description,
         record.Similarity,
-        record.Reasons.ToArray());
+        record.Reasons.ToArray(),
+        record.ExistingDescriptionUnavailable);
 }
 
 public sealed record OpenReviewResponse(Guid Id,

@@ -102,7 +102,8 @@ const ERROR_MESSAGES: Record<ImportErrorKind, string> = {
   no_included_rows:
     "Nothing is included. Skip invalid rows only after including at least one valid row.",
   invalid_rows: "Invalid rows must be marked as skipped before committing.",
-  duplicate_decision_required: "Resolve every repeated-row group before committing.",
+  duplicate_decision_required:
+    "Resolve every repeated-row group or uncertain description match before committing.",
   description_decision_required:
     "Rows without a readable description need a keep-without-description decision or must be skipped before committing.",
   rate_limited: "Too many import requests. Try again in a few minutes.",
