@@ -50,7 +50,8 @@ public sealed class OperationalHealthStartupTests : IAsyncLifetime
         }
 
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        await PersistenceTestSupport.DropSchemaAsync(databaseUrl, Schema);
+        await using NpgsqlConnection admin = await DisposableTestCluster.OpenVerifiedAdminAsync(databaseUrl);
+        await PersistenceTestSupport.ExecuteAsync(admin, $"DROP SCHEMA IF EXISTS {Schema} CASCADE");
     }
 
     [Fact]

@@ -126,9 +126,9 @@ health_exits=$(docker inspect --format '{{range .State.Health.Log}}{{.ExitCode}}
 [[ ! $health_exits =~ (^|[[:space:]])0([[:space:]]|$) ]] ||
   fail 'negative control previously passed a health probe'
 docker logs "$before" >"$scratch/before.log" 2>&1
-grep -Fq 'schema_migrations and data_migrations must exist after initialization' "$scratch/before.log" ||
-  fail 'unmigrated start did not reject the missing migration ledgers'
-printf 'Unmigrated start: image=%s exit=%s running/health=%s; missing migration ledgers\n' "$image" "$result" "$state"
+grep -Fq 'database baseline is missing; initialize a verified empty database' "$scratch/before.log" ||
+  fail 'unmigrated start did not reject the missing database baseline'
+printf 'Unmigrated start: image=%s exit=%s running/health=%s; missing database baseline\n' "$image" "$result" "$state"
 
 ARGUS_DATABASE_URL="postgres://$migrator:$migrator_password@127.0.0.1:$port/$db_name?sslmode=disable" \
   docker run -d --name "$migration" --label "$label" --network host -e ARGUS_DATABASE_URL "$image" migrate >/dev/null

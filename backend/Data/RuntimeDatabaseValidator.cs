@@ -1,32 +1,44 @@
+using System.Data;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+
 namespace argus.Server.Data;
 
 /// <summary>
-/// Read-only startup validation for the normal web host. It never migrates,
-/// backfills or opens an owner session; it rejects pending history, schema
-/// drift, missing RLS or a privileged runtime identity before routes and
-/// hosted services start.
+/// Read-only startup validation for the normal web host. It never opens an
+/// owner session or changes schema, rows or privileges.
 /// </summary>
 public static class RuntimeDatabaseValidator
 {
-    public static async Task ValidateAsync(string databaseUrl, CancellationToken cancellationToken = default)
+    public static Task ValidateAsync(string databaseUrl, CancellationToken cancellationToken = default) =>
+        ValidateExistingAsync(databaseUrl, DatabaseIdentity.Runtime, cancellationToken);
+
+    internal static async Task ValidateExistingAsync(string databaseUrl,
+                                                     DatabaseIdentity identity,
+                                                     CancellationToken cancellationToken)
     {
-        var options = PersistenceOptions.Build(databaseUrl);
-        await using var context = new ArgusDbContext(options);
-        InitializationState state = await SchemaValidator.ValidateAsync(context, requireLedgers: true, cancellationToken);
-        if (!state.CanonicalMarkerPresent)
+        await InspectAsync(databaseUrl, identity, allowEmpty: false, cancellationToken);
+    }
+
+    internal static Task<bool> InspectBootstrapAsync(string databaseUrl, CancellationToken cancellationToken) =>
+        InspectAsync(databaseUrl, DatabaseIdentity.Maintenance, allowEmpty: true, cancellationToken);
+
+    private static async Task<bool> InspectAsync(string databaseUrl,
+                                                 DatabaseIdentity identity,
+                                                 bool allowEmpty,
+                                                 CancellationToken cancellationToken)
+    {
+        await using ArgusDbContext context = new(PersistenceOptions.Build(databaseUrl, initializer: true));
+        await context.Database.OpenConnectionAsync(cancellationToken);
+        await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        await context.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", cancellationToken);
+        bool complete = await BaselineTargetAdmission.ClassifyAsync(
+            context, PersistenceOptions.ApplicationSchema(databaseUrl), MigrationCatalog.EfIds, identity, allowEmpty, cancellationToken);
+        if (complete)
         {
-            throw new InvalidOperationException("database startup refused: canonical backfill is not complete");
-        }
-        if (state.EffectivePrefix < MigrationCatalog.LatestPrefix)
-        {
-            throw new InvalidOperationException(
-                $"database startup refused: schema prefix {state.EffectivePrefix} is not the latest supported prefix {MigrationCatalog.LatestPrefix}; run the maintenance migrate first");
+            await SchemaValidator.ValidateBaselineCatalogAsync(context, cancellationToken);
         }
 
-        await IsolationSchemaValidator.ValidateAsync(
-            context,
-            requireRuntimeLogin: true,
-            contractPrefix: state.EffectivePrefix,
-            cancellationToken: cancellationToken);
+        return complete;
     }
 }

@@ -3,9 +3,8 @@ using Microsoft.EntityFrameworkCore;
 namespace argus.Server.Data;
 
 /// <summary>
-/// The only production schema/data apply entry. The asynchronous path serves
-/// normal startup and the explicit seed command; the synchronous path serves
-/// the internal migration-only command. Both execute the same ordered protocol.
+/// The only production schema apply entry. Read-only admission precedes EF
+/// on the same physical connection and under the same advisory lock.
 /// </summary>
 public sealed class InitializationCoordinator(string databaseUrl, IInitializationFaultInjector faultInjector)
 {
@@ -20,30 +19,34 @@ public sealed class InitializationCoordinator(string databaseUrl, IInitializatio
         {
             lease = await InitializationLease.AcquireAsync(databaseUrl, faultInjector, cancellationToken);
 
-            await SchemaValidator.ValidateAsync(lease.Context, requireLedgers: false, cancellationToken);
-
-            lease.TransactionInterceptor.BarriersEnabled = true;
-            try
-            {
-                await lease.Context.Database.MigrateAsync(cancellationToken);
-            }
-            finally
-            {
-                lease.TransactionInterceptor.BarriersEnabled = false;
-            }
-
-            if (lease.PhysicalConnectionClosed)
-            {
-                throw new InvalidOperationException("initialization physical session closed during migration");
-            }
-
-            await SchemaValidator.ValidateAsync(lease.Context, requireLedgers: true, cancellationToken);
             await RequireLockAsync(lease, cancellationToken);
+            string schema = PersistenceOptions.ApplicationSchema(databaseUrl);
+            bool complete = await BaselineTargetAdmission.ClassifyAsync(
+                lease.Context, schema, MigrationCatalog.EfIds, DatabaseIdentity.Maintenance, allowInstall: true, cancellationToken);
+            if (!lease.Context.Database.GetMigrations().SequenceEqual(MigrationCatalog.EfIds, StringComparer.Ordinal))
+            {
+                throw new BaselineAdmissionException(BaselineTargetAdmission.InvalidHistory);
+            }
 
-            await faultInjector.BeforeBackfillAsync(cancellationToken);
-            await DataBackfills.RunAsync(lease.Context, faultInjector, cancellationToken);
+            if (!complete)
+            {
+                await RequireLockAsync(lease, cancellationToken);
+                lease.TransactionInterceptor.Enabled = true;
+                try
+                {
+                    await lease.Context.Database.MigrateAsync(cancellationToken);
+                }
+                finally
+                {
+                    lease.TransactionInterceptor.Enabled = false;
+                }
 
-            await SchemaValidator.ValidateAsync(lease.Context, requireLedgers: true, cancellationToken);
+                await RequireLockAsync(lease, cancellationToken);
+                await BaselineTargetAdmission.ClassifyAsync(
+                    lease.Context, schema, MigrationCatalog.EfIds, DatabaseIdentity.Maintenance, allowInstall: false, cancellationToken);
+            }
+
+            await SchemaValidator.ValidateBaselineCatalogAsync(lease.Context, cancellationToken);
             await RequireLockAsync(lease, cancellationToken);
         }
         catch (Exception exception)
@@ -70,6 +73,11 @@ public sealed class InitializationCoordinator(string databaseUrl, IInitializatio
 
     private static async Task RequireLockAsync(InitializationLease lease, CancellationToken cancellationToken)
     {
+        if (lease.PhysicalConnectionClosed)
+        {
+            throw new InvalidOperationException("initialization PostgreSQL session closed during the lease");
+        }
+
         if (!await lease.IsLockHeldAsync(cancellationToken))
         {
             throw new InvalidOperationException("initialization advisory lock is no longer held by the initializer session");

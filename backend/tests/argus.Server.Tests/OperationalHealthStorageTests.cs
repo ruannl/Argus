@@ -389,8 +389,9 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
     [Fact]
     public async Task LiveProvisionerAndInstallerCreateOnlyTheEmptyOwnedSchema()
     {
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        await DatabaseRoleFixture.EnsureAsync(databaseUrl);
+        string clusterUrl = TestEnvironment.RequireTestDatabaseUrl();
+        string database = "oh_provision_" + Guid.NewGuid().ToString("N");
+        string databaseUrl = new UriBuilder(clusterUrl) { Path = database }.Uri.ToString();
         string? container = Environment.GetEnvironmentVariable("ARGUS_TEST_CLUSTER_NAME");
         string? clusterId = Environment.GetEnvironmentVariable("ARGUS_TEST_CLUSTER_ID");
         Assert.False(string.IsNullOrEmpty(container));
@@ -403,9 +404,13 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
             repoRoot = parent.FullName;
         }
 
-        await PersistenceTestSupport.DropSchemaAsync(databaseUrl, OperationalHealthNames.Schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(clusterUrl, database, usePublicSchema: true);
         try
         {
+            await PersistenceTestSupport.RunCoordinatorAsync(databaseUrl);
+            await using NpgsqlConnection admin = await PersistenceTestSupport.OpenSchemaConnectionAsync(databaseUrl);
+            async Task<long> ReadAsync(string sql) => Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(admin, sql));
+
             ProcessStartInfo start = new("node", "scripts/provision-operational-health-schema.mjs")
             {
                 WorkingDirectory = repoRoot,
@@ -413,7 +418,7 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
                 RedirectStandardError = true,
             };
             start.Environment["ARGUS_ADMIN_DATABASE_URL"] = databaseUrl;
-            start.Environment["ARGUS_OPERATIONAL_HEALTH_DATABASE"] = "argus_test";
+            start.Environment["ARGUS_OPERATIONAL_HEALTH_DATABASE"] = database;
             start.Environment["ARGUS_DOCKER_CONTAINER"] = container;
             start.Environment["ARGUS_OPERATIONAL_HEALTH_SCHEMA"] = OperationalHealthNames.Schema;
             start.Environment["ARGUS_OPERATIONAL_HEALTH_CLUSTER_NAME"] = container;
@@ -437,22 +442,22 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
                 SELECT hashtextextended(concat(d.datacl::text, n.nspacl::text), 0)
                   FROM pg_database d, pg_namespace n WHERE d.datname = current_database() AND n.nspname = 'public'
                 """;
-            long before = await ScalarOwnerAsync(grants);
+            long before = await ReadAsync(grants);
             string schema = OperationalHealthNames.Schema;
             start.Environment["ARGUS_OPERATIONAL_HEALTH_CLUSTER_ID"] = "0";
             Assert.False(await ProvisionAsync());
-            Assert.Equal(0, await ScalarOwnerAsync($"SELECT count(*) FROM pg_namespace WHERE nspname = '{schema}'"));
+            Assert.Equal(0, await ReadAsync($"SELECT count(*) FROM pg_namespace WHERE nspname = '{schema}'"));
             start.Environment["ARGUS_OPERATIONAL_HEALTH_CLUSTER_ID"] = clusterId;
-            await ExecuteAdminSqlAsync($"CREATE SCHEMA {schema}");
+            await PersistenceTestSupport.ExecuteAsync(admin, $"CREATE SCHEMA {schema}");
             Assert.False(await ProvisionAsync());
-            Assert.Equal(1, await ScalarOwnerAsync($"SELECT count(*) FROM pg_namespace WHERE nspname = '{schema}' AND nspowner <> current_user::regrole"));
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            Assert.Equal(1, await ReadAsync($"SELECT count(*) FROM pg_namespace WHERE nspname = '{schema}' AND nspowner = current_user::regrole"));
+            await PersistenceTestSupport.ExecuteAsync(admin, $"DROP SCHEMA {schema}");
             Assert.True(await ProvisionAsync());
             Assert.True(await ProvisionAsync());
-            Assert.Equal(0, await ScalarOwnerAsync($"SELECT count(*) FROM pg_class WHERE relnamespace = '{schema}'::regnamespace"));
-            Assert.Equal(0, await ScalarOwnerAsync($"SELECT count(*) FROM pg_proc WHERE pronamespace = '{schema}'::regnamespace"));
-            Assert.Equal(before, await ScalarOwnerAsync(grants));
-            Assert.Equal(0, await ScalarOwnerAsync("""
+            Assert.Equal(0, await ReadAsync($"SELECT count(*) FROM pg_class WHERE relnamespace = '{schema}'::regnamespace"));
+            Assert.Equal(0, await ReadAsync($"SELECT count(*) FROM pg_proc WHERE pronamespace = '{schema}'::regnamespace"));
+            Assert.Equal(before, await ReadAsync(grants));
+            Assert.Equal(0, await ReadAsync("""
                 SELECT count(*) FROM pg_roles WHERE rolname IN ('argus_owner','argus_migrator','argus_runtime')
                   AND has_database_privilege(oid, current_database(), 'CREATE')
                 """));
@@ -466,21 +471,21 @@ public sealed class OperationalHealthStorageTests : OperationalHealthTestBase
                 Deployment);
             OperationalHealthStore live = new(maintenanceUrl, schema, Deployment);
             Assert.Equal(Deployment, await live.ReadDeploymentAsync());
-            Assert.Equal(before, await ScalarOwnerAsync(grants));
+            Assert.Equal(before, await ReadAsync(grants));
 
             await MaintenanceProgram.ValidateMaintenanceRoleAsync(maintenanceUrl);
             MaintenanceSettings settings = new() { DatabaseUrl = maintenanceUrl, OperationalHealthDeployment = Deployment };
-            await ExecuteOwnerSqlAsync($"""
+            await PersistenceTestSupport.ExecuteAsync(admin, $"""
                 INSERT INTO {schema}.clock_state (fence, incident, incident_at)
                 VALUES (clock_timestamp() - interval '1 second', true, clock_timestamp() + interval '8 days');
                 """);
             Assert.Equal(0, await OperationalHealthMaintenance.RunAsync(["operational-health", "resume-clock"], settings));
-            Assert.Equal(1, await ScalarAsync($"SELECT count(*) FROM {schema}.clock_state WHERE NOT incident AND coverage_floor = fence"));
+            Assert.Equal(1, await ReadAsync($"SELECT count(*) FROM {schema}.clock_state WHERE NOT incident AND coverage_floor = fence"));
             Assert.Equal(0, await OperationalHealthMaintenance.RunAsync(["operational-health", "reap", "1"], settings));
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, OperationalHealthNames.Schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(clusterUrl, database);
         }
     }
 

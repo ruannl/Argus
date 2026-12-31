@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using argus.Server.Configuration;
+using argus.Server.Data;
 
 namespace argus.Server.OperationalHealth;
 
@@ -15,18 +16,30 @@ public static class OperationalHealthMaintenance
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
     };
 
+    internal static bool ValidArguments(string[] args) =>
+        args.Length >= 2 && args[0] == "operational-health" &&
+        args[1] switch
+        {
+            "install" or "resume-clock" => args.Length == 2,
+            "apply-inventory" => args.Length == 6,
+            "reserve-launch" => args.Length == 4,
+            "reap" => args.Length == 2 || (args.Length == 3 && int.TryParse(args[2], out _)),
+            _ => false,
+        };
+
     public static async Task<int> RunAsync(string[] args,
                                            MaintenanceSettings settings,
                                            CancellationToken cancellationToken = default)
     {
-        int index = Array.FindIndex(args, argument => string.Equals(argument, "operational-health", StringComparison.Ordinal));
-        if (index < 0 || index + 1 >= args.Length)
+        if (!ValidArguments(args))
         {
             Console.Error.WriteLine("usage: operational-health <install|apply-inventory|reserve-launch|reap|resume-clock>");
             return 1;
         }
 
-        string command = args[index + 1];
+        await RuntimeDatabaseValidator.ValidateExistingAsync(settings.DatabaseUrl, DatabaseIdentity.Maintenance, cancellationToken);
+        const int index = 0;
+        string command = args[1];
         string schema = OperationalHealthNames.Schema;
         if (!string.IsNullOrEmpty(settings.OperationalHealthSchema)
             && !string.Equals(settings.OperationalHealthSchema, schema, StringComparison.Ordinal))

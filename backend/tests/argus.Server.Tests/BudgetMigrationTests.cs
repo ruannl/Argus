@@ -6,12 +6,12 @@ namespace argus.Server.Tests;
 public sealed class BudgetMigrationTests
 {
     [Fact]
-    public async Task FreshSchemaHasPrefix15PlanTablesAndLeastPrivilegeGrants()
+    public async Task FreshSchemaHasPlanTablesAndLeastPrivilegeGrants()
     {
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schema = "budget_fresh_" + Guid.NewGuid().ToString("N");
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
@@ -131,91 +131,7 @@ public sealed class BudgetMigrationTests
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task Prefix14UpgradeAddsEmptyPlanAndGroupTablesAndPreservesExistingData()
-    {
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schema = "budget_upgrade_" + Guid.NewGuid().ToString("N");
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            string ownerUrl = DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema);
-            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.SavingsGoalLedgerEfId);
-            await PersistenceTestSupport.SeedRepresentativeRowsAsync(schemaUrl);
-
-            Guid customerId = Guid.NewGuid();
-            Guid goalId = Guid.NewGuid();
-            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
-            {
-                await PersistenceTestSupport.ExecuteAsync(connection, $"""
-                    INSERT INTO customers (id, canonical_email, password_hash, email_verified_at, subscriber_activated_at, created_at, updated_at)
-                    VALUES ('{customerId}', 'budget-upgrade-{Guid.NewGuid():N}@example.test', 'hash', NOW(), NOW(), NOW(), NOW());
-                    INSERT INTO savings_goals (id, customer_id, goal_kind, name, target_amount, target_date, is_archived, archived_at, version, created_at, updated_at)
-                    VALUES ('{goalId}', '{customerId}', 'reserve', 'Preserved goal', 5000.00, NULL, FALSE, NULL, 1, NOW(), NOW());
-                    INSERT INTO savings_goal_entries (id, customer_id, goal_id, kind, amount, source, refund_retained, occurred_on, note, reverses_entry_id, recorded_at)
-                    VALUES ('{Guid.NewGuid()}', '{customerId}', '{goalId}', 'contribution', 5000.00, NULL, NULL, DATE '2026-01-01', NULL, NULL, NOW());
-                    """);
-            }
-
-            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-
-            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
-            {
-                Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM budget_plan_state")));
-                Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM category_budget_plans")));
-                Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM category_groups")));
-                Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM category_group_memberships")));
-                Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM category_group_state")));
-                Assert.Equal("Preserved goal", (string)(await PersistenceTestSupport.ScalarAsync(connection, $"SELECT name FROM savings_goals WHERE id = '{goalId}'"))!);
-                Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, $"SELECT COUNT(*) FROM savings_goal_entries WHERE goal_id = '{goalId}'")));
-                Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM transactions WHERE description = 'Preserved row'")));
-            }
-
-            await using (var context = new ArgusDbContext(PersistenceOptions.Build(ownerUrl)))
-            {
-                Assert.Equal(26, (await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None)).EffectivePrefix);
-            }
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task FrozenPrefixes11Through14RemainValid()
-    {
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schema = "budget_prefixes_" + Guid.NewGuid().ToString("N");
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            string ownerUrl = DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema);
-            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.CustomerRowSecurityEfId);
-            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
-            {
-                await PersistenceTestSupport.ExecuteAsync(connection, "INSERT INTO data_migrations (name) VALUES ('0006_canonical_identity_backfill')");
-            }
-            Assert.Equal(11, await ValidatePrefixAsync(ownerUrl));
-
-            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.SalaryCyclesEfId);
-            Assert.Equal(12, await ValidatePrefixAsync(ownerUrl));
-
-            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.SavingsGoalsEfId);
-            Assert.Equal(13, await ValidatePrefixAsync(ownerUrl));
-
-            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.SavingsGoalLedgerEfId);
-            Assert.Equal(14, await ValidatePrefixAsync(ownerUrl));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
@@ -225,7 +141,7 @@ public sealed class BudgetMigrationTests
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schema = "budget_public_drift_" + Guid.NewGuid().ToString("N");
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             string ownerUrl = DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema);
@@ -240,7 +156,7 @@ public sealed class BudgetMigrationTests
             {
                 InvalidOperationException tableDrift = await Assert.ThrowsAsync<InvalidOperationException>(() =>
                     IsolationSchemaValidator.ValidateAsync(context, requireRuntimeLogin: false, CancellationToken.None));
-                Assert.Contains("PUBLIC grant", tableDrift.Message, StringComparison.Ordinal);
+                Assert.Contains("table or column grants differ", tableDrift.Message, StringComparison.Ordinal);
             }
 
             await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
@@ -254,12 +170,12 @@ public sealed class BudgetMigrationTests
             {
                 InvalidOperationException columnDrift = await Assert.ThrowsAsync<InvalidOperationException>(() =>
                     IsolationSchemaValidator.ValidateAsync(context, requireRuntimeLogin: false, CancellationToken.None));
-                Assert.Contains("PUBLIC column grant", columnDrift.Message, StringComparison.Ordinal);
+                Assert.Contains("table or column grants differ", columnDrift.Message, StringComparison.Ordinal);
             }
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
@@ -269,7 +185,7 @@ public sealed class BudgetMigrationTests
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schema = "budget_category_fk_" + Guid.NewGuid().ToString("N");
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
@@ -323,13 +239,8 @@ public sealed class BudgetMigrationTests
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
-    private static async Task<int> ValidatePrefixAsync(string ownerUrl)
-    {
-        await using var context = new ArgusDbContext(PersistenceOptions.Build(ownerUrl));
-        return (await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None)).EffectivePrefix;
-    }
 }

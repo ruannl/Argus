@@ -18,6 +18,17 @@ public sealed class OperationalHealthReadTests : OperationalHealthTestBase
     private readonly Guid _customer = Guid.NewGuid();
     private int _resolutions;
 
+    protected override string CreateSchemaName() => OperationalHealthNames.Schema;
+
+    public override async Task InitializeAsync()
+    {
+        // Prepare the business database before creating the canonical telemetry
+        // schema; the baseline intentionally permits only the canonical
+        // telemetry namespace on an existing installation.
+        TestEnvironment.Configure();
+        await base.InitializeAsync();
+    }
+
     private async Task<HttpClient> AdminClientAsync(KitFactory factory, Func<Task>? beforeFinal = null)
     {
         WebApplicationFactory<Program> server = factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>

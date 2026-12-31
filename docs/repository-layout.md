@@ -76,8 +76,8 @@ commands with the working directory inside the relevant tree.
 ```bash
 # Backend (from backend/)
 dotnet run                    # validate prepared schema/role, then serve on 127.0.0.1:3001
-dotnet run -- migrate         # explicit owner migration/backfill
-dotnet run -- seed            # migrate + seed (idempotent)
+dotnet run -- migrate         # install or validate the baseline as owner
+dotnet run -- seed            # validate and seed missing local defaults as owner
 dotnet build -c Release
 
 # Repository root

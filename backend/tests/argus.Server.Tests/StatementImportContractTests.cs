@@ -3,7 +3,6 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
-using argus.Server.Data;
 using argus.Server.Imports;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -1911,46 +1910,6 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
     }
 
     [Fact]
-    public async Task CanonicalBackfillSuppressesAReimportOfALegacyRow()
-    {
-        var (session, customerId) = await NewCustomerAsync();
-        var accountId = await CreateAccountAsync(session);
-        var categories = await BodyAsync(await SendAsync(Get("/v1/finance/categories", session: session)));
-        var categoryId = categories.GetProperty("categories").EnumerateArray().First(item => item.GetProperty("display_name").GetString() == "Groceries").GetProperty("id").GetGuid();
-        Guid statementId = Guid.NewGuid();
-        Guid transactionId = Guid.NewGuid();
-        await ExecuteSqlAsync($"""
-            INSERT INTO statement_imports (
-                id, customer_id, financial_account_id, source_type, statement_label,
-                statement_fingerprint, start_date, end_date, created_at, updated_at)
-            VALUES (
-                '{statementId}', '{customerId}', '{accountId}', 'csv', 'Legacy statement',
-                'legacy-fingerprint', DATE '2025-01-01', DATE '2025-01-31', NOW(), NOW());
-            INSERT INTO transactions (
-                id, customer_id, financial_account_id, statement_import_id, transaction_date,
-                description, normalized_description, amount, category_id, source_type,
-                source_row_number, identity_key, occurrence_index, created_at, updated_at)
-            VALUES (
-                '{transactionId}', '{customerId}', '{accountId}', '{statementId}', DATE '2025-01-02',
-                'Legacy coffee', 'legacy coffee', -10.00, '{categoryId}', 'csv',
-                1, 'legacy-key', 1, NOW(), NOW());
-            """);
-
-        // The startup migration has already recorded its marker; this test
-        // simulates a populated legacy upgrade by clearing it for the isolated
-        // test database.
-        await ExecuteSqlAsync(
-            "DELETE FROM data_migrations WHERE name = '0006_canonical_identity_backfill'");
-        await PersistenceTestSupport.BackfillAsync(TestEnvironment.RequireTestDatabaseUrl());
-
-        var csv = "one\ntwo\nthree\nfour\nfive\nsix\n" + "Date,Amount,Balance,Description\n" + "2025/01/02,-10.00,0.00,Legacy coffee\n";
-        var review = await PrepareAsync(session, accountId, System.Text.Encoding.UTF8.GetBytes(csv), new DateOnly(2025, 1, 1), new DateOnly(2025, 1, 31));
-
-        Assert.Equal(0, review.GetProperty("summary").GetProperty("imported_count").GetInt32());
-        Assert.Equal(1, review.GetProperty("summary").GetProperty("suppressed_count").GetInt32());
-    }
-
-    [Fact]
     public async Task ImportRoutesSetNoStore()
     {
         var (session, _) = await NewCustomerAsync();
@@ -1958,69 +1917,6 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.True(response.Headers.CacheControl?.NoStore);
-    }
-
-    [Fact]
-    public async Task BackfillHandlesMixedLegacyAndCanonicalKeys()
-    {
-        var (session, customerId) = await NewCustomerAsync();
-        var accountId = await CreateAccountAsync(session);
-        var categories = await BodyAsync(await SendAsync(Get("/v1/finance/categories", session: session)));
-        var categoryId = categories.GetProperty("categories").EnumerateArray().First(item => item.GetProperty("display_name").GetString() == "Groceries").GetProperty("id").GetGuid();
-        DateOnly date = new DateOnly(2025, 1, 2);
-        const long cents = -1000;
-        const string display = "Same canonical row";
-        const string normalized = "same canonical row";
-        var canonicalKey = StatementIdentity.ComputeIdentityKey(date, cents, normalized);
-        var canonicalFingerprint = StatementIdentity.ComputeStatementFingerprint(
-            [
-                new ParsedStatementRow(
-                    Guid.NewGuid(), 1, null, 1,
-                    new Dictionary<string, string?>(StringComparer.Ordinal)
-                    {
-                        ["date"] = "2025-01-02",
-                        ["description"] = display,
-                        ["amount"] = "-10.00",
-                    },
-                    date, display, normalized, cents, [], [], null, null),
-            ],
-            new DateOnly(2025, 1, 1), new DateOnly(2025, 1, 31));
-        Guid firstStatement = Guid.NewGuid();
-        Guid secondStatement = Guid.NewGuid();
-        Guid firstTransaction = Guid.NewGuid();
-        Guid secondTransaction = Guid.NewGuid();
-        await ExecuteSqlAsync($"""
-            INSERT INTO statement_imports (
-                id, customer_id, financial_account_id, source_type, statement_label,
-                statement_fingerprint, start_date, end_date, created_at, updated_at)
-            VALUES
-                ('{firstStatement}', '{customerId}', '{accountId}', 'csv', 'Legacy one',
-                 'legacy-fingerprint-one', DATE '2025-01-01', DATE '2025-01-31',
-                 NOW() - INTERVAL '2 minutes', NOW() - INTERVAL '2 minutes'),
-                ('{secondStatement}', '{customerId}', '{accountId}', 'csv', 'Legacy two',
-                 '{canonicalFingerprint}', DATE '2025-01-01', DATE '2025-01-31',
-                 NOW() - INTERVAL '1 minute', NOW() - INTERVAL '1 minute');
-            INSERT INTO transactions (
-                id, customer_id, financial_account_id, statement_import_id, transaction_date,
-                description, normalized_description, amount, category_id, source_type,
-                source_row_number, identity_key, occurrence_index, created_at, updated_at)
-            VALUES
-                ('{firstTransaction}', '{customerId}', '{accountId}', '{firstStatement}',
-                 DATE '2025-01-02', '{display}', '{normalized}', -10.00, '{categoryId}', 'csv',
-                 1, 'legacy-one', 1, NOW() - INTERVAL '2 minutes', NOW() - INTERVAL '2 minutes'),
-                ('{secondTransaction}', '{customerId}', '{accountId}', '{secondStatement}',
-                 DATE '2025-01-02', '{display}', '{normalized}', -10.00, '{categoryId}', 'csv',
-                 1, '{canonicalKey}', 1, NOW() - INTERVAL '1 minute', NOW() - INTERVAL '1 minute');
-            """);
-        await ExecuteSqlAsync("DELETE FROM data_migrations WHERE name = '0006_canonical_identity_backfill'");
-        await PersistenceTestSupport.BackfillAsync(TestEnvironment.RequireTestDatabaseUrl());
-
-        Assert.Equal(2L, await CountWhereAsync("transactions", $"identity_key = '{canonicalKey}'"));
-        Assert.Equal(1L, await CountWhereAsync("transactions", $"identity_key = '{canonicalKey}' AND occurrence_index = 1"));
-        Assert.Equal(1L, await CountWhereAsync("transactions", $"identity_key = '{canonicalKey}' AND occurrence_index = 2"));
-        Assert.Equal(2L, await CountWhereAsync("statement_imports", $"statement_fingerprint = '{canonicalFingerprint}'"));
-        Assert.Equal(1L, await CountWhereAsync("statement_imports", $"statement_fingerprint = '{canonicalFingerprint}' AND fingerprint_occurrence = 1"));
-        Assert.Equal(1L, await CountWhereAsync("statement_imports", $"statement_fingerprint = '{canonicalFingerprint}' AND fingerprint_occurrence = 2"));
     }
 
     [Fact]
@@ -5064,92 +4960,6 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         Assert.Equal("suppressed", rowBAfter.GetProperty("duplicate_state").GetString());
         Assert.Equal("Synthetic Readable Now", await StringScalarAsync($"SELECT description FROM transactions WHERE id = '{targetId}'"));
         Assert.Equal(1L, await CountRowsAsync("transactions"));
-    }
-
-    [Fact]
-    public async Task UpgradedOldFnbReviewRequiresReclassificationBeforeCommitAndReplaysReceipt()
-    {
-        var (session, _) = await NewCustomerAsync();
-        var accountId = await CreateAccountAsync(session, "Cheque upgrade");
-        var start = new DateOnly(2026, 4, 11);
-        var end = new DateOnly(2026, 5, 11);
-        var firstSpec = new FnbChequePdfFixture.FnbChequeStatementSpec(
-            start,
-            end,
-            end,
-            [new FnbChequePdfFixture.FnbChequeRowSpec("01 May", null, "SYNTHCARD 01 May", -10_000)]);
-        var first = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(firstSpec), start, end, "fnb_cheque_pdf");
-        var firstId = Summary(first).GetProperty("id").GetGuid();
-        var firstRow = Assert.Single(Rows(first));
-        var keep = await SendAsync(Patch(
-            $"{ReviewsPath}/{firstId}",
-            Json(new
-            {
-                expected_review_version = Version(first),
-                decisions = new[]
-                {
-                    new { row_id = firstRow.GetProperty("row_id").GetGuid(), keep_without_description = true },
-                },
-            }),
-            session: session));
-        Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
-        var kept = await BodyAsync(keep);
-        var firstCommit = await SendAsync(Post($"{ReviewsPath}/{firstId}/commit", Json(CommitBody(kept)), session: session));
-        Assert.Equal(HttpStatusCode.Created, firstCommit.StatusCode);
-
-        var secondSpec = new FnbChequePdfFixture.FnbChequeStatementSpec(
-            start,
-            end,
-            end,
-            [new FnbChequePdfFixture.FnbChequeRowSpec("01 May", "Synthetic Readable Now", null, -10_000)]);
-        var second = await PrepareAsync(session, accountId, FnbChequePdfFixture.Build(secondSpec), start, end, "fnb_cheque_pdf");
-        var secondId = Summary(second).GetProperty("id").GetGuid();
-        var secondRow = Assert.Single(Rows(second));
-        await ExecuteSqlAsync($"""
-            UPDATE import_review_rows
-            SET near_candidates = '[]'::jsonb,
-                near_candidate_total = 0,
-                duplicate_reasons = '[]'::jsonb
-            WHERE row_id = '{secondRow.GetProperty("row_id").GetGuid()}';
-            UPDATE import_reviews
-            SET possible_duplicate_count = 0
-            WHERE id = '{secondId}';
-            """);
-        await using (var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(TestEnvironment.RequireTestDatabaseUrl()))
-        {
-            await PersistenceTestSupport.ExecuteAsync(connection, FnbAmbiguityUpgradeSql.UpgradeSql);
-        }
-
-        var upgraded = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{secondId}", session: session)));
-        var upgradedRow = Assert.Single(Rows(upgraded));
-        Assert.Contains("ambiguous_description_match", upgradedRow.GetProperty("duplicate_reasons").EnumerateArray().Select(item => item.GetString()));
-        Assert.Equal(1, upgraded.GetProperty("summary").GetProperty("ambiguous_match_pending_count").GetInt32());
-        var blocked = await SendAsync(Post($"{ReviewsPath}/{secondId}/commit", Json(CommitBody(upgraded)), session: session));
-        Assert.Equal(HttpStatusCode.BadRequest, blocked.StatusCode);
-        Assert.Equal("duplicate_decision_required", await ErrorKindAsync(blocked));
-        Assert.Equal(1L, await CountRowsAsync("transactions"));
-        Assert.Equal(1L, await CountRowsAsync("statement_imports"));
-
-        var includeResponse = await SendAsync(Patch(
-            $"{ReviewsPath}/{secondId}",
-            Json(new
-            {
-                expected_review_version = upgraded.GetProperty("summary").GetProperty("version").GetInt32(),
-                decisions = new[]
-                {
-                    new { row_id = upgradedRow.GetProperty("row_id").GetGuid(), @override = true },
-                },
-            }),
-            session: session));
-        Assert.Equal(HttpStatusCode.OK, includeResponse.StatusCode);
-        var included = await BodyAsync(includeResponse);
-        var commit = await SendAsync(Post($"{ReviewsPath}/{secondId}/commit", Json(CommitBody(included)), session: session));
-        Assert.Equal(HttpStatusCode.Created, commit.StatusCode);
-        Assert.Equal(2L, await CountRowsAsync("transactions"));
-        var replay = await SendAsync(Post($"{ReviewsPath}/{secondId}/commit", Json(CommitBody(included)), session: session));
-        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
-        Assert.True((await BodyAsync(replay)).GetProperty("replayed").GetBoolean());
-        Assert.Equal(2L, await CountRowsAsync("transactions"));
     }
 
     [Fact]

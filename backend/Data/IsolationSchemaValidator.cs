@@ -2,6 +2,13 @@ using Microsoft.EntityFrameworkCore;
 
 namespace argus.Server.Data;
 
+internal enum DatabaseIdentity
+{
+    Unspecified,
+    Runtime,
+    Maintenance,
+}
+
 /// <summary>
 /// Read-only validation of the isolation contract. It is used after migration
 /// as the owner and on normal startup as the restricted runtime login. It
@@ -14,18 +21,21 @@ public static class IsolationSchemaValidator
     private const string RuntimePolicyWithCheck =
         "COALESCE((customer_id = (SELECT argus_current_customer_id() AS argus_current_customer_id)), false)";
 
-    public static Task ValidateAsync(ArgusDbContext context,
-                                     bool requireRuntimeLogin,
-                                     CancellationToken cancellationToken) =>
-        ValidateAsync(context, requireRuntimeLogin, MigrationCatalog.LatestPrefix, cancellationToken);
-
     public static async Task ValidateAsync(ArgusDbContext context,
                                            bool requireRuntimeLogin,
-                                           int contractPrefix,
                                            CancellationToken cancellationToken)
     {
-        IReadOnlyList<string> protectedTables = DatabaseIsolationContract.ProtectedTablesFor(contractPrefix);
+        IReadOnlyList<string> protectedTables = DatabaseIsolationContract.ProtectedTables;
         string schema = await RequireCurrentSchemaAsync(context, cancellationToken);
+        await ValidateRolesAsync(context, requireRuntimeLogin ? DatabaseIdentity.Runtime : DatabaseIdentity.Unspecified, cancellationToken);
+
+        await ValidateBusinessObjectsAsync(context, protectedTables, schema, cancellationToken);
+    }
+
+    internal static async Task ValidateRolesAsync(ArgusDbContext context,
+                                                  DatabaseIdentity identityMode,
+                                                  CancellationToken cancellationToken)
+    {
         RoleRow[] roles = await ReadRolesAsync(context, cancellationToken);
         RoleRow owner = RequireRole(roles, DatabaseIsolationContract.OwnerRole);
         RoleRow migrator = RequireRole(roles, DatabaseIsolationContract.MigratorRole);
@@ -39,26 +49,19 @@ public static class IsolationSchemaValidator
         Require(runtime.CanLogin, $"{DatabaseIsolationContract.RuntimeRole} must be a login role");
         Require(!runtime.IsSuperuser && !runtime.BypassRls, $"{DatabaseIsolationContract.RuntimeRole} must not bypass RLS");
         Require(!runtime.Inherit, $"{DatabaseIsolationContract.RuntimeRole} must be NOINHERIT");
-        Require(!runtime.CreateDb && !runtime.CreateRole, $"{DatabaseIsolationContract.RuntimeRole} must not create databases or roles");
+        Require(!owner.Inherit && !owner.CreateDb && !owner.CreateRole && !owner.Replication &&
+                !migrator.CreateDb && !migrator.CreateRole && !migrator.Replication &&
+                !runtime.CreateDb && !runtime.CreateRole && !runtime.Replication,
+            "application roles must not have administration or replication authority");
 
         MembershipRow[] memberships = await ReadMembershipsAsync(context, cancellationToken);
-        Require(memberships.Any(item =>
+        Require(memberships.Length == 1 && memberships.Any(item =>
                 string.Equals(item.Member, DatabaseIsolationContract.MigratorRole, StringComparison.Ordinal) &&
                 string.Equals(item.Role, DatabaseIsolationContract.OwnerRole, StringComparison.Ordinal) &&
-                item.SetOption),
-            $"{DatabaseIsolationContract.MigratorRole} must be allowed to SET ROLE {DatabaseIsolationContract.OwnerRole}");
-        Require(!memberships.Any(item =>
-                string.Equals(item.Member, DatabaseIsolationContract.RuntimeRole, StringComparison.Ordinal)),
-            $"{DatabaseIsolationContract.RuntimeRole} must not be a member of any role");
-        Require(!memberships.Any(item =>
-                string.Equals(item.Role, DatabaseIsolationContract.RuntimeRole, StringComparison.Ordinal)),
-            "no role may be a member of the runtime role");
-        Require(!memberships.Any(item =>
-                string.Equals(item.Member, DatabaseIsolationContract.OwnerRole, StringComparison.Ordinal) &&
-                !string.Equals(item.Role, DatabaseIsolationContract.OwnerRole, StringComparison.Ordinal)),
-            $"{DatabaseIsolationContract.OwnerRole} must not inherit a privileged role");
+                item.SetOption && !item.AdminOption && !item.InheritOption),
+            "the sole application membership must allow the migrator to assume the owner explicitly, without administrative or inherited rights");
 
-        if (requireRuntimeLogin)
+        if (identityMode != DatabaseIdentity.Unspecified)
         {
             IdentityRow identity = await context.Database.SqlQueryRaw<IdentityRow>("""
                 SELECT session_user AS "SessionUser",
@@ -67,13 +70,21 @@ public static class IsolationSchemaValidator
                        (SELECT rolbypassrls FROM pg_roles WHERE rolname = session_user) AS "SessionBypassRls",
                        (SELECT rolcanlogin FROM pg_roles WHERE rolname = session_user) AS "SessionCanLogin"
                 """).SingleAsync(cancellationToken);
-            Require(string.Equals(identity.SessionUser, DatabaseIsolationContract.RuntimeRole, StringComparison.Ordinal) &&
-                    string.Equals(identity.CurrentUser, DatabaseIsolationContract.RuntimeRole, StringComparison.Ordinal),
-                $"normal startup must authenticate as {DatabaseIsolationContract.RuntimeRole}, not session_user={identity.SessionUser}/current_user={identity.CurrentUser}");
+            string session = identityMode == DatabaseIdentity.Runtime ? DatabaseIsolationContract.RuntimeRole : DatabaseIsolationContract.MigratorRole;
+            string current = identityMode == DatabaseIdentity.Runtime ? DatabaseIsolationContract.RuntimeRole : DatabaseIsolationContract.OwnerRole;
+            Require(string.Equals(identity.SessionUser, session, StringComparison.Ordinal) &&
+                    string.Equals(identity.CurrentUser, current, StringComparison.Ordinal),
+                $"database session must authenticate as {session} and act as {current}");
             Require(identity.SessionCanLogin && !identity.SessionIsSuperuser && !identity.SessionBypassRls,
-                $"normal startup login {identity.SessionUser} must be a non-superuser login without RLS bypass");
+                "database login must not bypass RLS");
         }
+    }
 
+    private static async Task ValidateBusinessObjectsAsync(ArgusDbContext context,
+                                                           IReadOnlyList<string> protectedTables,
+                                                           string schema,
+                                                           CancellationToken cancellationToken)
+    {
         RelationRow[] relations = await ReadRelationsAsync(context, cancellationToken);
         foreach (string table in protectedTables)
         {
@@ -153,104 +164,13 @@ public static class IsolationSchemaValidator
             throw new InvalidOperationException($"isolation drift: unexpected function '{function.Name}'");
         }
 
-        TablePrivilegeRow[] tablePrivileges = await ReadTablePrivilegesAsync(context, cancellationToken);
-        foreach (string table in DatabaseIsolationContract.ControlPlaneTables.Concat(DatabaseIsolationContract.LedgerTables))
-        {
-            TablePrivilegeRow privilege = tablePrivileges.Single(item => string.Equals(item.Table, table, StringComparison.Ordinal));
-            Require(!privilege.Truncate && !privilege.References && !privilege.Trigger,
-                $"isolation drift: runtime has a broad grant on control-plane/ledger table '{table}'");
-        }
-
-        foreach (string table in protectedTables)
-        {
-            TablePrivilegeRow privilege = tablePrivileges.Single(item => string.Equals(item.Table, table, StringComparison.Ordinal));
-            Require(privilege.Select, $"isolation drift: runtime lacks SELECT on '{table}'");
-            Require(privilege.Insert, $"isolation drift: runtime lacks INSERT on '{table}'");
-            Require(privilege.Delete == DatabaseIsolationContract.RuntimeDeleteTables.Contains(table, StringComparer.Ordinal),
-                $"isolation drift: runtime DELETE grant on '{table}' differs from the contract");
-            Require(!privilege.Truncate && !privilege.References && !privilege.Trigger,
-                $"isolation drift: runtime has a broad grant on '{table}'");
-            if (DatabaseIsolationContract.BudgetPlanTables.Contains(table, StringComparer.Ordinal) ||
-                DatabaseIsolationContract.CategoryGroupTables.Contains(table, StringComparer.Ordinal))
-            {
-                Require(!privilege.PublicGrant, $"isolation drift: '{table}' has a PUBLIC grant");
-            }
-        }
-
-        ColumnPrivilegeRow[] columnPrivileges = await ReadColumnPrivilegesAsync(context, cancellationToken);
-        foreach (IGrouping<string, ColumnPrivilegeRow> group in columnPrivileges
-                     .Where(item => !DatabaseIsolationContract.ControlPlaneTables.Contains(item.Table, StringComparer.Ordinal))
-                     .GroupBy(item => item.Table, StringComparer.Ordinal))
-        {
-            bool optionalProvenanceGrant = string.Equals(group.Key, "transactions", StringComparison.Ordinal) &&
-                                           contractPrefix is >= 24 and < 26;
-            string[] actualUpdates = group
-                .Where(item => item.CanUpdate)
-                .Select(item => item.Column)
-                .Where(column => !(optionalProvenanceGrant &&
-                                   string.Equals(column, "description_provenance", StringComparison.Ordinal)))
-                .OrderBy(name => name, StringComparer.Ordinal)
-                .ToArray();
-            string[] expected = DatabaseIsolationContract.RuntimeUpdateColumnsFor(group.Key, contractPrefix)
-                .OrderBy(name => name, StringComparer.Ordinal)
-                .ToArray();
-            Require(actualUpdates.SequenceEqual(expected, StringComparer.Ordinal),
-                $"isolation drift: runtime UPDATE grants on '{group.Key}' are {string.Join(",", actualUpdates)}; expected {string.Join(",", expected)}");
-            if (DatabaseIsolationContract.BudgetPlanTables.Contains(group.Key, StringComparer.Ordinal) ||
-                DatabaseIsolationContract.CategoryGroupTables.Contains(group.Key, StringComparer.Ordinal))
-            {
-                Require(!group.Any(item => item.PublicGrant), $"isolation drift: '{group.Key}' has a PUBLIC column grant");
-            }
-        }
-
-        ColumnPrivilegeRow[] customerColumns = columnPrivileges
-            .Where(item => string.Equals(item.Table, "customers", StringComparison.Ordinal))
-            .ToArray();
-        Require(customerColumns.Where(item => item.CanInsert).Select(item => item.Column)
-                .OrderBy(name => name, StringComparer.Ordinal)
-                .SequenceEqual(DatabaseIsolationContract.CustomerInsertColumns.OrderBy(name => name, StringComparer.Ordinal), StringComparer.Ordinal),
-            "isolation drift: runtime customer INSERT columns differ from the contract");
-        Require(customerColumns.Where(item => item.CanUpdate).Select(item => item.Column)
-                .OrderBy(name => name, StringComparer.Ordinal)
-                .SequenceEqual(DatabaseIsolationContract.CustomerUpdateColumnsFor(contractPrefix).OrderBy(name => name, StringComparer.Ordinal), StringComparer.Ordinal),
-            "isolation drift: runtime customer UPDATE columns differ from the contract");
-
-        string[] sessionUpdateColumns = columnPrivileges
-            .Where(item => string.Equals(item.Table, "sessions", StringComparison.Ordinal) && item.CanUpdate)
-            .Select(item => item.Column)
-            .OrderBy(name => name, StringComparer.Ordinal)
-            .ToArray();
-        Require(sessionUpdateColumns.SequenceEqual(["last_seen_at", "revoked_at"], StringComparer.Ordinal),
-            "isolation drift: runtime session UPDATE columns differ from the contract");
-
-        foreach (string tokenTable in new[] { "email_verification_tokens", "password_reset_tokens" })
-        {
-            string[] tokenUpdateColumns = columnPrivileges
-                .Where(item => string.Equals(item.Table, tokenTable, StringComparison.Ordinal) && item.CanUpdate)
-                .Select(item => item.Column)
-                .OrderBy(name => name, StringComparer.Ordinal)
-                .ToArray();
-            Require(tokenUpdateColumns.SequenceEqual(["consumed_at"], StringComparer.Ordinal),
-                $"isolation drift: runtime {tokenTable} UPDATE columns differ from the contract");
-        }
-
-        foreach (string ledger in DatabaseIsolationContract.LedgerTables)
-        {
-            TablePrivilegeRow privilege = tablePrivileges.Single(item => string.Equals(item.Table, ledger, StringComparison.Ordinal));
-            Require(privilege.Select, $"isolation drift: runtime lacks SELECT on ledger '{ledger}'");
-            Require(!privilege.Insert && !privilege.Delete, $"isolation drift: runtime can mutate ledger '{ledger}'");
-        }
-
-        TablePrivilegeRow customerPrivilege = tablePrivileges.Single(item => string.Equals(item.Table, "customers", StringComparison.Ordinal));
-        Require(customerPrivilege.Select, "isolation drift: runtime lacks SELECT on customers");
-        Require(!customerPrivilege.Delete, "isolation drift: runtime can delete customers");
-
-        foreach (string tokenTable in new[] { "sessions", "email_verification_tokens", "password_reset_tokens" })
-        {
-            TablePrivilegeRow privilege = tablePrivileges.Single(item => string.Equals(item.Table, tokenTable, StringComparison.Ordinal));
-            Require(privilege.Select && privilege.Insert, $"isolation drift: runtime lacks SELECT/INSERT on '{tokenTable}'");
-            Require(!privilege.Delete, $"isolation drift: runtime can delete '{tokenTable}'");
-        }
+        GrantRow[] grants = await ReadGrantsAsync(context, schema, cancellationToken);
+        Require(grants.All(row => row.IsExpectedGranteeAndGrantor) &&
+                grants.Select(row => (row.Table, row.Column, row.Privilege)).ToHashSet()
+                    .SetEquals(DatabaseIsolationContract.RuntimeGrants()),
+            "isolation drift: table or column grants differ from the explicit owner/runtime contract");
+        Require(await HasDefaultOwnerTablePrivilegesAsync(context, schema, "", cancellationToken),
+            "isolation drift: owner table grants differ from the expected owner privileges");
 
         Require(!await HasSchemaCreateAsync(context, cancellationToken),
             $"isolation drift: runtime must not have CREATE on schema {schema}");
@@ -280,7 +200,8 @@ public static class IsolationSchemaValidator
                    rolcanlogin AS "CanLogin",
                    rolinherit AS "Inherit",
                    rolcreatedb AS "CreateDb",
-                   rolcreaterole AS "CreateRole"
+                   rolcreaterole AS "CreateRole",
+                   rolreplication AS "Replication"
             FROM pg_roles
             WHERE rolname IN ({0}, {1}, {2})
             """,
@@ -449,39 +370,50 @@ public static class IsolationSchemaValidator
                 .Select(line => line.Trim()))
             .Trim();
 
-    private static async Task<TablePrivilegeRow[]> ReadTablePrivilegesAsync(ArgusDbContext context, CancellationToken cancellationToken) =>
-        await context.Database.SqlQueryRaw<TablePrivilegeRow>("""
-            SELECT c.relname AS "Table",
-                   has_table_privilege({0}, c.oid, 'SELECT') AS "Select",
-                   has_table_privilege({0}, c.oid, 'INSERT') AS "Insert",
-                   has_table_privilege({0}, c.oid, 'DELETE') AS "Delete",
-                   has_table_privilege({0}, c.oid, 'TRUNCATE') AS "Truncate",
-                   has_table_privilege({0}, c.oid, 'REFERENCES') AS "References",
-                   has_table_privilege({0}, c.oid, 'TRIGGER') AS "Trigger",
-                   COALESCE((SELECT bool_or(acl.grantee = 0) FROM aclexplode(c.relacl) acl), false) AS "PublicGrant"
-            FROM pg_class c
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = current_schema()
-              AND c.relkind = 'r'
-            ORDER BY c.relname
-            """, DatabaseIsolationContract.RuntimeRole).ToArrayAsync(cancellationToken);
+    private static async Task<GrantRow[]> ReadGrantsAsync(ArgusDbContext context, string schema, CancellationToken cancellationToken) =>
+        await context.Database.SqlQueryRaw<GrantRow>("""
+            WITH application_tables AS (
+                SELECT c.oid, c.relname, c.relacl, c.relowner
+                FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = {0} AND c.relkind = 'r'
+            )
+            SELECT t.relname AS "Table", NULL::text AS "Column", acl.privilege_type AS "Privilege",
+                   acl.grantee <> 0 AND pg_catalog.pg_get_userbyid(acl.grantee) = {1}
+                       AND acl.grantor = t.relowner AND NOT acl.is_grantable AS "IsExpectedGranteeAndGrantor"
+            FROM application_tables t CROSS JOIN LATERAL pg_catalog.aclexplode(t.relacl) acl
+            WHERE acl.grantee <> t.relowner
+            UNION ALL
+            SELECT t.relname, a.attname::text, acl.privilege_type,
+                   acl.grantee <> 0 AND pg_catalog.pg_get_userbyid(acl.grantee) = {1}
+                       AND acl.grantor = t.relowner AND NOT acl.is_grantable
+            FROM application_tables t JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid
+            CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
+            WHERE a.attnum > 0 AND NOT a.attisdropped AND acl.grantee <> t.relowner
+            """, schema, DatabaseIsolationContract.RuntimeRole).ToArrayAsync(cancellationToken);
 
-    private static async Task<ColumnPrivilegeRow[]> ReadColumnPrivilegesAsync(ArgusDbContext context, CancellationToken cancellationToken) =>
-        await context.Database.SqlQueryRaw<ColumnPrivilegeRow>("""
-            SELECT c.relname AS "Table",
-                   a.attname AS "Column",
-                   has_column_privilege({0}, c.oid, a.attnum, 'INSERT') AS "CanInsert",
-                   has_column_privilege({0}, c.oid, a.attnum, 'UPDATE') AS "CanUpdate",
-                   COALESCE((SELECT bool_or(acl.grantee = 0) FROM aclexplode(a.attacl) acl), false) AS "PublicGrant"
-            FROM pg_attribute a
-            JOIN pg_class c ON c.oid = a.attrelid
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = current_schema()
-              AND c.relkind = 'r'
-              AND a.attnum > 0
-              AND NOT a.attisdropped
-            ORDER BY c.relname, a.attname
-            """, DatabaseIsolationContract.RuntimeRole).ToArrayAsync(cancellationToken);
+    internal static Task<bool> HasDefaultOwnerTablePrivilegesAsync(ArgusDbContext context,
+                                                                    string schema,
+                                                                    string table,
+                                                                    CancellationToken cancellationToken) =>
+        context.Database.SqlQueryRaw<bool>("""
+            SELECT NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = {0} AND c.relkind = 'r' AND ({1} = '' OR c.relname = {1}) AND EXISTS (
+                    WITH expected AS (
+                        SELECT a.privilege_type, a.is_grantable, a.grantor
+                        FROM pg_catalog.aclexplode(pg_catalog.acldefault('r', c.relowner)) a
+                    ), actual AS (
+                        SELECT a.privilege_type, a.is_grantable, a.grantor
+                        FROM pg_catalog.aclexplode(COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))) a
+                        WHERE a.grantee = c.relowner
+                    )
+                    (SELECT * FROM expected EXCEPT SELECT * FROM actual)
+                    UNION ALL
+                    (SELECT * FROM actual EXCEPT SELECT * FROM expected)
+                )
+            ) AS "Value"
+            """, schema, table).SingleAsync(cancellationToken);
 
     private static async Task<bool> HasSchemaCreateAsync(ArgusDbContext context, CancellationToken cancellationToken) =>
         await context.Database
@@ -510,6 +442,7 @@ public static class IsolationSchemaValidator
         public bool Inherit { get; set; }
         public bool CreateDb { get; set; }
         public bool CreateRole { get; set; }
+        public bool Replication { get; set; }
     }
 
     private sealed class MembershipRow
@@ -569,24 +502,11 @@ public static class IsolationSchemaValidator
         public bool RuntimeExecute { get; set; }
     }
 
-    private sealed class TablePrivilegeRow
+    private sealed class GrantRow
     {
         public string Table { get; set; } = string.Empty;
-        public bool Select { get; set; }
-        public bool Insert { get; set; }
-        public bool Delete { get; set; }
-        public bool Truncate { get; set; }
-        public bool References { get; set; }
-        public bool Trigger { get; set; }
-        public bool PublicGrant { get; set; }
-    }
-
-    private sealed class ColumnPrivilegeRow
-    {
-        public string Table { get; set; } = string.Empty;
-        public string Column { get; set; } = string.Empty;
-        public bool CanInsert { get; set; }
-        public bool CanUpdate { get; set; }
-        public bool PublicGrant { get; set; }
+        public string? Column { get; set; }
+        public string Privilege { get; set; } = string.Empty;
+        public bool IsExpectedGranteeAndGrantor { get; set; }
     }
 }

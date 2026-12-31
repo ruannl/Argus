@@ -222,17 +222,14 @@ The error union is `invalid_request` (400), `not_found` (404),
 `internal_server_error` (500) or unavailable behaviour. No partial response is
 rendered as a successful zero report.
 
-## Prerequisites and migration 0012
+## Database prerequisites
 
-Migration `0012_salary_cycles` adds `salary_cycle_state` and
-`salary_cycle_starts`, their uniqueness/check constraints and ownership FKs,
-forced row-level security, and least-privilege runtime grants. The latest model
-therefore has 15 protected tables, 30 RLS policies, 19 non-ledger tables and 22
-base tables. Prefix 11 keeps its frozen 13-table isolation contract; migration
-0011 is never rewritten to reference the salary tables.
+The baseline creates `salary_cycle_state` and `salary_cycle_starts`, their
+uniqueness/check constraints and ownership foreign keys, forced row-level
+security, and least-privilege runtime grants.
 
-Normal startup does **not** migrate. Apply migrations through the existing
-maintenance path with the migrator login acting as owner:
+Normal startup does **not** migrate. Install the baseline on a verified empty
+database with the migrator login acting as owner:
 
 ```bash
 cd backend
@@ -269,13 +266,10 @@ materialized report cache.
 - Before a salary write commits, rollback has no lasting effect. After a
   successful write, refresh the owned sequence and report; after an uncertain
   write, read the sequence before retrying.
-- After migration 0012, the pre-Plan prefix-11 binary/catalog is **not** a safe
-  rollback target. Its history/schema validation rejects the retained salary
-  tables and prefix-12 history. Recovery must be a forward fix, or a named
-  artifact that retains prefix-12 migration/catalog/RLS support while reversing
-  only feature behaviour. Do not drop the salary tables, run a destructive
-  `Down`, grant the runtime privileged access, or weaken validation to make an
-  old binary start.
+- Keep database lineage and binary compatible. Follow the
+  [database maintenance runbook](persistence-migration-runbook.md) and prefer
+  a forward fix; do not drop salary tables or weaken runtime security to
+  start an older binary.
 - A corrected/removed salary date never deletes or edits its source
   transaction. Restoring or hiding the source does not remove the date.
 - A report timeout/overflow/provider failure rolls back and returns a retryable

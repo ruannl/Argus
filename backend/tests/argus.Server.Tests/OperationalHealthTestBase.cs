@@ -21,10 +21,12 @@ public abstract class OperationalHealthTestBase : IAsyncLifetime
     protected string RuntimeDatabaseUrl { get; private set; } = string.Empty;
     protected TestOperationalHealthClock Clock { get; } = new();
 
-    public async Task InitializeAsync()
+    protected virtual string CreateSchemaName() => "oh_test_" + Guid.NewGuid().ToString("N");
+
+    public virtual async Task InitializeAsync()
     {
         DatabaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        Schema = "oh_test_" + Guid.NewGuid().ToString("N");
+        Schema = CreateSchemaName();
         await DatabaseRoleFixture.EnsureAsync(DatabaseUrl);
 
         await using (NpgsqlConnection admin = await DisposableTestCluster.OpenVerifiedAdminAsync(DatabaseUrl))

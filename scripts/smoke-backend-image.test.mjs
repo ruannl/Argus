@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const smoke = fileURLToPath(new URL("./smoke-backend-image.sh", import.meta.url));
 const image = `sha256:${"a".repeat(64)}`;
 const cluster = `argus_smoke_${"b".repeat(32)}`;
-const missingLedgers = "schema_migrations and data_migrations must exist after initialization";
+const missingBaseline = "database baseline is missing; initialize a verified empty database";
 
 // Stub only the external Docker/HTTP boundary. The real smoke driver,
 // including its state checks and ordering, runs for every case.
@@ -29,6 +29,10 @@ case "$1" in
   exec)
     if [[ " $* " == *" id -u "* ]]; then echo "\${WEB_UID:-10001}"
     elif [[ " $* " == *" sh -ec "* ]]; then echo "argus_smoke|$CLUSTER"
+    elif [[ " $* " == *" -f - "* ]]; then
+      sql=$(cat)
+      if [[ $sql == *"SELECT 1 FROM pg_catalog.pg_roles"* ]]; then echo 0
+      elif [[ $sql == *"WITH application_roles AS"* && $sql != *"BEGIN;"* ]]; then echo 1; fi
     fi
     ;;
   inspect)
@@ -43,7 +47,7 @@ case "$1" in
     esac
     ;;
   wait) if [[ $2 == *-before ]]; then echo "\${BEFORE_EXIT:-1}"; else echo "\${MIGRATE_EXIT:-0}"; fi ;;
-  logs) echo "\${BEFORE_LOG:-$MISSING_LEDGERS}" ;;
+  logs) echo "\${BEFORE_LOG:-$MISSING_BASELINE}" ;;
   container)
     [[ $* == "container ls --all --quiet --no-trunc --filter label=argus.backend-smoke=\${CLUSTER#argus_smoke_}" ]] || exit 90
     if [[ \${CLEANUP_LIST_ERROR:-0} == 1 ]]; then exit 124; fi
@@ -78,7 +82,7 @@ function run(t, { noMigration = false, ...extra } = {}) {
       IMAGE: image,
       CLUSTER: cluster,
       TRACE: trace,
-      MISSING_LEDGERS: missingLedgers,
+      MISSING_BASELINE: missingBaseline,
       ...extra,
     },
     timeout: 10_000,
@@ -90,7 +94,7 @@ function run(t, { noMigration = false, ...extra } = {}) {
 test("accepts only a successful migration and exact healthy runtime", (t) => {
   const result = run(t);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Unmigrated start:.*exit=1.*missing migration ledgers/);
+  assert.match(result.stdout, /Unmigrated start:.*exit=1.*missing database baseline/);
   assert.match(result.stdout, /Normal start:.*health=healthy uid=10001 http=200/);
 });
 
@@ -98,7 +102,7 @@ for (const [title, env, diagnostic] of [
   ["rejects a different database", { PROBE_CLUSTER: "wrong", noMigration: true }, /forwarded database/],
   ["rejects a successful unmigrated start", { BEFORE_EXIT: "0", noMigration: true }, /did not exit nonzero/],
   ["rejects a prior successful probe before migration", { BEFORE_PROBE: "0 ", noMigration: true }, /previously passed/],
-  ["rejects an unrelated unmigrated failure", { BEFORE_LOG: "some other error", noMigration: true }, /missing migration ledgers/],
+  ["rejects an unrelated unmigrated failure", { BEFORE_LOG: "some other error", noMigration: true }, /missing database baseline/],
   ["rejects a migration failure", { MIGRATE_EXIT: "1" }, /migration failed/],
   ["rejects a substituted image", { WEB_IMAGE: `sha256:${"c".repeat(64)}` }, /different image/],
   ["rejects unhealthy, which contains the text healthy", { WEB_HEALTH: "unhealthy" }, /unhealthy status/],

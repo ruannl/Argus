@@ -19,6 +19,12 @@ using Microsoft.EntityFrameworkCore;
 // bounded sanitized JSON to stdout.
 if (args.Contains("--parse-statement-pdf", StringComparer.Ordinal))
 {
+    if (args.Any(MaintenanceProgram.IsMode))
+    {
+        Console.Error.WriteLine("cannot mix PDF parser and database maintenance modes");
+        return 1;
+    }
+
     // The runner terminates this child by process group when a descendant
     // outlives a timed-out or abnormal root and keeps an inherited pipe open.
     argus.Server.Imports.ParserProcessIsolation.JoinOwnProcessGroup();
@@ -27,9 +33,7 @@ if (args.Contains("--parse-statement-pdf", StringComparer.Ordinal))
 
 // Maintenance commands never load the normal runtime configuration, build the
 // web host or start routes/cleanup services.
-if (args.Contains("migrate", StringComparer.Ordinal) ||
-    args.Contains("seed", StringComparer.Ordinal) ||
-    args.Contains("operational-health", StringComparer.Ordinal))
+if (args.Any(MaintenanceProgram.IsMode))
 {
     return await MaintenanceProgram.RunAsync(args);
 }
@@ -215,7 +219,20 @@ if (operationalHealth.BackendEnabled)
     app.MapGet(OperationalHealthNames.PingPath, app.Services.GetRequiredService<OperationalHealthProbes>().Ping);
 }
 
-await RuntimeDatabaseValidator.ValidateAsync(settings.DatabaseUrl);
+try
+{
+    await RuntimeDatabaseValidator.ValidateAsync(settings.DatabaseUrl);
+}
+catch (BaselineAdmissionException exception)
+{
+    Console.Error.WriteLine(exception.Message);
+    return 1;
+}
+catch (Exception exception) when (exception is not OperationCanceledException)
+{
+    Console.Error.WriteLine("database startup refused; check runtime database configuration and connectivity");
+    return 1;
+}
 
 app.Services.GetRequiredService<AccountApi>().Map(app);
 app.MapGet("/v1/admin/operational-health", OperationalHealthReadEndpoints.ReadAsync);

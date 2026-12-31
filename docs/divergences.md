@@ -12,9 +12,11 @@ corrected.
 1. **Web stack.** ASP.NET Core minimal APIs instead of Axum. Routes, methods,
    status codes, JSON field names, error kinds, and header names are the
    frozen product contract and are unchanged.
-2. **Data access.** Raw SQL through Npgsql instead of sqlx, with embedded
-   migrations recorded in `schema_migrations`. The table shapes and
-   transaction boundaries match the Rust schema.
+2. **Data access.** Entity Framework Core through Npgsql instead of sqlx.
+   The new C# lineage installs one baseline on a verified empty database and
+   records it in `__EFMigrationsHistory`. It preserves the current C# table
+   shapes and transaction boundaries and does not adopt a Rust or older C#
+   database.
 3. **Password hash encoding.** Argon2id (m=64 MiB, t=3, p=1) through
    Konscious.Security.Cryptography with a self-describing
    `argon2id$v=19$m=65536,t=3,p=1$…` value instead of a PHC string. Hash

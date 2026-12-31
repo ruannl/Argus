@@ -6,434 +6,113 @@ namespace argus.Server.Tests;
 
 public sealed class PersistenceMigrationTests
 {
-    [Fact]
-    public async Task FreshSchemaCreatesEfHistoryAndEmptyLegacyLedger()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InterruptedBaselineDdlRollsBackAndReleasesThePhysicalLease(bool terminate)
     {
-        var schema = "fresh_" + Guid.NewGuid().ToString("N");
+        string schema = "interrupted_" + Guid.NewGuid().ToString("N");
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
-            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-
-            await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-            Assert.Equal((long)MigrationCatalog.EfIds.Count, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM \"__EFMigrationsHistory\"")));
-            Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM schema_migrations")));
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
-            Assert.Equal(29L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'")));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task PopulatedLegacyPrefixAdoptsInPlaceAndPreservesLedgerTimestamps()
-    {
-        var schema = "legacy_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await PersistenceTestSupport.ApplyLegacyAsync(schemaUrl, 8, canonicalMarkerPresent: true);
-            await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-
-            Guid customerId = Guid.NewGuid();
-            Guid accountId = Guid.NewGuid();
-            Guid categoryId = Guid.NewGuid();
-            Guid statementId = Guid.NewGuid();
-            Guid transactionId = Guid.NewGuid();
-            Guid tagId = Guid.NewGuid();
-            await PersistenceTestSupport.ExecuteAsync(connection, $"""
-                INSERT INTO customers (id, canonical_email, password_hash, email_verified_at,
-                                       subscriber_activated_at, created_at, updated_at)
-                VALUES ('{customerId}', 'adopted@example.test', 'hash', NOW(), NOW(), NOW(), NOW());
-                INSERT INTO financial_accounts (id, customer_id, display_name, institution, currency, created_at, updated_at)
-                VALUES ('{accountId}', '{customerId}', 'Adopted cheque', 'FNB', 'ZAR', NOW(), NOW());
-                INSERT INTO categories (id, customer_id, display_name, normalized_name, kind, is_system, is_default, created_at, updated_at)
-                VALUES ('{categoryId}', '{customerId}', 'Groceries', 'groceries', 'Expense', FALSE, FALSE, NOW(), NOW());
-                INSERT INTO merchant_tags (id, customer_id, display_name, normalized_name, created_at, updated_at)
-                VALUES ('{tagId}', '{customerId}', 'Adopted tag', 'adopted tag', NOW(), NOW());
-                INSERT INTO statement_imports (
-                    id, customer_id, financial_account_id, source_type, statement_label,
-                    statement_fingerprint, start_date, end_date, created_at, updated_at)
-                VALUES (
-                    '{statementId}', '{customerId}', '{accountId}', 'fnb_csv', 'Adopted statement',
-                    'legacy-fingerprint', DATE '2025-01-01', DATE '2025-01-31', NOW(), NOW());
-                INSERT INTO transactions (
-                    id, customer_id, financial_account_id, statement_import_id, transaction_date,
-                    description, normalized_description, amount, category_id, source_type,
-                    source_row_number, identity_key, created_at, updated_at)
-                VALUES (
-                    '{transactionId}', '{customerId}', '{accountId}', '{statementId}', DATE '2025-01-05',
-                    'Adopted row', 'adopted row', -12.34, '{categoryId}', 'fnb_csv',
-                    1, 'legacy-key', NOW(), NOW());
-                INSERT INTO transaction_merchant_tags (transaction_id, merchant_tag_id, customer_id)
-                VALUES ('{transactionId}', '{tagId}', '{customerId}');
-                """);
-
-            var beforeLedger = await ReadLedgerAsync(connection);
-            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-            var afterLedger = await ReadLedgerAsync(connection);
-
-            Assert.Equal((long)MigrationCatalog.EfIds.Count, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM \"__EFMigrationsHistory\"")));
-            Assert.Equal(8, afterLedger.Count);
-            Assert.Equal(beforeLedger, afterLedger);
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM transactions")));
-            Assert.Equal("legacy-key", (string)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT identity_key FROM transactions"))!);
-            Assert.Equal("legacy-fingerprint", (string)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT statement_fingerprint FROM statement_imports"))!);
-            Assert.True((bool)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT category_confirmed FROM transactions"))!);
-            Assert.Equal("adopted row", (string)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT merchant_key FROM transactions"))!);
-            Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM import_review_rows")));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task LegacyPrefixWithoutDataLedgerGetsTheLedgerAndMarkerFromTheCoordinator()
-    {
-        var schema = "nodata_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await PersistenceTestSupport.ApplyLegacyAsync(schemaUrl, 5);
-            await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-            await PersistenceTestSupport.ExecuteAsync(connection, "DROP TABLE data_migrations");
-
-            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-
-            Assert.Equal((long)MigrationCatalog.EfIds.Count, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM \"__EFMigrationsHistory\"")));
-            Assert.Equal(5L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM schema_migrations")));
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task CanonicalBackfillIsAtomicAndMarkerPresentReentryDoesNotRewrite()
-    {
-        var schema = "backfill_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await PersistenceTestSupport.ApplyLegacyAsync(schemaUrl, 6);
-            await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-
-            Guid customerId = Guid.NewGuid();
-            Guid accountId = Guid.NewGuid();
-            Guid categoryId = Guid.NewGuid();
-            Guid statementId = Guid.NewGuid();
-            Guid transactionId = Guid.NewGuid();
-            await PersistenceTestSupport.ExecuteAsync(connection, $"""
-                INSERT INTO customers (id, canonical_email, password_hash, created_at, updated_at)
-                VALUES ('{customerId}', 'backfill@example.test', 'hash', NOW(), NOW());
-                INSERT INTO financial_accounts (id, customer_id, display_name, currency, created_at, updated_at)
-                VALUES ('{accountId}', '{customerId}', 'Cheque', 'ZAR', NOW(), NOW());
-                INSERT INTO categories (id, customer_id, display_name, normalized_name, kind, is_system, is_default, created_at, updated_at)
-                VALUES ('{categoryId}', '{customerId}', 'Groceries', 'groceries', 'Expense', FALSE, FALSE, NOW(), NOW());
-                INSERT INTO statement_imports (
-                    id, customer_id, financial_account_id, source_type, statement_label,
-                    statement_fingerprint, start_date, end_date, created_at, updated_at)
-                VALUES (
-                    '{statementId}', '{customerId}', '{accountId}', 'fnb_csv', 'Backfill statement',
-                    'legacy-fingerprint', DATE '2025-01-01', DATE '2025-01-31', NOW(), NOW());
-                INSERT INTO transactions (
-                    id, customer_id, financial_account_id, statement_import_id, transaction_date,
-                    description, normalized_description, amount, category_id, source_type,
-                    source_row_number, identity_key, created_at, updated_at)
-                VALUES (
-                    '{transactionId}', '{customerId}', '{accountId}', '{statementId}', DATE '2025-01-05',
-                    'Backfill row', 'backfill row', -12.34, '{categoryId}', 'fnb_csv',
-                    1, 'legacy-key', NOW(), NOW());
-                """);
-
-            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-
-            string canonicalKey = (string)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT identity_key FROM transactions"))!;
-            string canonicalFingerprint = (string)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT statement_fingerprint FROM statement_imports"))!;
-            DateTime markerAt = (DateTime)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT applied_at FROM data_migrations WHERE name = '0006_canonical_identity_backfill'"))!;
-            Assert.NotEqual("legacy-key", canonicalKey);
-            Assert.NotEqual("legacy-fingerprint", canonicalFingerprint);
-
-            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-
-            Assert.Equal(canonicalKey, (string)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT identity_key FROM transactions"))!);
-            Assert.Equal(canonicalFingerprint, (string)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT statement_fingerprint FROM statement_imports"))!);
-            Assert.Equal(markerAt, (DateTime)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT applied_at FROM data_migrations WHERE name = '0006_canonical_identity_backfill'"))!);
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task InvalidHistoryAndSchemaDriftRejectWithoutEffects()
-    {
-        var schema = "invalid_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await PersistenceTestSupport.ApplyLegacyAsync(schemaUrl, 1);
-            await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-            await PersistenceTestSupport.ExecuteAsync(connection, "INSERT INTO schema_migrations (name) VALUES ('9999_unknown')");
-
-            await Assert.ThrowsAsync<InvalidOperationException>(() => PersistenceTestSupport.RunCoordinatorAsync(schemaUrl));
-            Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = '__EFMigrationsHistory'")));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task UnknownAndNonPrefixEfHistoryRejectWithoutDataEffects()
-    {
-        var schema = "efhistory_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-            await PersistenceTestSupport.SeedRepresentativeRowsAsync(schemaUrl);
-
-            await using (var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
+            var barrier = new BarrierInitializationFaultInjector(BarrierInitializationFaultInjector.BarrierPoint.BeforeBaselineCommit);
+            using CancellationTokenSource cancellation = new();
+            Task initializer = PersistenceTestSupport.RunCoordinatorAsync(schemaUrl, barrier, cancellation.Token);
+            await barrier.Reached.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await using NpgsqlConnection observer = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
+            try
             {
-                await PersistenceTestSupport.ExecuteAsync(connection, "INSERT INTO \"__EFMigrationsHistory\" (\"MigrationId\", \"ProductVersion\") VALUES ('9999_unknown', '10.0.4')");
+                Assert.Equal(false, await PersistenceTestSupport.ScalarAsync(observer, _lockProbeSql));
+                Assert.Equal(true, await PersistenceTestSupport.ScalarAsync(observer, "SELECT to_regclass('customers') IS NULL"));
+                if (terminate)
+                {
+                    Assert.Equal(true, await PersistenceTestSupport.ScalarAsync(observer, $"SELECT pg_terminate_backend({barrier.BackendPid}, 5000)"));
+                    barrier.Release.TrySetResult();
+                    await Assert.ThrowsAnyAsync<Exception>(() => initializer);
+                }
+                else
+                {
+                    cancellation.Cancel();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => initializer);
+                }
             }
-            IReadOnlyList<string> unknownBefore = await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => PersistenceTestSupport.RunCoordinatorAsync(schemaUrl));
-            Assert.Equal(unknownBefore, await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl));
-
-            await using (var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
+            finally
             {
-                await PersistenceTestSupport.ExecuteAsync(connection, "DELETE FROM \"__EFMigrationsHistory\"");
-                await PersistenceTestSupport.ExecuteAsync(connection, "INSERT INTO \"__EFMigrationsHistory\" (\"MigrationId\", \"ProductVersion\") VALUES ('20261110000002_0002_email_verification_tokens', '10.0.4')");
+                barrier.Release.TrySetResult();
             }
-            IReadOnlyList<string> nonPrefixBefore = await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => PersistenceTestSupport.RunCoordinatorAsync(schemaUrl));
-            Assert.Equal(nonPrefixBefore, await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
 
-    [Fact]
-    public async Task StructuralDriftRejectsWithoutDataEffects()
-    {
-        var schema = "drift_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-            await PersistenceTestSupport.SeedRepresentativeRowsAsync(schemaUrl);
-            await using (var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
+            Assert.Equal(true, await PersistenceTestSupport.ScalarAsync(observer, "SELECT to_regclass('customers') IS NULL"));
+            if (Equals(false, await PersistenceTestSupport.ScalarAsync(observer, """SELECT to_regclass('"__EFMigrationsHistory"') IS NULL""")))
             {
-                await PersistenceTestSupport.ExecuteAsync(connection, "DROP INDEX transactions_customer_unconfirmed_idx");
+                Assert.Equal(0L, await PersistenceTestSupport.ScalarAsync(observer, """SELECT count(*) FROM "__EFMigrationsHistory" """));
             }
-            IReadOnlyList<string> before = await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => PersistenceTestSupport.RunCoordinatorAsync(schemaUrl));
-            Assert.Equal(before, await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task PartialEfProgressResumesFromCommittedHistory()
-    {
-        var schema = "partial_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await PersistenceTestSupport.ApplyLegacyAsync(schemaUrl, 5, canonicalMarkerPresent: true);
-            await PersistenceTestSupport.RunEfToAsync(schemaUrl, LegacyMigrations.All[5].EfId);
-
-            await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-            Assert.Equal(6L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM \"__EFMigrationsHistory\"")));
-
+            Assert.Equal(true, await PersistenceTestSupport.ScalarAsync(observer, _lockProbeSql));
+            Assert.Equal(true, await PersistenceTestSupport.ScalarAsync(observer, _unlockProbeSql));
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-
-            Assert.Equal((long)MigrationCatalog.EfIds.Count, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM \"__EFMigrationsHistory\"")));
-            Assert.Equal(5L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM schema_migrations")));
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
+            Assert.Equal(MigrationCatalog.InitialBaselineId, await PersistenceTestSupport.ScalarAsync(observer, """SELECT "MigrationId" FROM "__EFMigrationsHistory" """));
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
-    [Fact]
-    public async Task ConcurrentInitializersSerializeOnTheSessionAdvisoryLock()
+    private static readonly string _lockProbeSql = $"SELECT pg_try_advisory_lock({InitializationCoordinator.LockKey1}, {InitializationCoordinator.LockKey2})";
+    private static readonly string _unlockProbeSql = $"SELECT pg_advisory_unlock({InitializationCoordinator.LockKey1}, {InitializationCoordinator.LockKey2})";
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ConcurrentInitializersSerializeOnTheSessionAdvisoryLock(bool firstSync, bool secondSync)
     {
         var schema = "concurrent_" + Guid.NewGuid().ToString("N");
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             var barrier = new BarrierInitializationFaultInjector(BarrierInitializationFaultInjector.BarrierPoint.AfterMigrationCommit);
-            Task first = PersistenceTestSupport.RunCoordinatorAsync(schemaUrl, barrier);
-            await barrier.Reached.Task.WaitAsync(TimeSpan.FromSeconds(15));
-
-            Task second = PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-            await Task.Delay(500);
-            Assert.False(second.IsCompleted, "second initializer must wait on the session advisory lock");
-
-            barrier.Release.TrySetResult();
-            await Task.WhenAll(first, second);
-
+            string ownerUrl = DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema);
+            Task Start(bool synchronous, IInitializationFaultInjector faultInjector)
+            {
+                InitializationCoordinator coordinator = new(ownerUrl, faultInjector);
+                return synchronous ? Task.Run(coordinator.Initialize) : coordinator.InitializeAsync();
+            }
+            Task first = Start(firstSync, barrier);
+            Task second = Task.CompletedTask;
+            var contender = new CountingInitializationFaultInjector();
+            try
+            {
+                await barrier.Reached.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                second = Start(secondSync, contender);
+                await contender.FirstFailedAttempt.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                Assert.False(second.IsCompleted, "the second initializer must wait on the session advisory lock");
+            }
+            finally
+            {
+                barrier.Release.TrySetResult();
+                await Task.WhenAll(first, second);
+            }
             await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
             Assert.Equal((long)MigrationCatalog.EfIds.Count, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM \"__EFMigrationsHistory\"")));
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
     [Fact]
-    public async Task SyncAndMixedInitializersSerializeOnTheSessionAdvisoryLock()
-    {
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string syncSchema = "sync_" + Guid.NewGuid().ToString("N");
-        string mixedSchema = "mixed_" + Guid.NewGuid().ToString("N");
-        string syncUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, syncSchema);
-        string mixedUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, mixedSchema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, syncSchema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, mixedSchema);
-        try
-        {
-            string syncOwnerUrl = DatabaseRoleFixture.AppendRole(syncUrl, DatabaseIsolationContract.OwnerRole);
-            var syncBarrier = new BarrierInitializationFaultInjector(BarrierInitializationFaultInjector.BarrierPoint.AfterMigrationCommit);
-            Task firstSync = Task.Run(() => new InitializationCoordinator(syncOwnerUrl, syncBarrier).Initialize());
-            await syncBarrier.Reached.Task.WaitAsync(TimeSpan.FromSeconds(15));
-            Task secondSync = Task.Run(() => new InitializationCoordinator(syncOwnerUrl, NoopInitializationFaultInjector.Instance).Initialize());
-            await Task.Delay(500);
-            Assert.False(secondSync.IsCompleted, "second synchronous initializer must wait on the session advisory lock");
-            syncBarrier.Release.TrySetResult();
-            await Task.WhenAll(firstSync, secondSync);
-
-            string mixedOwnerUrl = DatabaseRoleFixture.AppendRole(mixedUrl, DatabaseIsolationContract.OwnerRole);
-            var mixedBarrier = new BarrierInitializationFaultInjector(BarrierInitializationFaultInjector.BarrierPoint.AfterMigrationCommit);
-            Task firstMixedSync = Task.Run(() => new InitializationCoordinator(mixedOwnerUrl, mixedBarrier).Initialize());
-            await mixedBarrier.Reached.Task.WaitAsync(TimeSpan.FromSeconds(15));
-            Task secondMixedAsync = PersistenceTestSupport.RunCoordinatorAsync(mixedUrl);
-            await Task.Delay(500);
-            Assert.False(secondMixedAsync.IsCompleted, "mixed async entrant must wait on the synchronous initializer");
-            mixedBarrier.Release.TrySetResult();
-            await Task.WhenAll(firstMixedSync, secondMixedAsync);
-
-            await using var syncConnection = await PersistenceTestSupport.OpenSchemaConnectionAsync(syncUrl);
-            await using var mixedConnection = await PersistenceTestSupport.OpenSchemaConnectionAsync(mixedUrl);
-            Assert.Equal((long)MigrationCatalog.EfIds.Count, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(syncConnection, "SELECT COUNT(*) FROM \"__EFMigrationsHistory\"")));
-            Assert.Equal((long)MigrationCatalog.EfIds.Count, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(mixedConnection, "SELECT COUNT(*) FROM \"__EFMigrationsHistory\"")));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, syncSchema);
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, mixedSchema);
-        }
-    }
-
-    [Fact]
-    public async Task ContenderWaitsAtBeforeBackfillGap()
-    {
-        var schema = "gap_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await PersistenceTestSupport.SeedLegacyBackfillFixtureAsync(schemaUrl);
-            await AssertContenderWaitsAtAsync(schemaUrl, BarrierInitializationFaultInjector.BarrierPoint.BeforeBackfill);
-
-            await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task ContenderWaitsDuringBackfillStaging()
-    {
-        var schema = "gapstaging_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await PersistenceTestSupport.SeedLegacyBackfillFixtureAsync(schemaUrl);
-            await AssertContenderWaitsAtAsync(schemaUrl, BarrierInitializationFaultInjector.BarrierPoint.AfterBackfillStaging);
-
-            await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task ContenderWaitsBeforeBackfillMarker()
-    {
-        var schema = "gapmarker_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await PersistenceTestSupport.SeedLegacyBackfillFixtureAsync(schemaUrl);
-            await AssertContenderWaitsAtAsync(schemaUrl, BarrierInitializationFaultInjector.BarrierPoint.BeforeBackfillMarker);
-
-            await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task MarkerPresentNoPendingConcurrencyUsesTheSameLock()
+    public async Task CompleteBaselineValidationUsesTheSameLock()
     {
         var schema = "nopending_" + Guid.NewGuid().ToString("N");
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
@@ -441,11 +120,10 @@ public sealed class PersistenceMigrationTests
 
             await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
             Assert.Equal((long)MigrationCatalog.EfIds.Count, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM \"__EFMigrationsHistory\"")));
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
@@ -455,7 +133,7 @@ public sealed class PersistenceMigrationTests
         var schema = "samepid_" + Guid.NewGuid().ToString("N");
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             var barrier = new BarrierInitializationFaultInjector(BarrierInitializationFaultInjector.BarrierPoint.AfterMigrationCommit);
@@ -475,7 +153,7 @@ public sealed class PersistenceMigrationTests
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
@@ -485,7 +163,7 @@ public sealed class PersistenceMigrationTests
         var schema = "cancel_" + Guid.NewGuid().ToString("N");
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             var barrier = new BarrierInitializationFaultInjector(BarrierInitializationFaultInjector.BarrierPoint.AfterMigrationCommit);
@@ -506,7 +184,7 @@ public sealed class PersistenceMigrationTests
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
@@ -546,51 +224,12 @@ public sealed class PersistenceMigrationTests
     }
 
     [Fact]
-    public async Task ForcedSessionLossAbortsBackfillWithoutMarker()
-    {
-        var schema = "sessionloss_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            var barrier = new BarrierInitializationFaultInjector(BarrierInitializationFaultInjector.BarrierPoint.BeforeBackfill);
-            Task first = PersistenceTestSupport.RunCoordinatorAsync(schemaUrl, barrier);
-            await barrier.Reached.Task.WaitAsync(TimeSpan.FromSeconds(15));
-
-            int backendPid = barrier.BackendPid ?? throw new InvalidOperationException("initializer backend id was not captured");
-            Assert.True(backendPid > 0);
-            await using (var observer = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
-            {
-                int observedPid = Convert.ToInt32(await PersistenceTestSupport.ScalarAsync(observer,
-                    $"SELECT l.pid FROM pg_locks l JOIN pg_database d ON d.oid = l.database WHERE l.locktype = 'advisory' AND l.classid = {InitializationCoordinator.LockKey1}::oid AND l.objid = {InitializationCoordinator.LockKey2}::oid AND l.objsubid = 2 AND d.datname = current_database()"));
-                Assert.Equal(backendPid, observedPid);
-                await PersistenceTestSupport.ScalarAsync(observer, $"SELECT pg_terminate_backend({backendPid})");
-            }
-
-            barrier.Release.TrySetResult();
-            await Assert.ThrowsAnyAsync<Exception>(() => first);
-
-            await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-            Assert.Equal((long)MigrationCatalog.EfIds.Count, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM \"__EFMigrationsHistory\"")));
-            Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
-
-            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
     public async Task AmbiguousLockAcquisitionAbortsBeforeSchemaEffects()
     {
         var schema = "ambiguous_" + Guid.NewGuid().ToString("N");
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             var fault = new FaultingInitializationFaultInjector(FaultingInitializationFaultInjector.FaultPoint.AfterLockAcquireAttempt);
@@ -603,7 +242,7 @@ public sealed class PersistenceMigrationTests
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
@@ -613,7 +252,7 @@ public sealed class PersistenceMigrationTests
         var schema = "unlock_" + Guid.NewGuid().ToString("N");
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             var fault = new FaultingInitializationFaultInjector(FaultingInitializationFaultInjector.FaultPoint.BeforeUnlock);
@@ -622,77 +261,18 @@ public sealed class PersistenceMigrationTests
 
             await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
             Assert.Equal((long)MigrationCatalog.EfIds.Count, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM \"__EFMigrationsHistory\"")));
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
             Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection,
                 $"SELECT COUNT(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database WHERE l.locktype = 'advisory' AND l.classid = {InitializationCoordinator.LockKey1}::oid AND l.objid = {InitializationCoordinator.LockKey2}::oid AND l.objsubid = 2 AND d.datname = current_database()")));
 
+            Assert.Equal(true, await PersistenceTestSupport.ScalarAsync(connection, _lockProbeSql));
+            Assert.Equal(true, await PersistenceTestSupport.ScalarAsync(connection, _unlockProbeSql));
+            object? rowVersion = await PersistenceTestSupport.ScalarAsync(connection, """SELECT xmin::text FROM "__EFMigrationsHistory" """);
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
+            Assert.Equal(rowVersion, await PersistenceTestSupport.ScalarAsync(connection, """SELECT xmin::text FROM "__EFMigrationsHistory" """));
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task CancellationDuringBackfillStagingRollsBackTheAtomicTransformation()
-    {
-        var schema = "staging_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await PersistenceTestSupport.ApplyLegacyAsync(schemaUrl, 6);
-            await using var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-
-            Guid customerId = Guid.NewGuid();
-            Guid accountId = Guid.NewGuid();
-            Guid categoryId = Guid.NewGuid();
-            Guid statementId = Guid.NewGuid();
-            Guid transactionId = Guid.NewGuid();
-            await PersistenceTestSupport.ExecuteAsync(connection, $"""
-                INSERT INTO customers (id, canonical_email, password_hash, created_at, updated_at)
-                VALUES ('{customerId}', 'staging@example.test', 'hash', NOW(), NOW());
-                INSERT INTO financial_accounts (id, customer_id, display_name, currency, created_at, updated_at)
-                VALUES ('{accountId}', '{customerId}', 'Cheque', 'ZAR', NOW(), NOW());
-                INSERT INTO categories (id, customer_id, display_name, normalized_name, kind, is_system, is_default, created_at, updated_at)
-                VALUES ('{categoryId}', '{customerId}', 'Groceries', 'groceries', 'Expense', FALSE, FALSE, NOW(), NOW());
-                INSERT INTO statement_imports (
-                    id, customer_id, financial_account_id, source_type, statement_label,
-                    statement_fingerprint, start_date, end_date, created_at, updated_at)
-                VALUES (
-                    '{statementId}', '{customerId}', '{accountId}', 'fnb_csv', 'Staging statement',
-                    'legacy-fingerprint', DATE '2025-01-01', DATE '2025-01-31', NOW(), NOW());
-                INSERT INTO transactions (
-                    id, customer_id, financial_account_id, statement_import_id, transaction_date,
-                    description, normalized_description, amount, category_id, source_type,
-                    source_row_number, identity_key, created_at, updated_at)
-                VALUES (
-                    '{transactionId}', '{customerId}', '{accountId}', '{statementId}', DATE '2025-01-05',
-                    'Staging row', 'staging row', -12.34, '{categoryId}', 'fnb_csv',
-                    1, 'legacy-key', NOW(), NOW());
-                """);
-
-            var barrier = new BarrierInitializationFaultInjector(BarrierInitializationFaultInjector.BarrierPoint.AfterBackfillStaging);
-            using var cancellation = new CancellationTokenSource();
-            Task coordinator = PersistenceTestSupport.RunCoordinatorAsync(schemaUrl, barrier, cancellation.Token);
-            await barrier.Reached.Task.WaitAsync(TimeSpan.FromSeconds(15));
-            cancellation.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => coordinator);
-
-            Assert.Equal("legacy-key", (string)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT identity_key FROM transactions"))!);
-            Assert.Equal("legacy-fingerprint", (string)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT statement_fingerprint FROM statement_imports"))!);
-            Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
-
-            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-            Assert.NotEqual("legacy-key", (string)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT identity_key FROM transactions"))!);
-            Assert.NotEqual("legacy-fingerprint", (string)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT statement_fingerprint FROM statement_imports"))!);
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
@@ -768,7 +348,7 @@ public sealed class PersistenceMigrationTests
         var schema = "quotedliteral_" + Guid.NewGuid().ToString("N");
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
@@ -783,12 +363,12 @@ public sealed class PersistenceMigrationTests
             }
 
             IReadOnlyList<string> before = await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => PersistenceTestSupport.RunCoordinatorAsync(schemaUrl));
+            await Assert.ThrowsAsync<BaselineAdmissionException>(() => PersistenceTestSupport.RunCoordinatorAsync(schemaUrl));
             Assert.Equal(before, await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl));
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
@@ -808,35 +388,6 @@ public sealed class PersistenceMigrationTests
     public async Task MerchantKeyLiteralContainingPlaceholderTextRejectsWithoutDataEffects()
     {
         await AssertDriftRejectedAsync(MerchantKeyFunctionSql("[^a-z0-9]+__argus_quoted_1__"));
-    }
-
-    [Fact]
-    public async Task OlderPrefixDriftRejectsBeforeMigrationEffects()
-    {
-        var schema = "prefixdrift_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await PersistenceTestSupport.ApplyLegacyAsync(schemaUrl, 5, canonicalMarkerPresent: true);
-            await PersistenceTestSupport.SeedLegacy0005RowsAsync(schemaUrl);
-            await using (var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
-            {
-                await PersistenceTestSupport.ExecuteAsync(connection, "DROP INDEX transactions_customer_account_idx");
-            }
-
-            IReadOnlyList<string> before = await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => PersistenceTestSupport.RunCoordinatorAsync(schemaUrl));
-            Assert.Equal(before, await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl));
-
-            await using var check = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-            Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(check, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = '__EFMigrationsHistory'")));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
     }
 
     private static string MerchantKeyFunctionSql(string regexLiteral,
@@ -867,7 +418,7 @@ public sealed class PersistenceMigrationTests
         var schema = "semantic_" + Guid.NewGuid().ToString("N");
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
@@ -878,12 +429,12 @@ public sealed class PersistenceMigrationTests
             }
             IReadOnlyList<string> before = await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl);
 
-            await Assert.ThrowsAsync<InvalidOperationException>(() => PersistenceTestSupport.RunCoordinatorAsync(schemaUrl));
+            await Assert.ThrowsAsync<BaselineAdmissionException>(() => PersistenceTestSupport.RunCoordinatorAsync(schemaUrl));
             Assert.Equal(before, await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl));
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
@@ -894,7 +445,7 @@ public sealed class PersistenceMigrationTests
         var foreignSchema = "other_" + Guid.NewGuid().ToString("N");
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
@@ -910,84 +461,12 @@ public sealed class PersistenceMigrationTests
             }
 
             IReadOnlyList<string> before = await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => PersistenceTestSupport.RunCoordinatorAsync(schemaUrl));
+            await Assert.ThrowsAsync<BaselineAdmissionException>(() => PersistenceTestSupport.RunCoordinatorAsync(schemaUrl));
             Assert.Equal(before, await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl));
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, foreignSchema);
-        }
-    }
-
-    [Fact]
-    public async Task EmptyRetainedLegacyLedgerRecoversFromZero()
-    {
-        var schema = "emptyledger_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await using (var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
-            {
-                await PersistenceTestSupport.ExecuteAsync(connection, """
-                    CREATE TABLE schema_migrations (
-                        name TEXT PRIMARY KEY,
-                        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                    );
-                    CREATE TABLE data_migrations (
-                        name TEXT PRIMARY KEY,
-                        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                    );
-                    """);
-            }
-
-            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-
-            await using var check = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-            Assert.Equal((long)MigrationCatalog.EfIds.Count, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(check, "SELECT COUNT(*) FROM \"__EFMigrationsHistory\"")));
-            Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(check, "SELECT COUNT(*) FROM schema_migrations")));
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(check, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
-            Assert.Equal(29L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(check, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'")));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task CanonicalMarkerWithoutSchemaProgressRejects()
-    {
-        var schema = "markerzero_" + Guid.NewGuid().ToString("N");
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await using (var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
-            {
-                await PersistenceTestSupport.ExecuteAsync(connection, """
-                    CREATE TABLE schema_migrations (
-                        name TEXT PRIMARY KEY,
-                        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                    );
-                    CREATE TABLE data_migrations (
-                        name TEXT PRIMARY KEY,
-                        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                    );
-                    INSERT INTO data_migrations (name) VALUES ('0006_canonical_identity_backfill');
-                    """);
-            }
-
-            await Assert.ThrowsAsync<InvalidOperationException>(() => PersistenceTestSupport.RunCoordinatorAsync(schemaUrl));
-            await using var check = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-            Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(check, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = '__EFMigrationsHistory'")));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
@@ -1001,17 +480,4 @@ public sealed class PersistenceMigrationTests
         Assert.Contains("design-time database access", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task<List<string>> ReadLedgerAsync(NpgsqlConnection connection)
-    {
-        var entries = new List<string>();
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT name || '|' || applied_at::text FROM schema_migrations ORDER BY applied_at, name";
-        await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            entries.Add(reader.GetString(0));
-        }
-
-        return entries;
-    }
 }

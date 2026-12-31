@@ -20,7 +20,7 @@ function makeRoot(brand = 'public static class Brand { public const string Produ
   return root;
 }
 
-function makeSpawn({ roleExists = false } = {}) {
+function makeSpawn({ roleExists = false, populated = false, differentCluster = false, refuseBaseline = false, failedExistence = false, unsafeRoles = false } = {}) {
   let hexCounter = 0;
   const calls = [];
   const spawn = (command, args, options = {}) => {
@@ -40,19 +40,36 @@ function makeSpawn({ roleExists = false } = {}) {
     }
     if (command === "docker" && args[0] === "exec") {
       const sql = options.input ?? "";
-      if (sql.includes("SELECT 1 FROM pg_roles WHERE rolname = ")) {
+      if (sql.includes("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ")) {
         return ok(roleExists ? "1" : "0");
       }
-      if (sql.includes("SELECT rolcanlogin")) {
-        const isOwner = sql.includes("'argus_owner'");
-        return ok(isOwner ? "false|false|false|false|false|false" : "true|false|false|false|false|false");
+      if (sql.includes("WITH application_roles AS") && !sql.includes("BEGIN;")) {
+        return ok(unsafeRoles ? "0" : "1");
       }
-      if (sql.includes("pg_database WHERE datname")) {
-        return ok("0");
+      if (sql.includes("pg_catalog.pg_database WHERE datname")) {
+        if (failedExistence) return { status: 1, stdout: "", stderr: "probe failed" };
+        return ok(populated ? "1" : "0");
+      }
+      if (sql.includes("pg_catalog.pg_control_system()") && !sql.includes("BEGIN;")) {
+        const database = args[args.indexOf("-d") + 1];
+        return ok(`100|${database}|${database === "postgres" ? 5 : 11}|2200|postgres|postgres`);
       }
       return ok();
     }
     if (command === "dotnet" && args[0] === "run") {
+      const url = new URL(options.env.ARGUS_DATABASE_URL);
+      const database = url.pathname.slice(1);
+      const oid = database === "postgres" ? 5 : 11;
+      if (args.at(-1) === "probe-bootstrap-target") {
+        return ok(`bootstrap-target ${differentCluster ? 999 : 100}|${database}|${oid}|2200|postgres|postgres|${populated ? "existing" : "empty"}`);
+      }
+      if (args.at(-1) === "probe-bootstrap-login") {
+        return ok(`bootstrap-login ${database}|${oid}|2200|${url.username}|${url.searchParams.get("role") ?? url.username}`);
+      }
+      if (args.at(-1) === "inspect-bootstrap-baseline" && refuseBaseline) {
+        return { status: 1, stdout: "", stderr: "database migration history is invalid or belongs to an unsupported lineage" };
+      }
+      if (args.at(-1) === "inspect-bootstrap-baseline") return ok("bootstrap-baseline complete");
       return ok("");
     }
     return ok();
@@ -95,7 +112,7 @@ test("bootstrap writes runtime-only backend/.env and delivers secrets per child"
   assert.match(maintenanceEnv, /ARGUS_DATABASE_URL=postgres:\/\/argus_migrator:/);
   assert.equal(fs.statSync(path.join(root, "backend", ".env.maintenance")).mode & 0o777, 0o600);
 
-  const runs = dotnetRuns(calls);
+  const runs = dotnetRuns(calls).filter(call => ["migrate", "seed"].includes(call.args.at(-1)));
   assert.equal(runs.length, 2);
   const migrate = runs[0];
   const seed = runs[1];
@@ -117,7 +134,7 @@ test("bootstrap preserves existing runtime and maintenance values on a re-run", 
     path.join(root, "backend", ".env.maintenance"),
     "ARGUS_DATABASE_URL=postgres://argus_migrator:existing@127.0.0.1:55432/argus_bootstrap_t10?search_path=public\n",
   );
-  const { spawn } = makeSpawn({ roleExists: true });
+  const { spawn, calls } = makeSpawn({ roleExists: true, populated: true });
   const result = runBootstrap({
     spawnSync: spawn,
     root,
@@ -132,6 +149,8 @@ test("bootstrap preserves existing runtime and maintenance values on a re-run", 
   });
 
   assert.equal(result.ok, true);
+  assert.equal(calls.some(call => /GRANT |CREATE ROLE |CREATE DATABASE /.test(call.options.input ?? "")), false);
+  assert.deepEqual(dotnetRuns(calls).map(call => call.args.at(-1)).slice(-3), ["inspect-bootstrap-baseline", "validate-runtime-database", "seed"]);
   assert.match(
     fs.readFileSync(path.join(root, "backend", ".env"), "utf8"),
     /ARGUS_DATABASE_URL=postgres:\/\/argus_runtime:existing@/,
@@ -214,6 +233,66 @@ test("bootstrap blocks a privileged runtime URL instead of silently keeping it",
   });
 
   assert.equal(result.ok, false);
-  assert.match(result.message, /not the argus_runtime runtime login/);
+  assert.match(result.message, /not the argus_runtime login/);
   assert.equal(dotnetRuns(calls).length, 0);
 });
+
+test("bootstrap does not fall back to local psql when an explicit container is unavailable", () => {
+  const root = makeRoot();
+  const { spawn, calls } = makeSpawn();
+  const result = runBootstrap({
+    spawnSync: spawn, root,
+    env: { ARGUS_DATABASE_URL: ADMIN_URL, ARGUS_DOCKER_CONTAINER: "not-running" },
+    log: () => {}, output: () => {}, error: () => {},
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /selected PostgreSQL container is not running/);
+  assert.equal(calls.some(call => call.command === "psql" && call.args[0] !== "--version"), false);
+  assert.equal(dotnetRuns(calls).length, 0);
+  assert.equal(fs.existsSync(path.join(root, "backend", ".env")), false);
+});
+
+test("bootstrap refuses unsafe cluster roles before it creates a missing database", () => {
+  const root = makeRoot();
+  const { spawn, calls } = makeSpawn({ roleExists: true, unsafeRoles: true });
+  const result = runBootstrap({
+    spawnSync: spawn, root,
+    env: { ARGUS_DATABASE_URL: ADMIN_URL, ARGUS_DOCKER_CONTAINER: "argus_pg16_t10",
+      ARGUS_RUNTIME_PASSWORD: "fixture-runtime", ARGUS_MIGRATOR_PASSWORD: "fixture-migrator" },
+    log: () => {}, output: () => {}, error: () => {},
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /database roles, memberships, or privileges do not match/);
+  assert.equal(calls.some(call => /CREATE DATABASE|CREATE ROLE|GRANT /.test(call.options.input ?? "")), false);
+  assert.equal(fs.existsSync(path.join(root, "backend", ".env")), false);
+});
+
+for (const [name, adminUrl, runtimeDatabase, mock, skipSeed, error] of [
+  ["saved URL for another database", ADMIN_URL, "wrong_database", {}, false, /different database target/],
+  ["malformed database name", ADMIN_URL + "%27", "argus_bootstrap_t10", {}, false, /single lowercase database identifier/],
+  ["mismatched admin transport", ADMIN_URL, "argus_bootstrap_t10", { differentCluster: true }, false, /different PostgreSQL targets/],
+  ["failed database existence probe", ADMIN_URL, "argus_bootstrap_t10", { failedExistence: true }, false, /admin probe or preparation failed/],
+  ["old target even when skipSeed is set", ADMIN_URL, "argus_bootstrap_t10", { refuseBaseline: true }, true, /could not be verified/],
+]) {
+  test(`bootstrap refuses ${name} before any SQL or file mutation`, () => {
+    const root = makeRoot();
+    const files = new Map([
+      ["backend/.env", `ARGUS_DATABASE_URL=postgres://argus_runtime:kept@127.0.0.1:55432/${runtimeDatabase}\n`],
+      ["backend/.env.maintenance", "ARGUS_DATABASE_URL=postgres://argus_migrator:kept@127.0.0.1:55432/argus_bootstrap_t10\n"],
+      ["frontend/.env", "AUTH_SECRET=kept\n"],
+    ]);
+    for (const [file, contents] of files) fs.writeFileSync(path.join(root, file), contents);
+    const { spawn, calls } = makeSpawn({ roleExists: true, populated: true, ...mock });
+    const result = runBootstrap({
+      spawnSync: spawn, root, skipSeed,
+      env: { ARGUS_DATABASE_URL: adminUrl, ARGUS_DOCKER_CONTAINER: "argus_pg16_t10" },
+      log: () => {}, output: () => {}, error: () => {},
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.message, error);
+    assert.equal(calls.some(call => /\b(CREATE DATABASE|CREATE ROLE|ALTER ROLE|GRANT|REVOKE)\b/.test(call.options.input ?? "")), false);
+    assert.equal(dotnetRuns(calls).some(call => ["migrate", "seed"].includes(call.args.at(-1))), false);
+    for (const [file, contents] of files) assert.equal(fs.readFileSync(path.join(root, file), "utf8"), contents);
+    assert.equal(fs.existsSync(path.join(root, "backend", ".env.bootstrap.lock")), false);
+  });
+}

@@ -6,46 +6,15 @@ using argus.Server.Security;
 
 namespace argus.Server.Tests;
 
-public sealed class PersistenceModelTests
+public sealed partial class PersistenceModelTests
 {
     [Fact]
-    public async Task FreshAndLegacySchemasHaveTheSameCatalogManifest()
-    {
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string freshSchema = "model_fresh_" + Guid.NewGuid().ToString("N");
-        string legacySchema = "model_legacy_" + Guid.NewGuid().ToString("N");
-        string freshUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, freshSchema);
-        string legacyUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, legacySchema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, freshSchema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, legacySchema);
-        try
-        {
-            await PersistenceTestSupport.RunCoordinatorAsync(freshUrl);
-            await PersistenceTestSupport.ApplyLegacyAsync(legacyUrl, 10, canonicalMarkerPresent: true);
-            await PersistenceTestSupport.RunCoordinatorAsync(legacyUrl);
-
-            CatalogSnapshot fresh = await PersistenceTestSupport.ReadCatalogAsync(freshUrl);
-            CatalogSnapshot legacy = await PersistenceTestSupport.ReadCatalogAsync(legacyUrl);
-
-            Assert.Equal(fresh.Tables, legacy.Tables);
-            Assert.Equal(fresh.Columns, legacy.Columns);
-            Assert.Equal(fresh.Indexes, legacy.Indexes);
-            Assert.Equal(fresh.Constraints, legacy.Constraints);
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, freshSchema);
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, legacySchema);
-        }
-    }
-
-    [Fact]
-    public async Task ModelKeepsLegacyShapeAndDeliberateMissingForeignKeys()
+    public async Task ModelKeepsBusinessShapeAndDeliberateMissingForeignKeys()
     {
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schema = "model_shape_" + Guid.NewGuid().ToString("N");
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
@@ -58,8 +27,8 @@ public sealed class PersistenceModelTests
                   AND table_name NOT IN ('schema_migrations', 'data_migrations', '__EFMigrationsHistory')
                 """)));
             Assert.Equal((long)MigrationCatalog.EfIds.Count, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM \"__EFMigrationsHistory\"")));
-            Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM schema_migrations")));
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM data_migrations WHERE name = '0006_canonical_identity_backfill'")));
+            Assert.Equal(true, await PersistenceTestSupport.ScalarAsync(connection, "SELECT to_regclass('schema_migrations') IS NULL"));
+            Assert.Equal(true, await PersistenceTestSupport.ScalarAsync(connection, "SELECT to_regclass('data_migrations') IS NULL"));
 
             Assert.Equal("ALWAYS", (string)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT is_generated FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'transactions' AND column_name = 'merchant_key'"))!);
             Assert.Contains("argus_merchant_key", (string)(await PersistenceTestSupport.ScalarAsync(connection, "SELECT generation_expression FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'transactions' AND column_name = 'merchant_key'"))!, StringComparison.Ordinal);
@@ -102,21 +71,20 @@ public sealed class PersistenceModelTests
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
     [Fact]
-    public async Task AdoptedRowsAreReadableThroughExistingApiAndForeignOwnersAreDenied()
+    public async Task BaselineRowsAreReadableThroughExistingApiAndForeignOwnersAreDenied()
     {
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schema = "model_api_" + Guid.NewGuid().ToString("N");
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        string? originalTestUrl = Environment.GetEnvironmentVariable("ARGUS_TEST_DATABASE_URL");
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
-            await PersistenceTestSupport.ApplyLegacyAsync(schemaUrl, 10, canonicalMarkerPresent: true);
+            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
             await using (var connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
             {
                 Guid customerId = Guid.NewGuid();
@@ -140,9 +108,7 @@ public sealed class PersistenceModelTests
                     VALUES ('{Guid.NewGuid()}', '{customerId}', '{tokenHash}', NOW() + INTERVAL '1 hour', NOW(), NOW());
                     """);
 
-                await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-                Environment.SetEnvironmentVariable("ARGUS_TEST_DATABASE_URL", schemaUrl);
-                using var factory = new KitFactory();
+                using var factory = new KitFactory(null, null, null, runtimeUrl: DatabaseRoleFixture.RuntimeSchemaUrl(databaseUrl, schema));
                 using HttpClient client = factory.CreateClient();
 
                 using var meRequest = new HttpRequestMessage(HttpMethod.Get, "/v1/me");
@@ -175,8 +141,7 @@ public sealed class PersistenceModelTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("ARGUS_TEST_DATABASE_URL", originalTestUrl);
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 }

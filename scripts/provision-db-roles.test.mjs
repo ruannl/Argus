@@ -6,17 +6,17 @@ function ok(stdout = "") {
   return { status: 0, stdout, stderr: "" };
 }
 
-function fakeSpawn({ attributes = "false", exists = false, roleExists = () => exists, attributesFor } = {}) {
+function fakeSpawn({ unsafeRoles = false, exists = false, roleExists = () => exists } = {}) {
   const calls = [];
   const spawn = (command, args, options = {}) => {
     const sql = options.input ?? "";
     calls.push({ command, args, options, sql });
     const role = sql.match(/rolname = '([^']+)'/)?.[1];
-    if (sql.includes("SELECT 1 FROM pg_roles WHERE rolname = ")) {
+    if (sql.includes("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ")) {
       return ok(roleExists(role) ? "1" : "0");
     }
-    if (sql.includes("SELECT rolcanlogin")) {
-      return ok(attributesFor?.(role) ?? attributes);
+    if (sql.includes("WITH application_roles AS") && !sql.includes("BEGIN;")) {
+      return ok(unsafeRoles ? "0" : "1");
     }
     if (sql.includes("BEGIN;")) {
       return ok();
@@ -49,6 +49,13 @@ test("provisionRoles creates missing roles once without printing passwords", () 
   assert.match(sql, /CREATE ROLE argus_migrator LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT PASSWORD 'migrator-password-value'/);
   assert.match(sql, /CREATE ROLE argus_runtime LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT NOCREATEDB NOCREATEROLE PASSWORD 'runtime-password-value'/);
   assert.match(sql, /GRANT argus_owner TO argus_migrator/);
+  const transaction = calls.find(call => call.sql.startsWith("BEGIN;")).sql;
+  assert.equal((transaction.match(/DO \$role_contract\$/g) ?? []).length, 2);
+  assert.ok(transaction.indexOf("DO $role_contract$") < transaction.indexOf("CREATE ROLE"));
+  assert.ok(transaction.lastIndexOf("DO $role_contract$") > transaction.indexOf("GRANT CONNECT"));
+  assert.ok(transaction.lastIndexOf("DO $role_contract$") < transaction.indexOf("COMMIT;"));
+  assert.match(transaction, /rolreplication/);
+  assert.match(transaction, /m\.roleid IN \(SELECT oid FROM application_roles\) OR m\.member IN/);
   const output = lines.join("\n");
   assert.doesNotMatch(output, /migrator-password-value|runtime-password-value/);
   for (const call of calls) {
@@ -64,12 +71,11 @@ test("provisionRoles creates missing roles once without printing passwords", () 
 test("provisionRoles keeps existing matching roles and never resets their password", () => {
   const spawn = (command, args, options = {}) => {
     const sql = options.input ?? "";
-    if (sql.includes("SELECT 1 FROM pg_roles WHERE rolname = ")) {
+    if (sql.includes("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ")) {
       return ok("1");
     }
-    if (sql.includes("SELECT rolcanlogin")) {
-      const isOwner = sql.includes("'argus_owner'");
-      return ok(isOwner ? "false|false|false|false|false|false" : "true|false|false|false|false|false");
+    if (sql.includes("WITH application_roles AS") && !sql.includes("BEGIN;")) {
+      return ok("1");
     }
     if (sql.includes("BEGIN;")) {
       return ok();
@@ -94,7 +100,7 @@ test("provisionRoles keeps existing matching roles and never resets their passwo
 });
 
 test("provisionRoles refuses to repair an existing role with unexpected attributes", () => {
-  const { spawn } = fakeSpawn({ exists: true, attributes: "true|false|false|false|false|true" });
+  const { spawn } = fakeSpawn({ exists: true, unsafeRoles: true });
   assert.throws(
     () =>
       provisionRoles({
@@ -104,7 +110,7 @@ test("provisionRoles refuses to repair an existing role with unexpected attribut
         dockerContainer: "argus_pg16_t10",
         log: () => {},
       }),
-    /unexpected attributes/,
+    /database roles, memberships, or privileges do not match/,
   );
 });
 
@@ -143,7 +149,6 @@ test("provisionRoles requires a password for each missing login role independent
 test("provisionRoles refuses an existing owner with a missing runtime login password", () => {
   const { spawn, calls } = fakeSpawn({
     roleExists: (role) => role === "argus_owner",
-    attributes: "false|false|false|false|false|false",
   });
   assert.throws(
     () =>
@@ -210,8 +215,11 @@ test("provisionRoles treats an explicit none container as native psql", () => {
   const spawn = (command, args, options = {}) => {
     calls.push({ command, args, options });
     const sql = options.input ?? "";
-    if (sql.includes("SELECT 1 FROM pg_roles WHERE rolname = ")) {
+    if (sql.includes("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = ")) {
       return ok("0");
+    }
+    if (sql.includes("WITH application_roles AS") && !sql.includes("BEGIN;")) {
+      return ok("1");
     }
     return ok();
   };

@@ -338,24 +338,6 @@ namespace argus.Server.Data.Migrations
                     b.ToTable("customers", (string)null);
                 });
 
-            modelBuilder.Entity("argus.Server.Data.Entities.DataMigration", b =>
-                {
-                    b.Property<string>("Name")
-                        .HasColumnType("text")
-                        .HasColumnName("name");
-
-                    b.Property<DateTime>("AppliedAt")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("applied_at")
-                        .HasDefaultValueSql("now()");
-
-                    b.HasKey("Name")
-                        .HasName("data_migrations_pkey");
-
-                    b.ToTable("data_migrations", (string)null);
-                });
-
             modelBuilder.Entity("argus.Server.Data.Entities.EmailVerificationToken", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1238,24 +1220,6 @@ namespace argus.Server.Data.Migrations
 
                             t.HasCheckConstraint("savings_goal_entries_source_check", "(kind = 'paid_cost' AND source IN ('reserve', 'outside')) OR (kind <> 'paid_cost' AND source IS NULL)");
                         });
-                });
-
-            modelBuilder.Entity("argus.Server.Data.Entities.SchemaMigration", b =>
-                {
-                    b.Property<string>("Name")
-                        .HasColumnType("text")
-                        .HasColumnName("name");
-
-                    b.Property<DateTime>("AppliedAt")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("applied_at")
-                        .HasDefaultValueSql("now()");
-
-                    b.HasKey("Name")
-                        .HasName("schema_migrations_pkey");
-
-                    b.ToTable("schema_migrations", (string)null);
                 });
 
             modelBuilder.Entity("argus.Server.Data.Entities.Session", b =>

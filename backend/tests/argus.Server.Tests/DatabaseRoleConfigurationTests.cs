@@ -71,7 +71,7 @@ public sealed class DatabaseRoleConfigurationTests
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schema = "rlsmeta_" + Guid.NewGuid().ToString("N");
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
@@ -102,7 +102,7 @@ public sealed class DatabaseRoleConfigurationTests
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 

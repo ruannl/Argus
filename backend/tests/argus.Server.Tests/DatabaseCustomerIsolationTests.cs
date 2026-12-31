@@ -315,53 +315,6 @@ public sealed class DatabaseCustomerIsolationTests
         Assert.Equal(0, await fixture.RawCountAsync(fixture.AuthorityA, "financial_accounts", customerPredicate: fixture.CustomerB));
     }
 
-    [Fact]
-    public async Task LegacyNonOwnerSchemaLeaksWithoutRlsAndFailsClosedAfterMigration()
-    {
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schema = "legacy_rls_" + Guid.NewGuid().ToString("N");
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            await PersistenceTestSupport.ApplyLegacyAsync(schemaUrl, 10, canonicalMarkerPresent: true);
-            Guid customerA = Guid.NewGuid();
-            Guid customerB = Guid.NewGuid();
-            Guid accountA = Guid.NewGuid();
-            Guid accountB = Guid.NewGuid();
-            string sessionHash = Tokens.HashToken(Tokens.NewToken());
-            await using (var admin = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
-            {
-                await PersistenceTestSupport.ExecuteAsync(admin, $"""
-                    INSERT INTO customers (id, canonical_email, password_hash, email_verified_at, subscriber_activated_at, created_at, updated_at)
-                    VALUES
-                        ('{customerA}', 'legacy-a-{Guid.NewGuid():N}@example.test', 'hash', NOW(), NOW(), NOW(), NOW()),
-                        ('{customerB}', 'legacy-b-{Guid.NewGuid():N}@example.test', 'hash', NOW(), NOW(), NOW(), NOW());
-                    INSERT INTO sessions (id, customer_id, token_hash, expires_at, last_seen_at, created_at)
-                    VALUES ('{Guid.NewGuid()}', '{customerA}', '{sessionHash}', NOW() + INTERVAL '1 hour', NOW(), NOW());
-                    INSERT INTO financial_accounts (id, customer_id, display_name, currency, created_at, updated_at)
-                    VALUES
-                        ('{accountA}', '{customerA}', 'Legacy A', 'ZAR', NOW(), NOW()),
-                        ('{accountB}', '{customerB}', 'Legacy B', 'ZAR', NOW(), NOW());
-                    GRANT USAGE ON SCHEMA {schema} TO {DatabaseIsolationContract.RuntimeRole};
-                    GRANT SELECT ON TABLE financial_accounts TO {DatabaseIsolationContract.RuntimeRole};
-                    """);
-            }
-
-            string runtimeUrl = DatabaseRoleFixture.RuntimeSchemaUrl(databaseUrl, schema);
-            Assert.Equal(2L, await RuntimeAccountCountAsync(runtimeUrl, null, null));
-
-            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-
-            Assert.Equal(0L, await RuntimeAccountCountAsync(runtimeUrl, null, null));
-            Assert.Equal(1L, await RuntimeAccountCountAsync(runtimeUrl, customerA, sessionHash));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
     private static async Task<long> RuntimeAccountCountAsync(string runtimeUrl, Guid? customerId, string? sessionHash)
     {
         await using var connection = new NpgsqlConnection(PersistenceOptions.BuildConnectionString(runtimeUrl));
@@ -472,25 +425,15 @@ public sealed class DatabaseCustomerIsolationTests
     public async Task StartupValidationRejectsBroadGrantOnLedgerTable()
     {
         await using IsolationFixture fixture = await IsolationFixture.CreateAsync();
-        await MutateAdminAsync(fixture, $"GRANT TRUNCATE ON {fixture.Schema}.data_migrations TO {DatabaseIsolationContract.RuntimeRole};");
+        await MutateAdminAsync(fixture, $"GRANT TRUNCATE ON {fixture.Schema}.\"__EFMigrationsHistory\" TO {DatabaseIsolationContract.RuntimeRole};");
         InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(() => ValidateOwnerAsync(fixture));
-        Assert.Contains("broad grant", exception.Message);
-    }
-
-    [Fact]
-    public async Task NormalStartupRejectsMissingCanonicalBackfillMarker()
-    {
-        await using IsolationFixture fixture = await IsolationFixture.CreateAsync();
-        await MutateAdminAsync(fixture, $"DELETE FROM {fixture.Schema}.data_migrations;");
-        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            RuntimeDatabaseValidator.ValidateAsync(fixture.RuntimeSchemaUrl));
-        Assert.Contains("canonical backfill is not complete", exception.Message);
+        Assert.Contains("table or column grants differ", exception.Message);
     }
 
     private static async Task MutateAdminAsync(IsolationFixture fixture, string sql)
     {
-        await using var connection = new NpgsqlConnection(PersistenceOptions.BuildConnectionString(fixture.DatabaseUrl));
-        await connection.OpenAsync();
+        await using NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(
+            PersistenceTestSupport.SchemaUrl(fixture.DatabaseUrl, fixture.Schema));
         await PersistenceTestSupport.ExecuteAsync(connection, sql);
     }
 
@@ -612,7 +555,7 @@ public sealed class DatabaseCustomerIsolationTests
             string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
             string schema = "isolation_" + Guid.NewGuid().ToString("N");
             string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-            await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
 
             Guid customerA = Guid.NewGuid();
@@ -891,7 +834,7 @@ public sealed class DatabaseCustomerIsolationTests
 
         public async ValueTask DisposeAsync()
         {
-            await PersistenceTestSupport.DropSchemaAsync(DatabaseUrl, Schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(DatabaseUrl, Schema);
         }
 
         private static async Task SetAuthorityAsync(NpgsqlConnection connection,

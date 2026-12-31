@@ -75,14 +75,12 @@ Runtime may read and insert entries but cannot update or delete them. The goal
 row revision advances on every movement, reversal, metadata edit and lifecycle
 change.
 
-Migration prefix 14 adds the ledger table and its own forced-RLS policies and
-grants, and backfills existing prefix-13 totals into opening contribution and
-outside-funded paid-cost entries before removing the old amount columns.
-Prefix-11/12/13 inventories stay frozen; prefix-13 validation understands the
-pre-ledger goal shape so it can be upgraded. Apply migrations only through the
-maintenance coordinator; ordinary startup refuses an outdated prefix, missing
-proof, grant drift or schema drift. Never run bare `dotnet ef database update`,
-disable RLS, grant runtime ownership or rewrite migration history.
+The baseline creates the goal ledger, its forced row security and its grants
+directly. Ordinary startup validates the baseline and refuses older database
+lineages or schema and grant drift. Follow the
+[database maintenance runbook](persistence-migration-runbook.md); never run
+bare `dotnet ef database update`, disable RLS, grant runtime ownership or
+rewrite migration history.
 
 ## Customer interaction and recovery
 

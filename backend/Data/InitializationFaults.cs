@@ -15,11 +15,7 @@ public interface IInitializationFaultInjector
 
     Task AfterMigrationCommitAsync(int commitOrdinal, CancellationToken cancellationToken);
 
-    Task BeforeBackfillAsync(CancellationToken cancellationToken);
-
-    Task AfterBackfillStagingAsync(CancellationToken cancellationToken);
-
-    Task BeforeBackfillMarkerAsync(CancellationToken cancellationToken);
+    Task BeforeBaselineCommitAsync(CancellationToken cancellationToken);
 }
 
 public sealed class NoopInitializationFaultInjector : IInitializationFaultInjector
@@ -38,9 +34,5 @@ public sealed class NoopInitializationFaultInjector : IInitializationFaultInject
 
     public Task AfterMigrationCommitAsync(int commitOrdinal, CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public Task BeforeBackfillAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-
-    public Task AfterBackfillStagingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-
-    public Task BeforeBackfillMarkerAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task BeforeBaselineCommitAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }

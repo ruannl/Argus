@@ -13,7 +13,7 @@ import { spawnSync as defaultSpawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { provisionRoles, runAdminSql, sanitizeToolError } from "./provision-db-roles.mjs";
+import { databaseName, databaseRoles, provisionRoles, requireSafeProvisioningRoles, roleExists, runAdminSql, sanitizeToolError } from "./provision-db-roles.mjs";
 
 const DB_URL_DEFAULT = "postgres://postgres@127.0.0.1:5432/argus";
 const FRONTEND_URL_DEFAULT = "http://127.0.0.1:3000";
@@ -24,17 +24,20 @@ const DEV_RESEND_API_KEY = "dev-placeholder-key-not-for-production";
 const DEV_MAIL_OUTBOX_PATH = ".dev-mail/outbox.jsonl";
 
 export function dbNameOf(url) {
-  const withoutQuery = url.split("?")[0];
-  return withoutQuery.replace(/^[^/]*\/\/[^/]*\//, "");
+  return databaseName(url);
 }
 
 export function setEnvKey(file, key, value) {
+  if (/[\r\n\0]/.test(value)) throw new Error("environment values must occupy one line");
   if (!fs.existsSync(file)) {
     fs.writeFileSync(file, "", { encoding: "utf8", mode: 0o600 });
   }
   const text = fs.readFileSync(file, "utf8");
   const lines = text.length === 0 ? [] : text.split(/\r?\n/);
-  if (lines.some((line) => line.startsWith(`${key}=`))) {
+  if (lines.some((line) => {
+    const separator = line.indexOf("=");
+    return separator > 0 && line.slice(0, separator).trim() === key;
+  })) {
     return "kept";
   }
   const prefix = text.length === 0 || text.endsWith("\n") ? "" : "\n";
@@ -46,14 +49,18 @@ export function readEnvFile(file) {
   if (!fs.existsSync(file)) {
     return {};
   }
-  const values = {};
+  const values = Object.create(null);
   for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
     const trimmed = line.trim();
     if (trimmed.length === 0 || trimmed.startsWith("#") || !trimmed.includes("=")) {
       continue;
     }
     const separator = trimmed.indexOf("=");
-    values[trimmed.slice(0, separator).trim()] = trimmed.slice(separator + 1).trim();
+    const key = trimmed.slice(0, separator).trim();
+    if (key === "ARGUS_DATABASE_URL" && Object.hasOwn(values, key)) {
+      throw new Error("saved environment file contains duplicate database URLs");
+    }
+    values[key] = trimmed.slice(separator + 1).trim();
   }
   return values;
 }
@@ -98,10 +105,11 @@ function opensslHex(spawn) {
     encoding: "utf8",
     env: childEnvironment(process.env, {}),
   });
-  if (result.status !== 0 || !result.stdout) {
+  const value = (result.stdout ?? "").trim();
+  if (result.status !== 0 || !/^[0-9a-f]{64}$/.test(value)) {
     throw new Error("openssl rand failed");
   }
-  return result.stdout.trim();
+  return value;
 }
 
 function replaceUserInfo(url, userName, password) {
@@ -132,46 +140,96 @@ function adminMaintenanceUrl(url) {
 }
 
 function adminSql(spawn, url, useDocker, container, sql) {
-  return runAdminSql(spawn, sql, {
+  const result = runAdminSql(spawn, `SET search_path TO pg_catalog, pg_temp;\n${sql}`, {
     adminUrl: url,
     dockerContainer: useDocker ? container : undefined,
   });
+  if (result.error || result.status !== 0) throw new Error("database admin probe or preparation failed");
+  return (result.stdout ?? "").trim();
 }
 
-function ensureDb(spawn, url, useDocker, container, log) {
-  const name = dbNameOf(url);
-  const maintenanceUrl = adminMaintenanceUrl(url);
-  const exists = adminSql(
-    spawn,
-    maintenanceUrl,
-    useDocker,
-    container,
-    `SELECT 1 FROM pg_database WHERE datname = '${name}'`,
-  );
-  if ((exists.stdout ?? "").trim() === "1") {
-    log(`==> database ${name} already exists`);
-    return;
+function targetUrl(url, expectedRole, allowedRole = undefined) {
+  const parsed = new URL(url);
+  const database = databaseName(url);
+  const login = roleOf(url);
+  if (!["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname) || parsed.hash ||
+      !/^[a-z][a-z0-9_]{0,62}$/.test(login) ||
+      ["postgres", "template0", "template1", "argus_test"].includes(database)) {
+    throw new Error("bootstrap requires a dedicated loopback database and a simple login");
   }
-  const result = adminSql(spawn, maintenanceUrl, useDocker, container, `CREATE DATABASE "${name}";`);
-  if (result.error || result.status !== 0) {
-    throw new Error(sanitizeToolError(result.stderr, `failed to create database ${name}`));
+  if (expectedRole && login !== expectedRole) throw new Error(`saved database URL is not the ${expectedRole} login`);
+  const seen = new Set();
+  for (const [key, value] of parsed.searchParams) {
+    if (seen.has(key) || !(
+      (key === "search_path" && value === "public") ||
+      (key === "sslmode" && ["disable", "prefer", "require", "verify-ca", "verify-full"].includes(value)) ||
+      (key === "role" && allowedRole && value === allowedRole)
+    )) throw new Error("bootstrap database URL has conflicting or unsupported connection options");
+    seen.add(key);
   }
-  log(`==> created database ${name}`);
+  return [parsed.hostname, parsed.port || "5432", database, parsed.searchParams.get("sslmode") ?? "prefer"].join("|");
 }
 
-function grantSchemaPrivileges(spawn, url, useDocker, container, roles) {
-  const result = adminSql(
-    spawn,
-    url,
-    useDocker,
-    container,
-    `GRANT USAGE, CREATE ON SCHEMA public TO ${roles.owner};
-     GRANT USAGE ON SCHEMA public TO ${roles.runtime};
-     REVOKE CREATE ON SCHEMA public FROM PUBLIC;`,
-  );
-  if (result.error || result.status !== 0) {
-    throw new Error(sanitizeToolError(result.stderr, "failed to grant schema privileges"));
+const identitySql = `
+  SELECT system_identifier::text || '|' || pg_catalog.current_database() || '|' ||
+         d.oid::text || '|' || COALESCE(n.oid::text, '-') || '|' || session_user || '|' || current_user
+  FROM pg_catalog.pg_control_system(), pg_catalog.pg_database d
+  LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = 'public'
+  WHERE d.datname = pg_catalog.current_database()`;
+
+function verifyIdentity(value, database, login) {
+  const fields = value.split("|");
+  if (fields.length !== 6 || !/^[1-9]\d*$/.test(fields[0]) || fields[1] !== database ||
+      !/^[1-9]\d*$/.test(fields[2]) || !/^[1-9]\d*$/.test(fields[3]) ||
+      fields[4] !== login || fields[5] !== login) {
+    throw new Error("database identity could not be verified");
   }
+  return fields;
+}
+
+function checkedProbe(spawn, backend, mode, url, env, prefix) {
+  const result = spawn("dotnet", ["run", "--no-launch-profile", "--", mode], {
+    encoding: "utf8", cwd: backend, env: childEnvironment(env, { ARGUS_DATABASE_URL: url }),
+  });
+  const matches = (result.stdout ?? "").split(/\r?\n/).filter(line => line.startsWith(`${prefix} `));
+  if (result.error || result.status !== 0 || matches.length !== 1) {
+    throw new Error("database connection identity or credentials could not be verified");
+  }
+  return matches[0].slice(prefix.length + 1);
+}
+
+function emptyTargetGuard(cluster, db, dbOid, schemaOid, admin) {
+  // Values passed here were verified as identifiers or unsigned numbers.
+  // This transaction shares the coordinator's lock. Provisioning is offline:
+  // an already connected worker or a competing bootstrap causes refusal.
+  return `
+    SET LOCAL search_path TO pg_catalog, pg_temp;
+    DO $bootstrap$
+    BEGIN
+      IF NOT pg_catalog.pg_try_advisory_xact_lock(${0x41524755}, ${0x53494e49}) THEN
+        RAISE EXCEPTION 'database provisioning is already in progress';
+      END IF;
+      IF NOT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_control_system(), pg_catalog.pg_database d, pg_catalog.pg_namespace n
+          WHERE system_identifier::text = '${cluster}' AND pg_catalog.current_database() = '${db}'
+            AND d.datname = '${db}' AND d.oid = ${dbOid}::oid AND n.nspname = 'public' AND n.oid = ${schemaOid}::oid
+            AND session_user = '${admin}' AND current_user = '${admin}'
+            AND pg_catalog.pg_get_userbyid(n.nspowner) IN ('pg_database_owner', '${admin}')
+        ) OR EXISTS (
+          SELECT 1 FROM pg_catalog.pg_stat_activity WHERE datname = '${db}' AND pid <> pg_catalog.pg_backend_pid()
+        ) OR EXISTS (
+          SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspname NOT IN ('public', 'pg_catalog', 'pg_toast', 'information_schema')
+        ) OR EXISTS (
+          SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace = ${schemaOid}::oid
+          UNION ALL
+          SELECT 1 FROM pg_catalog.pg_proc WHERE pronamespace = ${schemaOid}::oid
+          UNION ALL
+          SELECT 1 FROM pg_catalog.pg_type WHERE typnamespace = ${schemaOid}::oid
+        ) OR EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger) THEN
+        RAISE EXCEPTION 'database target is not verified empty or is in use';
+      END IF;
+    END
+    $bootstrap$;`;
 }
 
 function childEnvironment(baseEnv, extra) {
@@ -191,7 +249,7 @@ function childEnvironment(baseEnv, extra) {
 }
 
 function runDotnet(spawn, backend, args, extraEnv, baseEnv, output, error) {
-  const result = spawn("dotnet", ["run", "--", ...args], {
+  const result = spawn("dotnet", ["run", "--no-launch-profile", "--", ...args], {
     encoding: "utf8",
     cwd: backend,
     env: childEnvironment(baseEnv, extraEnv),
@@ -209,6 +267,32 @@ function runDotnet(spawn, backend, args, extraEnv, baseEnv, output, error) {
 }
 
 export function runBootstrap(options = {}) {
+  const root = options.root ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  let lock;
+  const lockName = path.join(root, "backend", ".env.bootstrap.lock");
+  const acquire = () => {
+    if (lock !== undefined) return;
+    try {
+      lock = fs.openSync(lockName, "wx", 0o600);
+    } catch {
+      throw new Error("bootstrap needs exclusive access; another bootstrap may be running");
+    }
+  };
+  try {
+    return bootstrap({ ...options, root }, acquire);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "bootstrap failed";
+    (options.error ?? ((text) => process.stderr.write(text)))(`${message}\n`);
+    return { ok: false, message };
+  } finally {
+    if (lock !== undefined) {
+      fs.closeSync(lock);
+      fs.unlinkSync(lockName);
+    }
+  }
+}
+
+function bootstrap(options, acquire) {
   const spawn = options.spawnSync ?? defaultSpawnSync;
   const log = options.log ?? ((message) => process.stdout.write(`${message}\n`));
   const output = options.output ?? ((message) => process.stdout.write(message));
@@ -217,7 +301,7 @@ export function runBootstrap(options = {}) {
     error(`${message}\n`);
     return { ok: false, message };
   };
-  const root = options.root ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const root = options.root;
   const env = options.env ?? process.env;
   const skipSeed = options.skipSeed === true;
   const backend = path.join(root, "backend");
@@ -225,6 +309,9 @@ export function runBootstrap(options = {}) {
   const container = env.ARGUS_DOCKER_CONTAINER === "none"
     ? null
     : env.ARGUS_DOCKER_CONTAINER ?? DOCKER_CONTAINER_DEFAULT;
+  if (container !== null && !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(container)) {
+    return fail("error: invalid PostgreSQL container name");
+  }
 
   const tools = checkTools(spawn, container);
   if (!tools.ok) {
@@ -237,6 +324,9 @@ export function runBootstrap(options = {}) {
     return fail(
       "error: no PostgreSQL container and no psql; start PostgreSQL or set ARGUS_DOCKER_CONTAINER",
     );
+  }
+  if (container !== null && env.ARGUS_DOCKER_CONTAINER !== undefined && !tools.docker) {
+    return fail("error: the selected PostgreSQL container is not running or could not be verified");
   }
 
   const backendEnvFile = path.join(backend, ".env");
@@ -261,58 +351,125 @@ export function runBootstrap(options = {}) {
   const adminUrl = env.ARGUS_DATABASE_URL ?? DB_URL_DEFAULT;
   const frontendUrl = env.ARGUS_FRONTEND_URL ?? FRONTEND_URL_DEFAULT;
   const backendUrl = env.ARGUS_BACKEND_URL ?? BACKEND_URL_DEFAULT;
+  if ([frontendUrl, backendUrl].some(value => /[\r\n\0]/.test(value))) {
+    return fail("error: frontend and backend URLs must occupy one line");
+  }
+  const roles = databaseRoles(root);
+  const target = targetUrl(adminUrl);
+  const name = dbNameOf(adminUrl);
+  const admin = roleOf(adminUrl);
+  const savedRuntime = existingRuntime.ARGUS_DATABASE_URL;
+  const savedMaintenance = existingMaintenance.ARGUS_DATABASE_URL;
 
-  log("==> [1/6] Development database");
-  ensureDb(spawn, adminUrl, tools.docker, container, log);
+  if (savedRuntime !== undefined && targetUrl(savedRuntime, roles.runtime) !== target) {
+    return fail("error: saved runtime URL selects a different database target");
+  }
+  if (savedMaintenance !== undefined && targetUrl(savedMaintenance, roles.migrator, roles.owner) !== target) {
+    return fail("error: saved maintenance URL selects a different database target");
+  }
 
-  log("==> [2/6] Roles");
-  const generatedMigrator = opensslHex(spawn);
-  const generatedRuntime = opensslHex(spawn);
+  const adminQuery = (url, sql) => adminSql(spawn, url, tools.docker, container, sql);
+  const maintenanceAdmin = adminMaintenanceUrl(adminUrl);
+  const sqlCluster = adminQuery(maintenanceAdmin, identitySql);
+  const [cluster] = verifyIdentity(sqlCluster, "postgres", admin);
+  const childProbe = (mode, url, prefix) => checkedProbe(spawn, backend, mode, url, env, prefix);
+  const tcpCluster = childProbe("probe-bootstrap-target", maintenanceAdmin, "bootstrap-target");
+  if (!["empty", "existing"].some(state => tcpCluster === `${sqlCluster}|${state}`)) {
+    return fail("error: admin transport and backend TCP connect to different PostgreSQL targets");
+  }
+  const existenceSql = `SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = '${name}') THEN '1' ELSE '0' END`;
+  const exists = adminQuery(maintenanceAdmin, existenceSql);
+  if (exists !== "0" && exists !== "1") return fail("error: could not verify database existence");
+  const sqlOptions = { adminUrl: maintenanceAdmin, dockerContainer: tools.docker ? container : "none" };
+  const existingRole = role => roleExists(spawn, role, sqlOptions);
+  const runtimeExists = existingRole(roles.runtime);
+  const migratorExists = existingRole(roles.migrator);
+  const runtimePassword = env.ARGUS_RUNTIME_PASSWORD || ((!runtimeExists && !savedRuntime) ? opensslHex(spawn) : null);
+  const migratorPassword = env.ARGUS_MIGRATOR_PASSWORD || ((!migratorExists && !savedMaintenance) ? opensslHex(spawn) : null);
+  const runtimeUrl = savedRuntime ?? (runtimePassword && addSearchPath(replaceUserInfo(adminUrl, roles.runtime, runtimePassword)));
+  const maintenanceUrl = savedMaintenance ?? (migratorPassword && addSearchPath(replaceUserInfo(adminUrl, roles.migrator, migratorPassword)));
+  if (!runtimeUrl || !maintenanceUrl || (savedRuntime && !runtimeExists) || (savedMaintenance && !migratorExists)) {
+    return fail("error: database credentials are missing or no longer match provisioned roles; refusing to create replacement credentials");
+  }
+
+  const verifyLogin = (url, database, oid, schemaOid, login) => {
+    const destination = new URL(url);
+    const effective = login === roles.migrator ? roles.owner : login;
+    if (login === roles.migrator) destination.searchParams.set("role", roles.owner);
+    if (childProbe("probe-bootstrap-login", destination.toString(), "bootstrap-login") !== `${database}|${oid}|${schemaOid}|${login}|${effective}`) {
+      throw new Error("database login connected to an unexpected target or role");
+    }
+  };
+  if (exists === "0") {
+    // Authenticate existing roles before even creating a database. These URLs
+    // use the already reconciled endpoint; only the database name changes.
+    requireSafeProvisioningRoles(spawn, roles, sqlOptions);
+    const [, , postgresOid, postgresSchema] = verifyIdentity(sqlCluster, "postgres", admin);
+    if (runtimeExists) verifyLogin(adminMaintenanceUrl(runtimeUrl), "postgres", postgresOid, postgresSchema, roles.runtime);
+    if (migratorExists) verifyLogin(adminMaintenanceUrl(maintenanceUrl), "postgres", postgresOid, postgresSchema, roles.migrator);
+    acquire();
+    if (adminQuery(maintenanceAdmin, identitySql) !== sqlCluster || adminQuery(maintenanceAdmin, existenceSql) !== "0") {
+      return fail("error: database destination changed while checking creation");
+    }
+    adminQuery(maintenanceAdmin, `CREATE DATABASE "${name}" TEMPLATE template0`);
+  }
+  const sqlTarget = adminQuery(adminUrl, identitySql);
+  const [targetCluster, , dbOid, schemaOid] = verifyIdentity(sqlTarget, name, admin);
+  const tcpTarget = childProbe("probe-bootstrap-target", adminUrl, "bootstrap-target");
+  if (cluster !== targetCluster || !["empty", "existing"].some(state => tcpTarget === `${sqlTarget}|${state}`)) {
+    return fail("error: admin transport and backend TCP connect to different database or schema identities");
+  }
+  if (runtimeExists) verifyLogin(runtimeUrl, name, dbOid, schemaOid, roles.runtime);
+  if (migratorExists) verifyLogin(maintenanceUrl, name, dbOid, schemaOid, roles.migrator);
+
+  const run = (command, values = { ARGUS_DATABASE_URL: maintenanceUrl }) => runDotnet(
+    spawn, backend, [command], values, env, output, error,
+  );
+  function seed() {
+    const values = { ARGUS_DATABASE_URL: maintenanceUrl };
+    for (const key of ["ARGUS_SEED_DEV_PASSWORD", "ARGUS_SEED_USER_PASSWORD"]) {
+      if (env[key]) values[key] = env[key];
+    }
+    return run("seed", values);
+  }
+  if (tcpTarget.endsWith("|existing")) {
+    if (!savedRuntime || !savedMaintenance || !runtimeExists || !migratorExists) {
+      return fail("error: existing database is not an admitted baseline with the saved runtime and maintenance settings; nothing was provisioned");
+    }
+    const state = childProbe("inspect-bootstrap-baseline", maintenanceUrl, "bootstrap-baseline");
+    if (state === "empty") {
+      // The backend accepted the exact empty EF history skeleton. Do not
+      // reprovision anything; reclassify under the coordinator lock to write.
+      if (skipSeed) return { ok: true };
+      if (!run("migrate")) return fail("error: dotnet run -- migrate failed");
+    } else if (state !== "complete") {
+      return fail("error: existing database state was not verified");
+    }
+    if (!run("validate-runtime-database", { ARGUS_DATABASE_URL: runtimeUrl })) {
+      return fail("error: existing database failed restricted-runtime validation");
+    }
+    if (!skipSeed && !seed()) return fail("error: dotnet run -- seed failed");
+    log("==> Existing baseline validated; roles, grants and environment files kept");
+    return { ok: true };
+  }
+
+  acquire();
   const provisioned = provisionRoles({
     spawnSync: spawn,
     root,
     adminUrl,
-    dockerContainer: tools.docker ? container : undefined,
-    migratorPassword: generatedMigrator,
-    runtimePassword: generatedRuntime,
+    dockerContainer: tools.docker ? container : "none",
+    migratorPassword,
+    runtimePassword,
+    bootstrapGuard: emptyTargetGuard(cluster, name, dbOid, schemaOid, admin),
+    bootstrapExpected: { runtimeExists, migratorExists },
     log,
   });
-  const roles = provisioned.roles;
-
-  if (existingRuntime.ARGUS_DATABASE_URL && roleOf(existingRuntime.ARGUS_DATABASE_URL) !== roles.runtime) {
-    return fail(
-      `error: ${backendEnvFile} ARGUS_DATABASE_URL is not the ${roles.runtime} runtime login; an authorized operator must perform the cutover`,
-    );
+  if (provisioned.created.runtime === runtimeExists || provisioned.created.migrator === migratorExists) {
+    return fail("error: provisioning observed competing role changes");
   }
-
-  if (existingMaintenance.ARGUS_DATABASE_URL && roleOf(existingMaintenance.ARGUS_DATABASE_URL) !== roles.migrator) {
-    return fail(
-      `error: ${backendMaintenanceFile} ARGUS_DATABASE_URL is not the ${roles.migrator} maintenance login; an authorized operator must perform the cutover`,
-    );
-  }
-
-  const runtimeUrl = provisioned.created.runtime
-    ? addSearchPath(replaceUserInfo(adminUrl, roles.runtime, generatedRuntime))
-    : existingRuntime.ARGUS_DATABASE_URL ??
-      (env.ARGUS_RUNTIME_PASSWORD
-        ? addSearchPath(replaceUserInfo(adminUrl, roles.runtime, env.ARGUS_RUNTIME_PASSWORD))
-        : null);
-  if (!runtimeUrl) {
-    return fail(`error: ${roles.runtime} exists but ${backendEnvFile} has no runtime URL and ARGUS_RUNTIME_PASSWORD is not supplied; refusing to reset its password`);
-  }
-
-  const maintenanceUrl = provisioned.created.migrator
-    ? addSearchPath(replaceUserInfo(adminUrl, roles.migrator, generatedMigrator))
-    : existingMaintenance.ARGUS_DATABASE_URL ??
-      (env.ARGUS_MIGRATOR_PASSWORD
-        ? addSearchPath(replaceUserInfo(adminUrl, roles.migrator, env.ARGUS_MIGRATOR_PASSWORD))
-        : null);
-  if (!maintenanceUrl) {
-    return fail(`error: ${roles.migrator} exists but ${backendMaintenanceFile} has no migrator URL and ARGUS_MIGRATOR_PASSWORD is not supplied; refusing to reset its password`);
-  }
-
-  log("==> [3/6] Schema privileges");
-  grantSchemaPrivileges(spawn, addSearchPath(adminUrl), tools.docker, container, roles);
+  verifyLogin(runtimeUrl, name, dbOid, schemaOid, roles.runtime);
+  verifyLogin(maintenanceUrl, name, dbOid, schemaOid, roles.migrator);
 
   log("==> [4/6] Environment files");
   const apiSecret = existingRuntime.ARGUS_API_SECRET ?? opensslHex(spawn);
@@ -346,24 +503,16 @@ export function runBootstrap(options = {}) {
     log(`     ${action === "wrote" ? "wrote" : "kept "} ${key} ${action === "wrote" ? `to ${frontendEnvFile}` : "(already set)"}`);
   }
   const maintenanceAction = setEnvKey(backendMaintenanceFile, "ARGUS_DATABASE_URL", maintenanceUrl);
-  fs.chmodSync(backendMaintenanceFile, 0o600);
   log(`     ${maintenanceAction === "wrote" ? "wrote" : "kept "} ARGUS_DATABASE_URL in ${backendMaintenanceFile}`);
 
   if (!skipSeed) {
     log("==> [5/6] Migrations");
-    if (!runDotnet(spawn, backend, ["migrate"], { ARGUS_DATABASE_URL: maintenanceUrl }, env, output, error)) {
+    if (!run("migrate")) {
       return fail("error: dotnet run -- migrate failed");
     }
 
     log("==> [6/6] Seed accounts");
-    const seedEnvironment = { ARGUS_DATABASE_URL: maintenanceUrl };
-    if (env.ARGUS_SEED_DEV_PASSWORD) {
-      seedEnvironment.ARGUS_SEED_DEV_PASSWORD = env.ARGUS_SEED_DEV_PASSWORD;
-    }
-    if (env.ARGUS_SEED_USER_PASSWORD) {
-      seedEnvironment.ARGUS_SEED_USER_PASSWORD = env.ARGUS_SEED_USER_PASSWORD;
-    }
-    if (!runDotnet(spawn, backend, ["seed"], seedEnvironment, env, output, error)) {
+    if (!seed()) {
       return fail("error: dotnet run -- seed failed");
     }
   }
@@ -376,8 +525,7 @@ export function runBootstrap(options = {}) {
   log("             npm ci");
   log(`             npm run dev   (open ${frontendUrl})`);
   log("  Backend tests:  node scripts/run-backend-tests.mjs");
-  log("  Seed logins are printed above; passwords change each run unless pinned");
-  log("  via ARGUS_SEED_DEV_PASSWORD / ARGUS_SEED_USER_PASSWORD.");
+  log("  Seed prints passwords for newly created accounts only.");
   if (resendApiKey === DEV_RESEND_API_KEY) {
     log("  Local signup and reset link: backend/.dev-mail/latest-link.txt (git-ignored)");
   }

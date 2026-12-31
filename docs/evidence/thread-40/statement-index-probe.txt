@@ -1,0 +1,74 @@
+BEGIN
+SET
+transactions_statement_row_key|CREATE UNIQUE INDEX transactions_statement_row_key ON public.transactions USING btree (customer_id, statement_import_id, source_row_number)|t|f|f|8192
+transactions_statement_children_idx|CREATE INDEX transactions_statement_children_idx ON public.transactions USING btree (customer_id, statement_import_id, source_row_number)|f|f|f|8192
+a|index transactions_statement_children_idx|column customer_id of table transactions
+a|index transactions_statement_children_idx|column source_row_number of table transactions
+a|index transactions_statement_children_idx|column statement_import_id of table transactions
+i|index transactions_statement_row_key|constraint transactions_statement_row_key on table transactions
+INSERT 0 1
+INSERT 0 1
+INSERT 0 50
+INSERT 0 10000
+ANALYZE
+transactions_statement_children_idx|835584
+transactions_statement_row_key|835584
+t
+t
+t
+SET
+runtime scope established|t
+with both indexes
+Aggregate
+  InitPlan 1 (returns $0)
+    ->  Result
+  ->  Result
+        One-Time Filter: ($0 = (current_setting('argus.customer_id'::text))::uuid)
+        ->  Index Only Scan using transactions_statement_children_idx on transactions
+              Index Cond: ((customer_id = (current_setting('argus.customer_id'::text))::uuid) AND (statement_import_id = '30000000-0000-0000-0000-000000000011'::uuid))
+Limit
+  InitPlan 1 (returns $0)
+    ->  Result
+  InitPlan 2 (returns $1)
+    ->  Result
+  ->  Incremental Sort
+        Sort Key: t.source_row_number, t.id
+        Presorted Key: t.source_row_number
+        ->  Result
+              One-Time Filter: (($0 = (current_setting('argus.customer_id'::text))::uuid) AND ($1 = (current_setting('argus.customer_id'::text))::uuid))
+              ->  Nested Loop
+                    ->  Index Scan using transactions_statement_children_idx on transactions t
+                          Index Cond: ((customer_id = (current_setting('argus.customer_id'::text))::uuid) AND (statement_import_id = '30000000-0000-0000-0000-000000000011'::uuid))
+                    ->  Materialize
+                          ->  Seq Scan on statement_imports s
+                                Filter: ((id = '30000000-0000-0000-0000-000000000011'::uuid) AND (customer_id = (current_setting('argus.customer_id'::text))::uuid))
+RESET
+SAVEPOINT
+DROP INDEX
+SET
+with the unique constraint index only
+Aggregate
+  InitPlan 1 (returns $0)
+    ->  Result
+  ->  Result
+        One-Time Filter: ($0 = (current_setting('argus.customer_id'::text))::uuid)
+        ->  Index Only Scan using transactions_statement_row_key on transactions
+              Index Cond: ((customer_id = (current_setting('argus.customer_id'::text))::uuid) AND (statement_import_id = '30000000-0000-0000-0000-000000000011'::uuid))
+Limit
+  InitPlan 1 (returns $0)
+    ->  Result
+  InitPlan 2 (returns $1)
+    ->  Result
+  ->  Incremental Sort
+        Sort Key: t.source_row_number, t.id
+        Presorted Key: t.source_row_number
+        ->  Result
+              One-Time Filter: (($0 = (current_setting('argus.customer_id'::text))::uuid) AND ($1 = (current_setting('argus.customer_id'::text))::uuid))
+              ->  Nested Loop
+                    ->  Index Scan using transactions_statement_row_key on transactions t
+                          Index Cond: ((customer_id = (current_setting('argus.customer_id'::text))::uuid) AND (statement_import_id = '30000000-0000-0000-0000-000000000011'::uuid))
+                    ->  Materialize
+                          ->  Seq Scan on statement_imports s
+                                Filter: ((id = '30000000-0000-0000-0000-000000000011'::uuid) AND (customer_id = (current_setting('argus.customer_id'::text))::uuid))
+ROLLBACK
+ROLLBACK
