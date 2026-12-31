@@ -165,6 +165,8 @@ export default function TransactionsWorkspace({
   overviewContext = null,
 }: TransactionsWorkspaceProps) {
   const router = useRouter();
+  const [categoryList, setCategoryList] = useState(categories);
+  const [tagList, setTagList] = useState(tags);
   const [filters, setFilters] = useState<TransactionFilters>(initialQuery.filters);
   const [page, setPage] = useState(initialQuery.page);
   const [pageSize, setPageSize] = useState(initialQuery.pageSize);
@@ -200,6 +202,18 @@ export default function TransactionsWorkspace({
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [bulkExpanded, setBulkExpanded] = useState(false);
+
+  const handleCategoryCreated = useCallback((category: Category) => {
+    setCategoryList((current) =>
+      current.some((item) => item.id === category.id) ? current : [...current, category],
+    );
+  }, []);
+
+  const handleTagCreated = useCallback((tag: MerchantTag) => {
+    setTagList((current) =>
+      current.some((item) => item.id === tag.id) ? current : [...current, tag],
+    );
+  }, []);
 
   const [inlineEditorId, setInlineEditorId] = useState<string | null>(null);
   // Mirrors `inlineEditorId` so the toggle can decide and load suggestions in
@@ -1593,7 +1607,7 @@ export default function TransactionsWorkspace({
               value={filters.category_id ?? ""}
             >
               <option value="">All categories</option>
-              {sortByDisplayName(categories).map((category) => (
+              {sortByDisplayName(categoryList).map((category) => (
                 <option key={category.id} value={category.id}>
                   {formatCategoryLabel(category)}
                 </option>
@@ -1610,7 +1624,7 @@ export default function TransactionsWorkspace({
             >
               <option value="">Any tag</option>
               <option value="untagged">Untagged</option>
-              {visibleTags(tags).map((tag) => (
+              {visibleTags(tagList).map((tag) => (
                 <option key={tag.id} value={tag.id}>
                   {tag.display_name}
                   {tag.is_archived ? " — archived" : ""}
@@ -1859,7 +1873,7 @@ export default function TransactionsWorkspace({
                     value={bulkCategoryId}
                   >
                     <option value="">Keep category</option>
-                    {activeCategories(categories).map((category) => (
+                    {activeCategories(categoryList).map((category) => (
                       <option key={category.id} value={category.id}>
                         {formatCategoryLabel(category)}
                       </option>
@@ -1881,7 +1895,7 @@ export default function TransactionsWorkspace({
                     }
                     value={bulkAddTagIds}
                   >
-                    {activeTags(tags).map((tag) => (
+                    {activeTags(tagList).map((tag) => (
                       <option key={tag.id} value={tag.id}>
                         {tag.display_name}
                       </option>
@@ -1903,7 +1917,7 @@ export default function TransactionsWorkspace({
                     }
                     value={bulkRemoveTagIds}
                   >
-                    {visibleTags(tags).map((tag) => (
+                    {visibleTags(tagList).map((tag) => (
                       <option key={tag.id} value={tag.id}>
                         {tag.display_name}
                         {tag.is_archived ? " — archived" : ""}
@@ -2356,13 +2370,15 @@ export default function TransactionsWorkspace({
                                       confirmingRowId !== null ||
                                       addingSuggestionKey !== null)
                                   }
-                                  categories={categories}
+                                  categories={categoryList}
                                   classificationDisabled={inventoryFailed}
                                   onBusyChange={(busy) =>
                                     setInlineSavingRowId((current) =>
                                       busy ? row.id : current === row.id ? null : current,
                                     )
                                   }
+                                  onCategoryCreated={handleCategoryCreated}
+                                  onTagCreated={handleTagCreated}
                                   onSaved={(saved, closeEditor) =>
                                     handleRowSaved(saved, closeEditor)
                                   }
@@ -2373,7 +2389,7 @@ export default function TransactionsWorkspace({
                                       ? inlineSuggestions.value
                                       : null
                                   }
-                                  tags={tags}
+                                  tags={tagList}
                                 />
                                 {inlineSuggestions.id === row.id && inlineSuggestions.failed ? (
                                   <p className="mt-1 px-3 text-xs text-muted">
@@ -2694,10 +2710,11 @@ export default function TransactionsWorkspace({
             ) : null}
             {detail ? (
               <TransactionDetailView
-                categories={categories}
+                categories={categoryList}
                 classificationDisabled={inventoryFailed}
                 initialDetail={detail}
                 key={detail.transaction.id}
+                onCategoryCreated={handleCategoryCreated}
                 onClose={closeDetail}
                 onSaved={(saved) => handleRowSaved(saved)}
                 onUnavailable={() => {
@@ -2706,7 +2723,8 @@ export default function TransactionsWorkspace({
                     "This transaction no longer exists in your workspace. It may have been deleted with its statement.",
                   );
                 }}
-                tags={tags}
+                onTagCreated={handleTagCreated}
+                tags={tagList}
               />
             ) : null}
           </div>
