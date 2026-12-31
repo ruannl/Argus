@@ -226,3 +226,17 @@ deployment or a database transition.
 | Telemetry refusal tests could succeed for the wrong reason. | All five telemetry commands use valid arguments, must report business-baseline refusal specifically, and must leave their catalogs and rows unchanged. A separate assertion checks mixed-mode rejection. |
 | The logical seed comparison did not check category order. | A supplemental fixture transcribed from the pinned old seed source, verified against all 38 source tuples, supplies the expected order for both captured accounts. The comparator checks actual values and has a negative control changing one sort value. The original capture files are unchanged. |
 | Synchronous and mixed initializer contention was missing. | The contention test exercises both synchronous callers and both mixed orders alongside the asynchronous pair. It observes the contender's failed PostgreSQL advisory-lock attempt before release. The disposition map records the replacement. |
+
+## Hosted CI follow-up
+
+The first hosted pull-request isolation run on PR #84 failed 16
+`OperationalHealthReadTests` cases. That fixture created a random
+`oh_test_<guid>` telemetry schema and then started the business host; the new
+baseline admission intentionally rejects schemas outside `public` and the
+canonical `argus_operational_health` namespace on an existing installation.
+The fixture now prepares the business database before creating the canonical
+telemetry namespace, and the shared telemetry test base lets the read suite
+select that canonical schema. No production admission rule changed.
+Operational-health suites passed 123/123 locally after the change, and the
+Release build and all four format checks passed. The hosted isolation rerun is
+evaluated on the pull request before merge.
