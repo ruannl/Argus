@@ -7,7 +7,13 @@ vi.mock("@/lib/server/transaction-actions", () => ({
   loadTransactionAction: vi.fn(),
 }));
 
+vi.mock("@/lib/server/finance-actions", () => ({
+  createCategoryAction: vi.fn(),
+  createMerchantTagAction: vi.fn(),
+}));
+
 import TransactionDetailView from "@/app/transactions/transaction-detail";
+import { createCategoryAction, createMerchantTagAction } from "@/lib/server/finance-actions";
 import { loadTransactionAction, saveTransactionAction } from "@/lib/server/transaction-actions";
 import type { Category, MerchantTag, TransactionDetail } from "@/lib/server/backend-client";
 
@@ -107,6 +113,8 @@ describe("transaction detail", () => {
   beforeEach(() => {
     vi.mocked(saveTransactionAction).mockReset();
     vi.mocked(loadTransactionAction).mockReset();
+    vi.mocked(createCategoryAction).mockReset();
+    vi.mocked(createMerchantTagAction).mockReset();
     vi.mocked(loadTransactionAction).mockResolvedValue({ ok: true, value: makeDetail() });
   });
 
@@ -314,8 +322,182 @@ describe("transaction detail", () => {
 
     expect(screen.getByText(/Categories or tags did not load/i)).toBeInTheDocument();
     expect(screen.getByLabelText("Category")).toBeDisabled();
+    expect(screen.getByLabelText("New tag name for Imported row")).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Create and add a tag for Imported row" }),
+    ).toBeDisabled();
+    expect(screen.getByLabelText("New category name for Imported row")).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Create and add a category for Imported row" }),
+    ).toBeDisabled();
     expect(screen.getByRole("button", { name: /Suggested: Suggested Cafe — add/ })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Save classification" })).toBeDisabled();
+  });
+
+  it("creates a tag inline and stages it as a pending addition", async () => {
+    const user = userEvent.setup();
+    vi.mocked(createMerchantTagAction).mockResolvedValue({
+      ok: true,
+      message: "Tag created.",
+      value: {
+        id: "tag-new",
+        display_name: "Landlord",
+        is_archived: false,
+        transaction_count: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    vi.mocked(saveTransactionAction).mockResolvedValue({
+      ok: true,
+      value: {
+        transaction: {
+          ...savedRow,
+          merchant_tags: [
+            ...savedRow.merchant_tags,
+            { id: "tag-new", display_name: "Landlord", is_archived: false },
+          ],
+        },
+        selected_count: 1,
+        changed_count: 1,
+        unchanged_count: 0,
+      },
+    });
+    render(
+      <TransactionDetailView categories={categories} initialDetail={makeDetail()} tags={tags} />,
+    );
+
+    await user.type(screen.getByLabelText("New tag name for Imported row"), "Landlord");
+    await user.click(screen.getByRole("button", { name: "Create and add a tag for Imported row" }));
+
+    await waitFor(() => expect(createMerchantTagAction).toHaveBeenCalledTimes(1));
+    const createdAt = vi.mocked(createMerchantTagAction).mock.calls[0][0];
+    expect(createdAt.get("display_name")).toBe("Landlord");
+    expect(
+      await screen.findByRole("button", { name: "Remove pending tag Landlord" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Tag “Landlord” created and added/)).toBeInTheDocument();
+    expect(saveTransactionAction).not.toHaveBeenCalled();
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save classification" })).toBeEnabled(),
+    );
+    await user.click(screen.getByRole("button", { name: "Save classification" }));
+    await waitFor(() =>
+      expect(saveTransactionAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "txn-1",
+          expected_version: 3,
+          changes: { add_tag_ids: ["tag-new"] },
+        }),
+      ),
+    );
+  });
+
+  it("creates a category with the default kind and selects it for the next save", async () => {
+    const user = userEvent.setup();
+    vi.mocked(createCategoryAction).mockResolvedValue({
+      ok: true,
+      message: "Category created.",
+      value: {
+        id: "cat-new",
+        display_name: "Alcohol and tobacco",
+        kind: "Expense",
+        is_system: false,
+        is_default: false,
+        is_archived: false,
+        transaction_count: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    vi.mocked(saveTransactionAction).mockResolvedValue({
+      ok: true,
+      value: {
+        transaction: {
+          ...savedRow,
+          category: {
+            id: "cat-new",
+            display_name: "Alcohol and tobacco",
+            kind: "Expense",
+            is_system: false,
+            is_archived: false,
+          },
+        },
+        selected_count: 1,
+        changed_count: 1,
+        unchanged_count: 0,
+      },
+    });
+    render(
+      <TransactionDetailView categories={categories} initialDetail={makeDetail()} tags={tags} />,
+    );
+
+    expect(screen.getByLabelText("New category kind for Imported row")).toHaveValue("Expense");
+    await user.type(
+      screen.getByLabelText("New category name for Imported row"),
+      "Alcohol and tobacco",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Create and add a category for Imported row" }),
+    );
+
+    await waitFor(() => expect(createCategoryAction).toHaveBeenCalledTimes(1));
+    const createdAt = vi.mocked(createCategoryAction).mock.calls[0][0];
+    expect(createdAt.get("display_name")).toBe("Alcohol and tobacco");
+    expect(createdAt.get("kind")).toBe("Expense");
+    expect(
+      await screen.findByRole("option", { name: "Alcohol and tobacco (Expense)" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Category")).toHaveValue("cat-new");
+    expect(
+      screen.getByText(/Category “Alcohol and tobacco” created and selected/),
+    ).toBeInTheDocument();
+    expect(saveTransactionAction).not.toHaveBeenCalled();
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save classification" })).toBeEnabled(),
+    );
+    await user.click(screen.getByRole("button", { name: "Save classification" }));
+    await waitFor(() =>
+      expect(saveTransactionAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "txn-1",
+          expected_version: 3,
+          changes: { category_id: "cat-new" },
+        }),
+      ),
+    );
+  });
+
+  it("defaults a new category to Income for money-in transactions", () => {
+    const detail = makeDetail({ direction: "in", amount: "12.34" });
+    render(<TransactionDetailView categories={categories} initialDetail={detail} tags={tags} />);
+
+    expect(screen.getByLabelText("New category kind for Imported row")).toHaveValue("Income");
+  });
+
+  it("shows the duplicate-name refusal without staging a new tag", async () => {
+    const user = userEvent.setup();
+    vi.mocked(createMerchantTagAction).mockResolvedValue({
+      ok: false,
+      message: "A category or tag with that name already exists.",
+      errorKind: "duplicate_name",
+    });
+    render(
+      <TransactionDetailView categories={categories} initialDetail={makeDetail()} tags={tags} />,
+    );
+
+    await user.type(screen.getByLabelText("New tag name for Imported row"), "Landlord");
+    await user.click(screen.getByRole("button", { name: "Create and add a tag for Imported row" }));
+
+    expect(
+      await screen.findByText("A category or tag with that name already exists."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Remove pending tag Landlord" }),
+    ).not.toBeInTheDocument();
+    expect(saveTransactionAction).not.toHaveBeenCalled();
   });
 
   it("keeps a pending tag addition visible and removable before saving", async () => {

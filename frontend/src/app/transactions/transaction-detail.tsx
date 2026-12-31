@@ -18,11 +18,15 @@ import { formatCategoryLabel } from "@/lib/category-label";
 import { sortByDisplayName } from "@/lib/display-order";
 import { suggestionEvidenceLabel } from "@/lib/suggestion-evidence";
 
+import { CreateCategoryForm, CreateTagForm } from "./classification-create-forms";
+
 type TransactionDetailViewProps = {
   initialDetail: TransactionDetail;
   categories: Category[];
   tags: MerchantTag[];
   classificationDisabled?: boolean;
+  onCategoryCreated?: (category: Category) => void;
+  onTagCreated?: (tag: MerchantTag) => void;
   onClose?: () => void;
   onSaved?: (transaction: TransactionRow) => void;
   onUnavailable?: () => void;
@@ -53,6 +57,8 @@ export default function TransactionDetailView({
   categories,
   tags,
   classificationDisabled = false,
+  onCategoryCreated,
+  onTagCreated,
   onClose,
   onSaved,
   onUnavailable,
@@ -61,6 +67,8 @@ export default function TransactionDetailView({
   const router = useRouter();
   const [detail, setDetail] = useState(initialDetail);
   const transaction = detail.transaction;
+  const [categoryList, setCategoryList] = useState(categories);
+  const [tagList, setTagList] = useState(tags);
   const [categoryId, setCategoryId] = useState(transaction.category.id);
   const [addIds, setAddIds] = useState<string[]>([]);
   const [removeIds, setRemoveIds] = useState<string[]>([]);
@@ -71,7 +79,7 @@ export default function TransactionDetailView({
   const [unavailable, setUnavailable] = useState(false);
 
   const activeCategories = sortByDisplayName(
-    categories.filter(
+    categoryList.filter(
       (category) => !category.is_archived || category.id === transaction.category.id,
     ),
   );
@@ -80,7 +88,9 @@ export default function TransactionDetailView({
     transaction.merchant_tags.filter((tag) => !removeIds.includes(tag.id)).map((tag) => tag.id),
   );
   const activeAddOptions = sortByDisplayName(
-    tags.filter((tag) => !tag.is_archived && !assignedIds.has(tag.id) && !addIds.includes(tag.id)),
+    tagList.filter(
+      (tag) => !tag.is_archived && !assignedIds.has(tag.id) && !addIds.includes(tag.id),
+    ),
   );
 
   const retireUnavailable = useCallback(() => {
@@ -266,6 +276,30 @@ export default function TransactionDetailView({
     setMessage({
       tone: "status",
       text: `Suggested category “${suggested.display_name}” selected. Save classification to apply it.`,
+    });
+  }
+
+  function handleTagCreated(tag: MerchantTag) {
+    setTagList((current) =>
+      current.some((item) => item.id === tag.id) ? current : [...current, tag],
+    );
+    onTagCreated?.(tag);
+    setAddIds((current) => (current.includes(tag.id) ? current : [...current, tag.id]));
+    setMessage({
+      tone: "status",
+      text: `Tag “${tag.display_name}” created and added. Save classification to apply it.`,
+    });
+  }
+
+  function handleCategoryCreated(category: Category) {
+    setCategoryList((current) =>
+      current.some((item) => item.id === category.id) ? current : [...current, category],
+    );
+    onCategoryCreated?.(category);
+    setCategoryId(category.id);
+    setMessage({
+      tone: "status",
+      text: `Category “${category.display_name}” created and selected. Save classification to apply it.`,
     });
   }
 
@@ -556,6 +590,16 @@ export default function TransactionDetailView({
                 {suggestedCategoryEvidence ? ` · ${suggestedCategoryEvidence}` : ""}
               </button>
             ) : null}
+            <CreateCategoryForm
+              defaultKind={transaction.direction === "in" ? "Income" : "Expense"}
+              disabled={busy || classificationDisabled || requiresReload}
+              labelContext={
+                transaction.description.trim() === "" ? "this transaction" : transaction.description
+              }
+              onBusyChange={setBusy}
+              onCreated={handleCategoryCreated}
+              onError={(text) => setMessage({ tone: "error", text })}
+            />
           </div>
 
           <div>
@@ -634,7 +678,7 @@ export default function TransactionDetailView({
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
               <span>Pending additions:</span>
               {addIds.map((id) => {
-                const tag = tags.find((candidate) => candidate.id === id);
+                const tag = tagList.find((candidate) => candidate.id === id);
                 return (
                   <span
                     className="rounded-full border border-accent-soft-line bg-accent-soft px-2 py-1 font-semibold text-accent-soft-ink"
@@ -657,6 +701,15 @@ export default function TransactionDetailView({
               })}
             </div>
           ) : null}
+          <CreateTagForm
+            disabled={busy || classificationDisabled || requiresReload}
+            labelContext={
+              transaction.description.trim() === "" ? "this transaction" : transaction.description
+            }
+            onBusyChange={setBusy}
+            onCreated={handleTagCreated}
+            onError={(text) => setMessage({ tone: "error", text })}
+          />
         </div>
 
         <div className="mt-4 flex flex-wrap gap-2">

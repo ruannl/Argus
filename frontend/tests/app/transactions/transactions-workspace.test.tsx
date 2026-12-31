@@ -16,7 +16,13 @@ vi.mock("@/lib/server/account-actions", () => ({
   endSessionAction: vi.fn(),
 }));
 
+vi.mock("@/lib/server/finance-actions", () => ({
+  createCategoryAction: vi.fn(),
+  createMerchantTagAction: vi.fn(),
+}));
+
 import TransactionsWorkspace from "@/app/transactions/transactions-workspace";
+import { createCategoryAction, createMerchantTagAction } from "@/lib/server/finance-actions";
 import {
   abandonOperationAction,
   applyOperationAction,
@@ -266,6 +272,8 @@ describe("transactions workspace", () => {
     vi.mocked(loadTransactionAction).mockReset();
     vi.mocked(loadOperationAction).mockReset();
     vi.mocked(saveTransactionAction).mockReset();
+    vi.mocked(createCategoryAction).mockReset();
+    vi.mocked(createMerchantTagAction).mockReset();
     vi.mocked(prepareTransactionsAction).mockReset();
     vi.mocked(applyOperationAction).mockReset();
     vi.mocked(abandonOperationAction).mockReset();
@@ -1627,7 +1635,7 @@ describe("transactions workspace", () => {
     renderWorkspace({ tags: [merchantTag] });
 
     await user.click(screen.getByRole("button", { name: "Edit inline" }));
-    await user.click(screen.getByRole("button", { name: /Row one/ }));
+    await user.click(screen.getByRole("button", { name: "Row one" }));
     drawerOpened = true;
     const dialog = await screen.findByRole("dialog");
     await user.selectOptions(within(dialog).getByLabelText("Category"), "cat-2");
@@ -1699,6 +1707,153 @@ describe("transactions workspace", () => {
     expect(saveTransactionAction).toHaveBeenCalledTimes(1);
   });
 
+  it("creates a tag from the inline editor and shares it with the page inventory", async () => {
+    const user = userEvent.setup();
+    vi.mocked(createMerchantTagAction).mockResolvedValue({
+      ok: true,
+      message: "Tag created.",
+      value: {
+        id: "tag-new",
+        display_name: "Landlord",
+        is_archived: false,
+        transaction_count: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    vi.mocked(saveTransactionAction).mockResolvedValue({
+      ok: true,
+      value: {
+        transaction: {
+          ...row,
+          version: 2,
+          merchant_tags: [{ id: "tag-new", display_name: "Landlord", is_archived: false }],
+        },
+        selected_count: 1,
+        changed_count: 1,
+        unchanged_count: 0,
+      },
+    });
+    renderWorkspace({ tags: [merchantTag] });
+
+    await user.click(screen.getByRole("button", { name: "Edit inline" }));
+    await user.type(screen.getByLabelText("New tag name for Row one"), "Landlord");
+    await user.click(screen.getByRole("button", { name: "Create and add a tag for Row one" }));
+
+    await waitFor(() => expect(createMerchantTagAction).toHaveBeenCalledTimes(1));
+    const createdAt = vi.mocked(createMerchantTagAction).mock.calls[0][0];
+    expect(createdAt.get("display_name")).toBe("Landlord");
+    const inlineAdd = screen.getByLabelText("Add tags inline for Row one");
+    expect(within(inlineAdd).getByRole("option", { name: "Landlord" })).toHaveProperty(
+      "selected",
+      true,
+    );
+    expect(
+      within(screen.getByLabelText("Add tags")).getByRole("option", { name: "Landlord" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Tag “Landlord” created and added/)).toBeInTheDocument();
+    expect(saveTransactionAction).not.toHaveBeenCalled();
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save inline changes" })).toBeEnabled(),
+    );
+    await user.click(screen.getByRole("button", { name: "Save inline changes" }));
+    expect(saveTransactionAction).toHaveBeenCalledWith({
+      id: "txn-1",
+      expected_version: 1,
+      changes: { add_tag_ids: ["tag-new"] },
+    });
+  });
+
+  it("creates a category from the inline editor and saves it with the row", async () => {
+    const user = userEvent.setup();
+    vi.mocked(createCategoryAction).mockResolvedValue({
+      ok: true,
+      message: "Category created.",
+      value: {
+        id: "cat-new",
+        display_name: "Alcohol and tobacco",
+        kind: "Expense",
+        is_system: false,
+        is_default: false,
+        is_archived: false,
+        transaction_count: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    });
+    vi.mocked(saveTransactionAction).mockResolvedValue({
+      ok: true,
+      value: {
+        transaction: {
+          ...row,
+          version: 2,
+          category: {
+            id: "cat-new",
+            display_name: "Alcohol and tobacco",
+            kind: "Expense",
+            is_system: false,
+            is_archived: false,
+          },
+        },
+        selected_count: 1,
+        changed_count: 1,
+        unchanged_count: 0,
+      },
+    });
+    renderWorkspace();
+
+    await user.click(screen.getByRole("button", { name: "Edit inline" }));
+    expect(screen.getByLabelText("New category kind for Row one")).toHaveValue("Expense");
+    await user.type(screen.getByLabelText("New category name for Row one"), "Alcohol and tobacco");
+    await user.click(screen.getByRole("button", { name: "Create and add a category for Row one" }));
+
+    await waitFor(() => expect(createCategoryAction).toHaveBeenCalledTimes(1));
+    const createdAt = vi.mocked(createCategoryAction).mock.calls[0][0];
+    expect(createdAt.get("display_name")).toBe("Alcohol and tobacco");
+    expect(createdAt.get("kind")).toBe("Expense");
+    expect(screen.getByLabelText("Inline category for Row one")).toHaveValue("cat-new");
+    expect(
+      within(screen.getByLabelText("Set category")).getByRole("option", {
+        name: "Alcohol and tobacco (Expense)",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Category “Alcohol and tobacco” created and selected/),
+    ).toBeInTheDocument();
+    expect(saveTransactionAction).not.toHaveBeenCalled();
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save inline changes" })).toBeEnabled(),
+    );
+    await user.click(screen.getByRole("button", { name: "Save inline changes" }));
+    expect(saveTransactionAction).toHaveBeenCalledWith({
+      id: "txn-1",
+      expected_version: 1,
+      changes: { category_id: "cat-new" },
+    });
+  });
+
+  it("shows a duplicate-name refusal in the inline editor without changing the draft", async () => {
+    const user = userEvent.setup();
+    vi.mocked(createCategoryAction).mockResolvedValue({
+      ok: false,
+      message: "A category or tag with that name already exists.",
+      errorKind: "duplicate_name",
+    });
+    renderWorkspace();
+
+    await user.click(screen.getByRole("button", { name: "Edit inline" }));
+    await user.type(screen.getByLabelText("New category name for Row one"), "Groceries");
+    await user.click(screen.getByRole("button", { name: "Create and add a category for Row one" }));
+
+    expect(
+      await screen.findByText("A category or tag with that name already exists."),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Inline category for Row one")).toHaveValue("cat-1");
+    expect(saveTransactionAction).not.toHaveBeenCalled();
+  });
+
   it("keeps sequential inline tag selections and saves the deliberate set", async () => {
     const user = userEvent.setup();
     vi.mocked(saveTransactionAction).mockResolvedValue({
@@ -1750,7 +1905,7 @@ describe("transactions workspace", () => {
       initialPage: { ...pageData, transactions: [row, rowTwo] },
     });
 
-    await user.click(screen.getByRole("button", { name: /Row one/ }));
+    await user.click(screen.getByRole("button", { name: "Row one" }));
     await user.click(screen.getByRole("button", { name: "Close transaction detail" }));
     await user.click(screen.getByRole("button", { name: /Row two/ }));
 
@@ -1788,7 +1943,7 @@ describe("transactions workspace", () => {
     });
     renderWorkspace();
 
-    await user.click(screen.getByRole("button", { name: /Row one/ }));
+    await user.click(screen.getByRole("button", { name: "Row one" }));
     const dialog = await screen.findByRole("dialog");
     await waitFor(() =>
       expect(within(dialog).getByRole("button", { name: "Close detail" })).toHaveFocus(),
@@ -1816,7 +1971,7 @@ describe("transactions workspace", () => {
     vi.mocked(loadTransactionAction).mockReturnValue(new Promise(() => {}));
     renderWorkspace();
 
-    const trigger = screen.getByRole("button", { name: /Row one/ });
+    const trigger = screen.getByRole("button", { name: "Row one" });
     await user.click(trigger);
     const dialog = await screen.findByRole("dialog");
     await waitFor(() => expect(dialog).toHaveFocus());
@@ -1835,7 +1990,7 @@ describe("transactions workspace", () => {
     });
     renderWorkspace();
 
-    const trigger = screen.getByRole("button", { name: /Row one/ });
+    const trigger = screen.getByRole("button", { name: "Row one" });
     await user.click(trigger);
     expect(await screen.findByText("Detail unavailable.")).toBeInTheDocument();
 
@@ -1999,7 +2154,7 @@ describe("transactions workspace", () => {
     });
     renderWorkspace();
 
-    await user.click(screen.getByRole("button", { name: /Row one/ }));
+    await user.click(screen.getByRole("button", { name: "Row one" }));
     const dialog = await screen.findByRole("dialog");
     await user.selectOptions(within(dialog).getByLabelText("Category"), "cat-2");
     await user.click(within(dialog).getByRole("button", { name: "Save classification" }));

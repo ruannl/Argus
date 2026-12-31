@@ -15,6 +15,8 @@ import { formatCategoryLabel } from "@/lib/category-label";
 import { sortByDisplayName } from "@/lib/display-order";
 import { suggestionEvidenceLabel, type SuggestionEvidence } from "@/lib/suggestion-evidence";
 
+import { CreateCategoryForm, CreateTagForm } from "./classification-create-forms";
+
 export type TransactionRowSuggestions = {
   tags: TransactionTagRef[];
   category: TransactionCategoryRef | null;
@@ -37,6 +39,8 @@ type TransactionInlineEditorProps = {
    * are none. They stay proposals until the user accepts one.
    */
   suggestions?: TransactionRowSuggestions | null;
+  onCategoryCreated?: (category: Category) => void;
+  onTagCreated?: (tag: MerchantTag) => void;
   onSaved: (transaction: TransactionRow, closeEditor?: boolean) => void;
   onStale: (message: string) => void;
 };
@@ -49,6 +53,8 @@ export default function TransactionInlineEditor({
   actionsDisabled = false,
   onBusyChange,
   suggestions = null,
+  onCategoryCreated,
+  onTagCreated,
   onSaved,
   onStale,
 }: TransactionInlineEditorProps) {
@@ -112,6 +118,25 @@ export default function TransactionInlineEditor({
 
   const draftHasChanges =
     categoryId !== base.categoryId || addIds.length > 0 || removeIds.length > 0;
+
+  function handleTagCreated(tag: MerchantTag) {
+    onTagCreated?.(tag);
+    setAddIds((current) => (current.includes(tag.id) ? current : [...current, tag.id]));
+    setMessage(`Tag “${tag.display_name}” created and added. Save inline changes to apply it.`);
+  }
+
+  function handleCategoryCreated(category: Category) {
+    onCategoryCreated?.(category);
+    setCategoryId(category.id);
+    setMessage(
+      `Category “${category.display_name}” created and selected. Save inline changes to apply it.`,
+    );
+  }
+
+  function handleCreateBusy(creating: boolean) {
+    setBusy(creating);
+    onBusyChange?.(creating);
+  }
 
   function clearDraft() {
     if (controlsDisabled) {
@@ -409,6 +434,13 @@ export default function TransactionInlineEditor({
               </div>
             </fieldset>
           ) : null}
+          <CreateTagForm
+            disabled={controlsDisabled}
+            labelContext={row.description || "this transaction"}
+            onBusyChange={handleCreateBusy}
+            onCreated={handleTagCreated}
+            onError={setMessage}
+          />
         </div>
         <div className="flex flex-col gap-3">
           <label className="text-xs font-semibold text-ink">
@@ -471,6 +503,14 @@ export default function TransactionInlineEditor({
               </div>
             </section>
           ) : null}
+          <CreateCategoryForm
+            defaultKind={row.direction === "in" ? "Income" : "Expense"}
+            disabled={controlsDisabled}
+            labelContext={row.description || "this transaction"}
+            onBusyChange={handleCreateBusy}
+            onCreated={handleCategoryCreated}
+            onError={setMessage}
+          />
         </div>
       </div>
       {classificationDisabled ? (
