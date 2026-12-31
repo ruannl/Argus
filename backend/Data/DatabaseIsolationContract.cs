@@ -52,12 +52,7 @@ public static class DatabaseIsolationContract
         "category_group_state",
     ];
 
-    /// <summary>
-    /// The frozen prefix-11 protected inventory. Migration 0011 and prefix-11
-    /// validation keep this exact set so a later table cannot make replay of
-    /// the historical migration reference a table it did not create.
-    /// </summary>
-    public static readonly IReadOnlyList<string> ProtectedTablesPrefix11 =
+    public static readonly IReadOnlyList<string> ProtectedTables =
     [
         "financial_accounts",
         "categories",
@@ -72,52 +67,12 @@ public static class DatabaseIsolationContract
         "import_commit_receipts",
         "transaction_operations",
         "transaction_operation_items",
-    ];
-
-    /// <summary>The prefix-12 inventory: prefix 11 plus salary cycles.</summary>
-    public static readonly IReadOnlyList<string> ProtectedTablesPrefix12 =
-    [
-        .. ProtectedTablesPrefix11,
         .. SalaryCycleTables,
-    ];
-
-    /// <summary>The prefix-13 inventory: goals only, before the ledger table.</summary>
-    public static readonly IReadOnlyList<string> ProtectedTablesPrefix13 =
-    [
-        .. ProtectedTablesPrefix12,
         .. SavingsGoalTables,
-    ];
-
-    /// <summary>The frozen prefix-14 inventory: prefix 13 plus the goal ledger.</summary>
-    public static readonly IReadOnlyList<string> ProtectedTablesPrefix14 =
-    [
-        .. ProtectedTablesPrefix13,
         .. SavingsGoalLedgerTables,
-    ];
-
-    /// <summary>The frozen prefix-15 inventory: prefix 14 plus standing category plans.</summary>
-    public static readonly IReadOnlyList<string> ProtectedTablesPrefix15 =
-    [
-        .. ProtectedTablesPrefix14,
         .. BudgetPlanTables,
-    ];
-
-    /// <summary>The latest protected inventory: prefix 15 plus expense category groups.</summary>
-    public static readonly IReadOnlyList<string> ProtectedTables =
-    [
-        .. ProtectedTablesPrefix15,
         .. CategoryGroupTables,
     ];
-
-    public static IReadOnlyList<string> ProtectedTablesFor(int prefix) => prefix switch
-    {
-        >= 16 => ProtectedTables,
-        15 => ProtectedTablesPrefix15,
-        14 => ProtectedTablesPrefix14,
-        13 => ProtectedTablesPrefix13,
-        12 => ProtectedTablesPrefix12,
-        _ => ProtectedTablesPrefix11,
-    };
 
     public static readonly IReadOnlyList<string> ControlPlaneTables =
     [
@@ -127,19 +82,43 @@ public static class DatabaseIsolationContract
         "password_reset_tokens",
     ];
 
-    public static readonly IReadOnlyList<string> LedgerTables =
-    [
-        "schema_migrations",
-        "data_migrations",
-        "__EFMigrationsHistory",
-    ];
+    public static readonly IReadOnlyList<string> LedgerTables = ["__EFMigrationsHistory"];
 
-    /// <summary>Prefix-13 goal update columns, before the ledger migration.</summary>
-    public static readonly string[] SavingsGoalPrefix13UpdateColumns =
-    [
-        "name", "target_amount", "target_date", "set_aside_amount", "paid_amount",
-        "amounts_confirmed_at", "is_archived", "archived_at", "version", "updated_at",
-    ];
+    internal static IEnumerable<(string Table, string? Column, string Privilege)> RuntimeGrants()
+    {
+        foreach (string table in ControlPlaneTables.Concat(LedgerTables).Concat(ProtectedTables))
+        {
+            yield return (table, null, "SELECT");
+            if (table != "customers" && !LedgerTables.Contains(table, StringComparer.Ordinal))
+            {
+                yield return (table, null, "INSERT");
+            }
+            if (RuntimeDeleteTables.Contains(table, StringComparer.Ordinal))
+            {
+                yield return (table, null, "DELETE");
+            }
+
+            if (table == "customers")
+            {
+                foreach (string column in CustomerInsertColumns)
+                {
+                    yield return (table, column, "INSERT");
+                }
+            }
+
+            IEnumerable<string> updates = table switch
+            {
+                "customers" => CustomerUpdateColumns,
+                "sessions" => ["last_seen_at", "revoked_at"],
+                "email_verification_tokens" or "password_reset_tokens" => ["consumed_at"],
+                _ => RuntimeUpdateColumns.GetValueOrDefault(table, []),
+            };
+            foreach (string column in updates)
+            {
+                yield return (table, column, "UPDATE");
+            }
+        }
+    }
 
     /// <summary>
     /// Columns runtime may update. customer_id, primary keys, creation
@@ -190,44 +169,6 @@ public static class DatabaseIsolationContract
             ["category_group_memberships"] = ["group_id", "updated_at"],
             ["category_group_state"] = ["revision", "updated_at"],
         };
-
-    public static string[] RuntimeUpdateColumnsFor(string table, int prefix)
-    {
-        if (table == "savings_goals" && prefix <= 13)
-        {
-            return SavingsGoalPrefix13UpdateColumns;
-        }
-        if (table == "transactions" && prefix <= 23)
-        {
-            return ["category_id", "category_confirmed", "is_hidden_by_user", "version", "updated_at"];
-        }
-        if (table == "transactions" && prefix < 26)
-        {
-            return RuntimeUpdateColumns["transactions"]
-                .Where(column => column != "description_provenance")
-                .ToArray();
-        }
-        if (table == "import_review_rows")
-        {
-            IEnumerable<string> reviewColumns = RuntimeUpdateColumns["import_review_rows"];
-            if (prefix <= 18)
-            {
-                reviewColumns = reviewColumns.Where(column => column is not ("suggested_tag_evidence" or "suggested_category_evidence"));
-            }
-            if (prefix <= 20)
-            {
-                reviewColumns = reviewColumns.Where(column => column is not "keep_without_description");
-            }
-            if (prefix <= 23)
-            {
-                reviewColumns = reviewColumns.Where(column => column is not "replace_transaction_id");
-            }
-
-            return reviewColumns.ToArray();
-        }
-
-        return RuntimeUpdateColumns.TryGetValue(table, out string[]? columns) ? columns : [];
-    }
 
     /// <summary>
     /// Tables runtime may delete from. Retained receipts and audit ledgers are
@@ -288,9 +229,4 @@ public static class DatabaseIsolationContract
         "password_hash", "email_verified_at", "subscriber_activated_at", "next_billing_at",
         "failed_login_count", "locked_until", "updated_at", "categories_seeded_at", "suggestion_exclusions",
     ];
-
-    public static string[] CustomerUpdateColumnsFor(int prefix) =>
-        prefix >= 22
-            ? CustomerUpdateColumns
-            : CustomerUpdateColumns.Where(column => column != "suggestion_exclusions").ToArray();
 }

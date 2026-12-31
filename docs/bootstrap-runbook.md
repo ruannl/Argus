@@ -24,8 +24,10 @@ node scripts/bootstrap-dev.mjs
 The bootstrap:
 
 1. verifies `openssl`, `dotnet`, and PostgreSQL availability;
-2. creates the development database;
-3. provisions the non-login owner, migrator and restricted-runtime roles;
+2. checks that admin SQL, backend TCP and any saved URLs refer to the same
+   loopback database, schema and expected logins;
+3. creates the intended database if absent and provisions the non-login
+   owner, migrator and restricted runtime only on a verified empty target;
 4. writes a runtime-only `backend/.env`, an ignored `backend/.env.maintenance`
    for the migrator URL, and `frontend/.env`; it generates the application
    secret, the billing webhook secret and the Auth.js secret, and writes the
@@ -34,8 +36,14 @@ The bootstrap:
 5. runs `dotnet run -- migrate` and `dotnet run -- seed` in separate maintenance
    children that receive only the migrator URL.
 
-It is idempotent. Existing keys are never overwritten, and re-running it
-preserves your secrets, role passwords and accounts. To use pinned seed
+On an existing baseline it validates both saved connections and the catalog
+before running seed. It does not reprovision roles, change grants or rewrite
+environment files. A foreign, conflicting, unverified, drifted or pre-baseline
+target is refused. Keep the database offline during provisioning. After an
+interruption, retry only the same verified target with matching credentials;
+missing credentials require separate recovery, never a password reset.
+See [database maintenance](persistence-migration-runbook.md) for refusal and recovery.
+To use pinned seed
 passwords, set `ARGUS_SEED_DEV_PASSWORD` and `ARGUS_SEED_USER_PASSWORD` before
 the first run; the bootstrap forwards them only to the seed child.
 
@@ -51,8 +59,8 @@ npm run dev
 ```
 
 The backend validates the prepared schema and the restricted runtime role
-before serving; it refuses to start if maintenance is pending or the role
-configuration drifted. The backend serves on `http://127.0.0.1:3001`; the
+before serving; it refuses to start if the baseline is missing or the catalog
+or role configuration drifted. The backend serves on `http://127.0.0.1:3001`; the
 frontend on `http://127.0.0.1:3000`.
 
 ## Step 3: sign in and verify

@@ -306,7 +306,7 @@ public sealed class CustomerDbScopeTests
             string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
             string schema = "scope_" + Guid.NewGuid().ToString("N");
             string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-            await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
 
             Guid customerA = Guid.NewGuid();
@@ -348,7 +348,7 @@ public sealed class CustomerDbScopeTests
 
         public async ValueTask DisposeAsync()
         {
-            await PersistenceTestSupport.DropSchemaAsync(DatabaseUrl, Schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(DatabaseUrl, Schema);
         }
     }
 

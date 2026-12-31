@@ -220,20 +220,16 @@ database or role differs from the confirmed target. It never prints the
 password and never connects. Run it immediately before the maintenance child;
 a quiet command or an existing account is not target confirmation.
 
-Migration `0015_category_budget_plans` is additive after prefix 14. Apply it
-only through the maintenance coordinator with the migrator login acting as the
-owner; normal startup validates the prepared prefix 15 and refuses drift rather
-than migrating. The prefix-aware schema validator checks both relations, the
-category key, the foreign key's immediate non-cascading actions, and the
-least-privilege grants. The isolation validator checks forced RLS, policies,
-effective runtime grants, and the absence of PUBLIC table and column grants on
-both new relations. Prefixes 11–14 remain frozen and separately inspectable.
+The baseline creates both budget relations. Normal startup checks the category
+key, the foreign key's immediate non-cascading actions, forced row security,
+policies, least-privilege runtime grants, and absence of PUBLIC table and
+column grants. Install only through the
+[database maintenance runbook](persistence-migration-runbook.md).
 
-There is no seeded plan and no monetary backfill. The runtime does not seed
+There is no seeded plan. The runtime does not seed
 categories from a budget read. Do not bypass RLS, use a bare EF update, repair
-grants through the normal host, or rewrite migration history. An older binary
-may reject prefix 15, so rollback is not assumed safe; preserve rows and repair
-forward through separately authorized maintenance.
+grants through the normal host, or rewrite migration history. Preserve rows
+and repair forward through separately authorized maintenance.
 
 ## Verification
 

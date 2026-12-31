@@ -1,0 +1,121 @@
+count|__EFMigrationsHistory|26
+count|budget_plan_state|0
+count|categories|76
+count|category_budget_plans|0
+count|category_group_memberships|10
+count|category_group_state|2
+count|category_groups|2
+count|customers|2
+count|data_migrations|1
+count|email_verification_tokens|0
+count|financial_accounts|0
+count|import_commit_receipts|0
+count|import_quota_locks|0
+count|import_review_rows|0
+count|import_reviews|0
+count|merchant_aliases|0
+count|merchant_tags|0
+count|password_reset_tokens|0
+count|salary_cycle_starts|0
+count|salary_cycle_state|0
+count|savings_goal_entries|0
+count|savings_goals|0
+count|schema_migrations|0
+count|sessions|0
+count|statement_imports|0
+count|transaction_merchant_tags|0
+count|transaction_operation_items|0
+count|transaction_operations|0
+count|transactions|0
+account|["dev@example.test", true, true, true, true, true, 0, true]
+account|["user@example.test", false, false, true, true, true, 0, true]
+category|["dev@example.test", "Bank fees and charges", "bank fees and charges", "Expense", false, true, false]
+category|["dev@example.test", "Childcare", "childcare", "Expense", false, true, false]
+category|["dev@example.test", "Clothing", "clothing", "Expense", false, true, false]
+category|["dev@example.test", "Debt repayments", "debt repayments", "Expense", false, true, false]
+category|["dev@example.test", "Dining out", "dining out", "Expense", false, true, false]
+category|["dev@example.test", "Education", "education", "Expense", false, true, false]
+category|["dev@example.test", "Entertainment", "entertainment", "Expense", false, true, false]
+category|["dev@example.test", "Excluded", "excluded", "Excluded", false, true, false]
+category|["dev@example.test", "Fuel", "fuel", "Expense", false, true, false]
+category|["dev@example.test", "Gifts and donations", "gifts and donations", "Expense", false, true, false]
+category|["dev@example.test", "Groceries", "groceries", "Expense", false, true, false]
+category|["dev@example.test", "Home maintenance", "home maintenance", "Expense", false, true, false]
+category|["dev@example.test", "Home security", "home security", "Expense", false, true, false]
+category|["dev@example.test", "Household goods", "household goods", "Expense", false, true, false]
+category|["dev@example.test", "Internet", "internet", "Expense", false, true, false]
+category|["dev@example.test", "Levies", "levies", "Expense", false, true, false]
+category|["dev@example.test", "Life and funeral cover", "life and funeral cover", "Expense", false, true, false]
+category|["dev@example.test", "Medical aid", "medical aid", "Expense", false, true, false]
+category|["dev@example.test", "Medical expenses", "medical expenses", "Expense", false, true, false]
+category|["dev@example.test", "Medical insurance", "medical insurance", "Expense", false, true, false]
+category|["dev@example.test", "Other expenses", "other expenses", "Expense", false, true, false]
+category|["dev@example.test", "Other income", "other income", "Income", false, true, false]
+category|["dev@example.test", "Parking and tolls", "parking and tolls", "Expense", false, true, false]
+category|["dev@example.test", "Personal care", "personal care", "Expense", false, true, false]
+category|["dev@example.test", "Pets", "pets", "Expense", false, true, false]
+category|["dev@example.test", "Phone / mobile", "phone / mobile", "Expense", false, true, false]
+category|["dev@example.test", "Public transport and rides", "public transport and rides", "Expense", false, true, false]
+category|["dev@example.test", "Rates and taxes", "rates and taxes", "Expense", false, true, false]
+category|["dev@example.test", "Rent / bond repayment", "rent / bond repayment", "Expense", false, true, false]
+category|["dev@example.test", "Salary", "salary", "Income", false, true, false]
+category|["dev@example.test", "Savings and investments", "savings and investments", "Transfer", false, true, false]
+category|["dev@example.test", "Short-term insurance", "short-term insurance", "Expense", false, true, false]
+category|["dev@example.test", "Subscriptions", "subscriptions", "Expense", false, true, false]
+category|["dev@example.test", "Transfers", "transfers", "Transfer", false, true, false]
+category|["dev@example.test", "Travel", "travel", "Expense", false, true, false]
+category|["dev@example.test", "Uncategorised", "uncategorised", "Uncategorised", true, true, false]
+category|["dev@example.test", "Utilities", "utilities", "Expense", false, true, false]
+category|["dev@example.test", "Vehicle maintenance", "vehicle maintenance", "Expense", false, true, false]
+category|["user@example.test", "Bank fees and charges", "bank fees and charges", "Expense", false, true, false]
+category|["user@example.test", "Childcare", "childcare", "Expense", false, true, false]
+category|["user@example.test", "Clothing", "clothing", "Expense", false, true, false]
+category|["user@example.test", "Debt repayments", "debt repayments", "Expense", false, true, false]
+category|["user@example.test", "Dining out", "dining out", "Expense", false, true, false]
+category|["user@example.test", "Education", "education", "Expense", false, true, false]
+category|["user@example.test", "Entertainment", "entertainment", "Expense", false, true, false]
+category|["user@example.test", "Excluded", "excluded", "Excluded", false, true, false]
+category|["user@example.test", "Fuel", "fuel", "Expense", false, true, false]
+category|["user@example.test", "Gifts and donations", "gifts and donations", "Expense", false, true, false]
+category|["user@example.test", "Groceries", "groceries", "Expense", false, true, false]
+category|["user@example.test", "Home maintenance", "home maintenance", "Expense", false, true, false]
+category|["user@example.test", "Home security", "home security", "Expense", false, true, false]
+category|["user@example.test", "Household goods", "household goods", "Expense", false, true, false]
+category|["user@example.test", "Internet", "internet", "Expense", false, true, false]
+category|["user@example.test", "Levies", "levies", "Expense", false, true, false]
+category|["user@example.test", "Life and funeral cover", "life and funeral cover", "Expense", false, true, false]
+category|["user@example.test", "Medical aid", "medical aid", "Expense", false, true, false]
+category|["user@example.test", "Medical expenses", "medical expenses", "Expense", false, true, false]
+category|["user@example.test", "Medical insurance", "medical insurance", "Expense", false, true, false]
+category|["user@example.test", "Other expenses", "other expenses", "Expense", false, true, false]
+category|["user@example.test", "Other income", "other income", "Income", false, true, false]
+category|["user@example.test", "Parking and tolls", "parking and tolls", "Expense", false, true, false]
+category|["user@example.test", "Personal care", "personal care", "Expense", false, true, false]
+category|["user@example.test", "Pets", "pets", "Expense", false, true, false]
+category|["user@example.test", "Phone / mobile", "phone / mobile", "Expense", false, true, false]
+category|["user@example.test", "Public transport and rides", "public transport and rides", "Expense", false, true, false]
+category|["user@example.test", "Rates and taxes", "rates and taxes", "Expense", false, true, false]
+category|["user@example.test", "Rent / bond repayment", "rent / bond repayment", "Expense", false, true, false]
+category|["user@example.test", "Salary", "salary", "Income", false, true, false]
+category|["user@example.test", "Savings and investments", "savings and investments", "Transfer", false, true, false]
+category|["user@example.test", "Short-term insurance", "short-term insurance", "Expense", false, true, false]
+category|["user@example.test", "Subscriptions", "subscriptions", "Expense", false, true, false]
+category|["user@example.test", "Transfers", "transfers", "Transfer", false, true, false]
+category|["user@example.test", "Travel", "travel", "Expense", false, true, false]
+category|["user@example.test", "Uncategorised", "uncategorised", "Uncategorised", true, true, false]
+category|["user@example.test", "Utilities", "utilities", "Expense", false, true, false]
+category|["user@example.test", "Vehicle maintenance", "vehicle maintenance", "Expense", false, true, false]
+group|["dev@example.test", "Housing", "housing"]
+group-state|["dev@example.test", 1]
+group-state|["user@example.test", 1]
+group|["user@example.test", "Housing", "housing"]
+membership|["dev@example.test", "Housing", "Home maintenance"]
+membership|["dev@example.test", "Housing", "Levies"]
+membership|["dev@example.test", "Housing", "Rates and taxes"]
+membership|["dev@example.test", "Housing", "Rent / bond repayment"]
+membership|["dev@example.test", "Housing", "Utilities"]
+membership|["user@example.test", "Housing", "Home maintenance"]
+membership|["user@example.test", "Housing", "Levies"]
+membership|["user@example.test", "Housing", "Rates and taxes"]
+membership|["user@example.test", "Housing", "Rent / bond repayment"]
+membership|["user@example.test", "Housing", "Utilities"]

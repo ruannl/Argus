@@ -40,16 +40,13 @@ public static class TestEnvironment
     private static readonly object _prepareGate = new();
     private static bool _publicPrepared;
 
-    public static void Configure()
+    public static void Configure(string? fixtureRuntimeUrl = null)
     {
         var url = RequireTestDatabaseUrl();
         string runtimeUrl;
-        if (url.Contains("search_path=", StringComparison.Ordinal))
+        if (fixtureRuntimeUrl is not null)
         {
-            string schema = DatabaseRoleFixture.SchemaFromUrl(url);
-            string databaseUrl = DatabaseRoleFixture.DatabaseFromSchemaUrl(url);
-            DatabaseRoleFixture.EnsureAsync(databaseUrl).GetAwaiter().GetResult();
-            runtimeUrl = DatabaseRoleFixture.RuntimeSchemaUrl(databaseUrl, schema);
+            runtimeUrl = fixtureRuntimeUrl;
         }
         else
         {
@@ -274,7 +271,8 @@ public sealed class KitFactory : WebApplicationFactory<Program>
                         IReportFaultInjector? reportFaultInjector,
                         IGoalFaultInjector? goalFaultInjector = null,
                         IBudgetFaultInjector? budgetFaultInjector = null,
-                        IImportReviewReadObserver? reviewReadObserver = null)
+                        IImportReviewReadObserver? reviewReadObserver = null,
+                        string? runtimeUrl = null)
     {
         FaultInjector = faultInjector;
         TransactionFaultInjector = transactionFaultInjector;
@@ -282,7 +280,7 @@ public sealed class KitFactory : WebApplicationFactory<Program>
         GoalFaultInjector = goalFaultInjector;
         BudgetFaultInjector = budgetFaultInjector;
         ReviewReadObserver = reviewReadObserver;
-        TestEnvironment.Configure();
+        TestEnvironment.Configure(runtimeUrl);
     }
 
     public IImportFaultInjector? FaultInjector { get; }

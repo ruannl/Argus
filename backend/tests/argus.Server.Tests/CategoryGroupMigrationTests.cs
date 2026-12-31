@@ -9,12 +9,12 @@ public sealed class CategoryGroupMigrationTests
         ["category_groups", "category_group_memberships", "category_group_state"];
 
     [Fact]
-    public async Task FreshSchemaHasPrefix16GroupTablesAndLeastPrivilegeGrants()
+    public async Task FreshSchemaHasGroupTablesAndLeastPrivilegeGrants()
     {
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schema = "group_fresh_" + Guid.NewGuid().ToString("N");
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
@@ -92,62 +92,10 @@ public sealed class CategoryGroupMigrationTests
                 SELECT COUNT(*) FROM category_groups
                 """)));
 
-            await using var context = new ArgusDbContext(PersistenceOptions.Build(
-                DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema)));
-            Assert.Equal(26, (await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None)).EffectivePrefix);
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task Prefix15UpgradeAddsEmptyGroupTablesAndPreservesExistingData()
-    {
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schema = "group_upgrade_" + Guid.NewGuid().ToString("N");
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            string ownerUrl = DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema);
-            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.CategoryBudgetPlansEfId);
-            await PersistenceTestSupport.SeedRepresentativeRowsAsync(schemaUrl);
-
-            Guid customerId = Guid.NewGuid();
-            Guid categoryId = Guid.NewGuid();
-            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
-            {
-                await PersistenceTestSupport.ExecuteAsync(connection, $"""
-                    INSERT INTO customers (id, canonical_email, password_hash, email_verified_at, subscriber_activated_at, created_at, updated_at)
-                    VALUES ('{customerId}', 'group-upgrade-{Guid.NewGuid():N}@example.test', 'hash', NOW(), NOW(), NOW(), NOW());
-                    INSERT INTO categories (id, customer_id, display_name, normalized_name, kind, is_system, is_default, created_at, updated_at)
-                    VALUES ('{categoryId}', '{customerId}', 'Preserved group category', 'preserved group category', 'Expense', FALSE, FALSE, NOW(), NOW());
-                    INSERT INTO budget_plan_state (customer_id, revision) VALUES ('{customerId}', 1);
-                    INSERT INTO category_budget_plans (customer_id, category_id, category_kind, planned_amount, changed_revision)
-                    VALUES ('{customerId}', '{categoryId}', 'Expense', 5000.00, 1);
-                    """);
-            }
-
-            await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-
-            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
-            {
-                foreach (string table in _groupTables)
-                {
-                    Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, $"SELECT COUNT(*) FROM {table}")));
-                }
-                Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, $"SELECT COUNT(*) FROM category_budget_plans WHERE category_id = '{categoryId}'")));
-                Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM transactions WHERE description = 'Preserved row'")));
-            }
-
-            await using var context = new ArgusDbContext(PersistenceOptions.Build(ownerUrl));
-            Assert.Equal(26, (await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None)).EffectivePrefix);
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
@@ -157,7 +105,7 @@ public sealed class CategoryGroupMigrationTests
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schema = "group_fk_" + Guid.NewGuid().ToString("N");
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
@@ -218,7 +166,7 @@ public sealed class CategoryGroupMigrationTests
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 }

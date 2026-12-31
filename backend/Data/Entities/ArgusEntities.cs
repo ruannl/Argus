@@ -51,18 +51,6 @@ public sealed class PasswordResetToken
     public DateTime CreatedAt { get; set; }
 }
 
-public sealed class SchemaMigration
-{
-    public string Name { get; set; } = string.Empty;
-    public DateTime AppliedAt { get; set; }
-}
-
-public sealed class DataMigration
-{
-    public string Name { get; set; } = string.Empty;
-    public DateTime AppliedAt { get; set; }
-}
-
 public sealed class FinancialAccount
 {
     public Guid Id { get; set; }

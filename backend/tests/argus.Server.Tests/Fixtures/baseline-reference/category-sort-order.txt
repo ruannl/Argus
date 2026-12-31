@@ -1,0 +1,38 @@
+0|Uncategorised
+1|Rent / bond repayment
+2|Rates and taxes
+3|Levies
+4|Utilities
+5|Home maintenance
+6|Internet
+7|Phone / mobile
+8|Home security
+9|Fuel
+10|Public transport and rides
+11|Vehicle maintenance
+12|Parking and tolls
+13|Medical aid
+14|Medical insurance
+15|Medical expenses
+16|Short-term insurance
+17|Life and funeral cover
+18|Groceries
+19|Dining out
+20|Clothing
+21|Personal care
+22|Household goods
+23|Childcare
+24|Pets
+25|Education
+26|Entertainment
+27|Subscriptions
+28|Travel
+29|Gifts and donations
+30|Debt repayments
+31|Bank fees and charges
+32|Other expenses
+33|Salary
+34|Other income
+35|Transfers
+36|Savings and investments
+37|Excluded

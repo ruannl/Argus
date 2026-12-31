@@ -7,42 +7,12 @@ using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace argus.Server.Data;
 
-public sealed record InitializationState(
-    IReadOnlyList<string> LegacyNames,
-    IReadOnlyList<string> EfIds,
-    int EffectivePrefix,
-    bool CanonicalMarkerPresent);
-
 /// <summary>
-/// Always-run locked validator for both ledgers and the effective application
-/// schema. It reads raw history rows so unknown or non-prefix entries cannot be
-/// hidden by EF's pending-migration calculation, and it compares semantic
-/// catalog definitions rather than object names alone.
+/// Checks the active model and isolation contract after history admission.
 /// </summary>
 public static class SchemaValidator
 {
-    private const int MerchantKeyFunctionPrefix = 8;
-    private const int FilteredMerchantKeyFunctionPrefix = 22;
-
-    private const string LegacyMerchantKeyFunctionDefinition = """
-        CREATE FUNCTION argus_merchant_key(description TEXT) RETURNS TEXT
-        LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-            SELECT string_agg(token, ' ' ORDER BY ordinality)
-            FROM (
-                SELECT token, ordinality
-                FROM unnest(regexp_split_to_array(lower(coalesce(description, '')), '[^a-z0-9]+'))
-                     WITH ORDINALITY AS parts(token, ordinality)
-                WHERE token <> ''
-                  AND token !~ '^[0-9]+$'
-                  AND token !~ '^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)$'
-                  AND length(token) > 1
-                ORDER BY ordinality
-                LIMIT 2
-            ) AS significant
-        $$;
-        """;
-
-    private const string FilteredMerchantKeyFunctionDefinition = """
+    internal const string FilteredMerchantKeyFunctionDefinition = """
         CREATE FUNCTION argus_merchant_key(description TEXT) RETURNS TEXT
         LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
             SELECT string_agg(token, ' ' ORDER BY ordinality)
@@ -61,260 +31,37 @@ public static class SchemaValidator
         $$;
         """;
 
-    private static readonly Dictionary<string, int> _tablePrefixes = new(StringComparer.Ordinal)
+    internal static async Task ValidateBaselineCatalogAsync(ArgusDbContext context, CancellationToken cancellationToken)
     {
-        ["customers"] = 1,
-        ["sessions"] = 1,
-        ["schema_migrations"] = 1,
-        ["data_migrations"] = 1,
-        ["email_verification_tokens"] = 2,
-        ["password_reset_tokens"] = 3,
-        ["financial_accounts"] = 5,
-        ["categories"] = 5,
-        ["merchant_tags"] = 5,
-        ["statement_imports"] = 5,
-        ["transactions"] = 5,
-        ["transaction_merchant_tags"] = 5,
-        ["import_quota_locks"] = 6,
-        ["import_reviews"] = 6,
-        ["import_review_rows"] = 6,
-        ["import_commit_receipts"] = 6,
-        ["transaction_operations"] = 7,
-        ["transaction_operation_items"] = 7,
-        ["merchant_aliases"] = 8,
-        ["salary_cycle_state"] = 12,
-        ["salary_cycle_starts"] = 12,
-        ["savings_goals"] = 13,
-        ["savings_goal_entries"] = 14,
-        ["budget_plan_state"] = 15,
-        ["category_budget_plans"] = 15,
-        ["category_groups"] = 16,
-        ["category_group_memberships"] = 16,
-        ["category_group_state"] = 16,
-    };
-
-    private static readonly Dictionary<string, int> _columnPrefixes = new(StringComparer.Ordinal)
-    {
-        ["customers.failed_login_count"] = 4,
-        ["customers.locked_until"] = 4,
-        ["customers.categories_seeded_at"] = 5,
-        ["customers.suggestion_exclusions"] = 22,
-        ["financial_accounts.import_version"] = 6,
-        ["statement_imports.version"] = 6,
-        ["statement_imports.source_filename"] = 23,
-        ["statement_imports.fingerprint_occurrence"] = 6,
-        ["statement_imports.duplicate_policy_version"] = 6,
-        ["statement_imports.possible_duplicate_count"] = 6,
-        ["statement_imports.exact_override_count"] = 6,
-        ["statement_imports.statement_override_count"] = 6,
-        ["statement_imports.override_summary"] = 6,
-        ["transactions.identity_version"] = 6,
-        ["transactions.source_id_namespace"] = 6,
-        ["transactions.source_id_value"] = 6,
-        ["transactions.merchant_key"] = 8,
-        ["transactions.category_confirmed"] = 10,
-        ["transactions.description_unavailable"] = 24,
-        ["transactions.description_provenance"] = 26,
-        ["transaction_merchant_tags.customer_id"] = 6,
-        ["import_review_rows.suggested_category_id"] = 9,
-        ["import_review_rows.selected_category_id"] = 9,
-        ["import_review_rows.category_decided"] = 9,
-        ["import_reviews.source_filename"] = 23,
-        ["import_review_rows.suggested_tag_evidence"] = 19,
-        ["import_review_rows.suggested_category_evidence"] = 19,
-        ["import_review_rows.keep_without_description"] = 21,
-        ["import_review_rows.replace_transaction_id"] = 24,
-    };
-
-    private static readonly Dictionary<string, int> _indexPrefixes = new(StringComparer.Ordinal)
-    {
-        ["statement_imports_fingerprint_slot_uidx"] = 6,
-        ["statement_imports_history_idx"] = 6,
-        ["transactions_statement_children_idx"] = 6,
-        ["transactions_near_match_idx"] = 6,
-        ["transaction_merchant_tags_customer_tag_idx"] = 6,
-        ["transaction_operations_customer_status_idx"] = 7,
-        ["transaction_operations_terminal_idx"] = 7,
-        ["transaction_operation_items_header_idx"] = 7,
-        ["transactions_customer_date_idx"] = 7,
-        ["transactions_customer_amount_idx"] = 7,
-        ["transactions_customer_merchant_key_idx"] = 8,
-        ["transactions_customer_unconfirmed_idx"] = 10,
-    };
-
-    private static readonly Dictionary<string, int> _constraintPrefixes = new(StringComparer.Ordinal)
-    {
-        ["statement_imports_version_check"] = 6,
-        ["statement_imports_fingerprint_occurrence_check"] = 6,
-        ["statement_imports_dates_check"] = 6,
-        ["statement_imports_counts_check"] = 6,
-        ["transactions_source_id_pair_check"] = 6,
-        ["transactions_identity_version_check"] = 6,
-        ["transactions_occurrence_index_check"] = 6,
-        ["transactions_statement_account_fk"] = 6,
-        ["transaction_merchant_tags_transaction_fk"] = 6,
-        ["transaction_merchant_tags_tag_fk"] = 6,
-        ["import_reviews_version_check"] = 6,
-        ["import_reviews_dates_check"] = 6,
-        ["import_reviews_counts_check"] = 6,
-        ["import_reviews_currency_check"] = 6,
-        ["import_reviews_status_check"] = 6,
-        ["import_review_rows_source_id_pair_check"] = 6,
-        ["import_review_rows_duplicate_state_check"] = 6,
-        ["import_review_rows_within_file_state_check"] = 6,
-        ["import_commit_receipts_state_check"] = 6,
-        ["transaction_operations_status_check"] = 7,
-        ["transaction_operations_selection_mode_check"] = 7,
-        ["transaction_operations_selected_count_check"] = 7,
-        ["transaction_operations_changed_count_check"] = 7,
-        ["transaction_operations_unchanged_count_check"] = 7,
-        ["transaction_operations_counts_check"] = 7,
-        ["transaction_operations_expiry_check"] = 7,
-        ["transaction_operations_applied_check"] = 7,
-        ["transaction_operations_prepared_payload_check"] = 7,
-        ["transaction_operation_items_transaction_version_check"] = 7,
-        ["transaction_operation_items_ordinal_check"] = 7,
-        ["merchant_aliases_alias_check"] = 8,
-        ["merchant_aliases_customer_tag_fk"] = 11,
-        ["merchant_aliases_customer_category_fk"] = 11,
-    };
-
-    private static readonly Dictionary<string, int> _uniqueConstraintPrefixes = new(StringComparer.Ordinal)
-    {
-        ["statement_imports_customer_account_id_key"] = 6,
-        ["transactions_customer_id_key"] = 6,
-        ["transactions_identity_occurrence_key"] = 6,
-        ["transactions_statement_row_key"] = 6,
-        ["import_review_rows_review_id_row_id_key"] = 6,
-        ["import_reviews_customer_id_id_key"] = 6,
-        ["import_commit_receipts_customer_id_operation_id_key"] = 6,
-        ["categories_customer_id_id_kind_key"] = 15,
-    };
-
-    public static async Task<InitializationState> ValidateAsync(ArgusDbContext context,
-                                                                bool requireLedgers,
-                                                                CancellationToken cancellationToken)
-    {
-        bool legacyExists = await RelationExistsAsync(context, "schema_migrations", cancellationToken);
-        bool efHistoryExists = await RelationExistsAsync(context, "\"__EFMigrationsHistory\"", cancellationToken);
-        bool dataExists = await RelationExistsAsync(context, "data_migrations", cancellationToken);
-
-        if (requireLedgers && (!legacyExists || !dataExists))
+        try
         {
-            throw new InvalidOperationException("schema_migrations and data_migrations must exist after initialization");
+            await ValidateSchemaAsync(context, cancellationToken);
+            await IsolationSchemaValidator.ValidateAsync(context, requireRuntimeLogin: false, cancellationToken);
         }
-
-        if (legacyExists)
+        catch (InvalidOperationException)
         {
-            await ValidateLedgerColumnsAsync(context, "schema_migrations", cancellationToken);
-        }
-        if (dataExists)
-        {
-            await ValidateLedgerColumnsAsync(context, "data_migrations", cancellationToken);
-        }
-        if (efHistoryExists)
-        {
-            await ValidateEfHistoryColumnsAsync(context, cancellationToken);
-        }
-
-        List<string> legacyNames = legacyExists
-            ? await ReadStringColumnAsync(context, "SELECT name AS \"Value\" FROM schema_migrations ORDER BY applied_at, name", cancellationToken)
-            : [];
-        List<string> efIds = efHistoryExists
-            ? await ReadStringColumnAsync(context, "SELECT \"MigrationId\" AS \"Value\" FROM \"__EFMigrationsHistory\" ORDER BY \"MigrationId\"", cancellationToken)
-            : [];
-        List<string> dataNames = dataExists
-            ? await ReadStringColumnAsync(context, "SELECT name AS \"Value\" FROM data_migrations ORDER BY applied_at, name", cancellationToken)
-            : [];
-
-        legacyNames = OrderLegacyNames(legacyNames);
-        ValidatePrefix(legacyNames, MigrationCatalog.LegacyNames, "schema_migrations");
-        ValidatePrefix(efIds, MigrationCatalog.EfIds, "__EFMigrationsHistory");
-
-        foreach (string dataName in dataNames)
-        {
-            if (!string.Equals(dataName, LegacyMigrations.CanonicalBackfillMarker, StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException($"unknown data_migrations entry '{dataName}'");
-            }
-        }
-
-        int effectivePrefix = Math.Max(legacyNames.Count, efIds.Count);
-        if (effectivePrefix == 0 && dataNames.Count > 0)
-        {
-            throw new InvalidOperationException("canonical data marker exists without schema progress");
-        }
-
-        await ValidateSchemaAsync(context, effectivePrefix, requireLedgers, cancellationToken);
-        if (effectivePrefix >= 11)
-        {
-            // Prefix 11 is the first forced-RLS gate. Validate the exact
-            // supported contract for the effective prefix: 11 keeps its
-            // frozen inventory, 12 adds salary cycles and 13 adds goals.
-            await IsolationSchemaValidator.ValidateAsync(
-                context,
-                requireRuntimeLogin: false,
-                contractPrefix: effectivePrefix,
-                cancellationToken: cancellationToken);
-        }
-
-        return new InitializationState(
-            legacyNames,
-            efIds,
-            effectivePrefix,
-            dataNames.Contains(LegacyMigrations.CanonicalBackfillMarker, StringComparer.Ordinal));
-    }
-
-    private static List<string> OrderLegacyNames(List<string> names)
-    {
-        foreach (string name in names)
-        {
-            if (LegacyMigrations.OrderForLegacyName(name) is null)
-            {
-                throw new InvalidOperationException($"unknown schema_migrations entry '{name}'");
-            }
-        }
-
-        return names.OrderBy(name => LegacyMigrations.OrderForLegacyName(name)!.Value).ToList();
-    }
-
-    private static void ValidatePrefix(IReadOnlyList<string> names, IReadOnlyList<string> expected, string label)
-    {
-        if (names.Count > expected.Count)
-        {
-            throw new InvalidOperationException($"{label} contains more entries than the supported migration set");
-        }
-
-        for (int index = 0; index < names.Count; index++)
-        {
-            if (!string.Equals(names[index], expected[index], StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException($"{label} is not a supported ordered prefix at position {index + 1}");
-            }
+            throw new BaselineAdmissionException(BaselineTargetAdmission.SchemaDrift);
         }
     }
 
-    private static async Task ValidateSchemaAsync(ArgusDbContext context,
-                                                  int prefix,
-                                                  bool requireLedgers,
-                                                  CancellationToken cancellationToken)
+    private static async Task ValidateSchemaAsync(ArgusDbContext context, CancellationToken cancellationToken)
     {
         IRelationalModel model = context.GetService<IDesignTimeModel>().Model.GetRelationalModel();
         Catalog catalog = await ReadCatalogAsync(context, cancellationToken);
-        ExpectedSchema expected = BuildExpected(model, prefix, requireLedgers, catalog);
+        ExpectedSchema expected = BuildExpected(model, catalog.Schema);
 
         foreach (string table in catalog.Tables)
         {
             if (!expected.Tables.Contains(table))
             {
-                throw new InvalidOperationException($"schema drift: unexpected table '{table}' for effective prefix {prefix}");
+                throw new InvalidOperationException($"schema drift: unexpected table '{table}'");
             }
         }
         foreach (string table in expected.Tables)
         {
             if (!catalog.Tables.Contains(table))
             {
-                throw new InvalidOperationException($"schema drift: expected table '{table}' is missing for effective prefix {prefix}");
+                throw new InvalidOperationException($"schema drift: expected table '{table}' is missing");
             }
         }
 
@@ -436,171 +183,43 @@ public static class SchemaValidator
             }
         }
 
-        if (expected.MerchantKeyFunction)
+        if (string.IsNullOrWhiteSpace(catalog.MerchantKeyFunction) ||
+            !string.Equals(NormalizeFunction(catalog.MerchantKeyFunction), NormalizeFunction(FilteredMerchantKeyFunctionDefinition), StringComparison.Ordinal))
         {
-            if (string.IsNullOrWhiteSpace(catalog.MerchantKeyFunction))
-            {
-                throw new InvalidOperationException("schema drift: argus_merchant_key function is missing");
-            }
-            string expectedFunction = prefix >= FilteredMerchantKeyFunctionPrefix
-                ? FilteredMerchantKeyFunctionDefinition
-                : LegacyMerchantKeyFunctionDefinition;
-            if (!string.Equals(NormalizeFunction(catalog.MerchantKeyFunction), NormalizeFunction(expectedFunction), StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException("schema drift: argus_merchant_key function definition changed");
-            }
-        }
-        else if (!string.IsNullOrWhiteSpace(catalog.MerchantKeyFunction))
-        {
-            throw new InvalidOperationException("schema drift: argus_merchant_key function exists before its migration prefix");
+            throw new InvalidOperationException("schema drift: argus_merchant_key function is missing or its definition changed");
         }
     }
 
-    private static ExpectedSchema BuildExpected(IRelationalModel model,
-                                                int prefix,
-                                                bool requireLedgers,
-                                                Catalog catalog)
+    private static ExpectedSchema BuildExpected(IRelationalModel model, string schema)
     {
-        var tables = new HashSet<string>(StringComparer.Ordinal);
-        var columns = new List<ExpectedColumn>();
-        var indexes = new List<ExpectedIndex>();
-        var checks = new List<ExpectedCheck>();
-        var foreignKeys = new List<ExpectedForeignKey>();
-        var uniqueConstraints = new List<ExpectedUniqueConstraint>();
+        HashSet<string> tables = new(StringComparer.Ordinal) { "__EFMigrationsHistory" };
+        List<ExpectedColumn> columns = [];
+        List<ExpectedIndex> indexes = [];
+        List<ExpectedCheck> checks = [];
+        List<ExpectedForeignKey> foreignKeys = [];
+        List<ExpectedUniqueConstraint> uniqueConstraints = [];
 
         foreach (ITable table in model.Tables)
         {
-            int tablePrefix = TablePrefix(table.Name);
-            bool isLedger = table.Name is "schema_migrations" or "data_migrations";
-            if (!isLedger && tablePrefix > prefix)
-            {
-                continue;
-            }
-            if (isLedger && !requireLedgers && !catalog.Tables.Contains(table.Name))
-            {
-                continue;
-            }
-
             tables.Add(table.Name);
-
-            foreach (IColumn column in table.Columns)
-            {
-                bool optionalCompatibilityColumn = !isLedger &&
-                    prefix is >= 24 and < 26 &&
-                    string.Equals(table.Name, "transactions", StringComparison.Ordinal) &&
-                    string.Equals(column.Name, "description_provenance", StringComparison.Ordinal) &&
-                    catalog.Columns.Any(existing =>
-                        string.Equals(existing.Table, table.Name, StringComparison.Ordinal) &&
-                        string.Equals(existing.Column, column.Name, StringComparison.Ordinal));
-                if (isLedger || ColumnPrefix(table.Name, column.Name) <= prefix || optionalCompatibilityColumn)
-                {
-                    columns.Add(new ExpectedColumn(
-                        table.Name,
-                        column.Name,
-                        NormalizeType(column.StoreType),
-                        column.IsNullable,
-                        ExpectedDefault(column),
-                        column.ComputedColumnSql is null ? null : NormalizeExpression(column.ComputedColumnSql),
-                        column.IsStored == true));
-                }
-            }
-
-            foreach (ITableIndex index in table.Indexes)
-            {
-                if (IndexPrefix(table.Name, index.Name!) <= prefix)
-                {
-                    indexes.Add(new ExpectedIndex(
-                        index.Name!,
-                        table.Name,
-                        index.Columns.Select(column => column.Name).ToArray(),
-                        index.IsUnique,
-                        NormalizeExpression(index.Filter),
-                        Descending(index)));
-                }
-            }
-
-            foreach (IReadOnlyCheckConstraint check in table.CheckConstraints)
-            {
-                if (ConstraintPrefix(table.Name, check.Name!) <= prefix)
-                {
-                    checks.Add(new ExpectedCheck(check.Name!, table.Name, NormalizeExpression(check.Sql) ?? string.Empty));
-                }
-            }
-
-            foreach (IForeignKeyConstraint foreignKey in table.ForeignKeyConstraints)
-            {
-                if (ConstraintPrefix(table.Name, foreignKey.Name!) <= prefix)
-                {
-                    foreignKeys.Add(new ExpectedForeignKey(
-                        foreignKey.Name!,
-                        table.Name,
-                        foreignKey.Columns.Select(column => column.Name).ToArray(),
-                        catalog.Schema,
-                        foreignKey.PrincipalTable.Name,
-                        foreignKey.PrincipalColumns.Select(column => column.Name).ToArray(),
-                        ReferentialActionCode(foreignKey.OnDeleteAction),
-                        // EF Core does not model ON UPDATE actions; every
-                        // model-created foreign key is NO ACTION.
-                        "a"));
-                }
-            }
-
-            if (table.PrimaryKey is not null)
-            {
-                uniqueConstraints.Add(new ExpectedUniqueConstraint(
-                    table.PrimaryKey.Name!,
-                    table.Name,
-                    "p",
-                    table.PrimaryKey.Columns.Select(column => column.Name).ToArray()));
-            }
-
-            foreach (IUniqueConstraint unique in table.UniqueConstraints)
-            {
-                if (table.PrimaryKey is not null &&
-                    string.Equals(unique.Name, table.PrimaryKey.Name, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (UniqueConstraintPrefix(table.Name, unique.Name!) <= prefix)
-                {
-                    uniqueConstraints.Add(new ExpectedUniqueConstraint(
-                        unique.Name!,
-                        table.Name,
-                        "u",
-                        unique.Columns.Select(column => column.Name).ToArray()));
-                }
-            }
+            columns.AddRange(table.Columns.Select(column => new ExpectedColumn(
+                table.Name, column.Name, NormalizeType(column.StoreType), column.IsNullable, ExpectedDefault(column),
+                NormalizeExpression(column.ComputedColumnSql), column.IsStored == true)));
+            indexes.AddRange(table.Indexes.Select(index => new ExpectedIndex(
+                index.Name!, table.Name, index.Columns.Select(column => column.Name).ToArray(), index.IsUnique,
+                NormalizeExpression(index.Filter), Descending(index))));
+            checks.AddRange(table.CheckConstraints.Select(check => new ExpectedCheck(
+                check.Name!, table.Name, NormalizeExpression(check.Sql) ?? string.Empty)));
+            foreignKeys.AddRange(table.ForeignKeyConstraints.Select(foreignKey => new ExpectedForeignKey(
+                foreignKey.Name!, table.Name, foreignKey.Columns.Select(column => column.Name).ToArray(), schema,
+                foreignKey.PrincipalTable.Name, foreignKey.PrincipalColumns.Select(column => column.Name).ToArray(),
+                ReferentialActionCode(foreignKey.OnDeleteAction), "a")));
+            uniqueConstraints.AddRange(table.UniqueConstraints.Select(unique => new ExpectedUniqueConstraint(
+                unique.Name!, table.Name, ReferenceEquals(unique, table.PrimaryKey) ? "p" : "u",
+                unique.Columns.Select(column => column.Name).ToArray())));
         }
 
-        if (catalog.Tables.Contains("__EFMigrationsHistory"))
-        {
-            tables.Add("__EFMigrationsHistory");
-        }
-
-        // Prefix 13 predates the movement ledger. Its goal table still has the
-        // three total-only columns and amount check; the current model no longer
-        // carries them. Keep that historical shape inspectable so a prefix-13
-        // database can pass validation and then upgrade to prefix 14.
-        if (prefix == 13 && tables.Contains("savings_goals"))
-        {
-            columns.Add(new ExpectedColumn("savings_goals", "set_aside_amount", "numeric(18,2)", false, null, null, false));
-            columns.Add(new ExpectedColumn("savings_goals", "paid_amount", "numeric(18,2)", false, null, null, false));
-            columns.Add(new ExpectedColumn("savings_goals", "amounts_confirmed_at", "timestamptz", false, null, null, false));
-            checks.Add(new ExpectedCheck(
-                "savings_goals_amounts_check",
-                "savings_goals",
-                NormalizeExpression("set_aside_amount >= 0 AND paid_amount >= 0 AND (goal_kind <> 'reserve' OR paid_amount = 0)")!));
-        }
-
-        return new ExpectedSchema(
-            tables,
-            columns,
-            indexes,
-            checks,
-            foreignKeys,
-            uniqueConstraints,
-            prefix >= MerchantKeyFunctionPrefix);
+        return new ExpectedSchema(tables, columns, indexes, checks, foreignKeys, uniqueConstraints);
     }
 
     private static void ValidateColumn(ExpectedColumn expected, CatalogColumn actual)
@@ -1184,62 +803,6 @@ public static class SchemaValidator
         _ => "a",
     };
 
-    private static int TablePrefix(string table) =>
-        _tablePrefixes.TryGetValue(table, out int prefix)
-            ? prefix
-            : throw new InvalidOperationException($"unknown model table '{table}'");
-
-    private static int ColumnPrefix(string table, string column) =>
-        _columnPrefixes.TryGetValue($"{table}.{column}", out int prefix) ? prefix : TablePrefix(table);
-
-    private static int IndexPrefix(string table, string index) =>
-        _indexPrefixes.TryGetValue(index, out int prefix) ? prefix : TablePrefix(table);
-
-    private static int ConstraintPrefix(string table, string constraint) =>
-        _constraintPrefixes.TryGetValue(constraint, out int prefix) ? prefix : TablePrefix(table);
-
-    private static int UniqueConstraintPrefix(string table, string constraint) =>
-        _uniqueConstraintPrefixes.TryGetValue(constraint, out int prefix) ? prefix : TablePrefix(table);
-
-    private static async Task ValidateLedgerColumnsAsync(ArgusDbContext context, string table, CancellationToken cancellationToken)
-    {
-        await RequireColumnsAsync(context, table, cancellationToken, "name", "applied_at");
-    }
-
-    private static async Task ValidateEfHistoryColumnsAsync(ArgusDbContext context, CancellationToken cancellationToken)
-    {
-        await RequireColumnsAsync(context, "__EFMigrationsHistory", cancellationToken, "MigrationId", "ProductVersion");
-    }
-
-    private static async Task RequireColumnsAsync(ArgusDbContext context,
-                                                  string table,
-                                                  CancellationToken cancellationToken,
-                                                  params string[] columns)
-    {
-        var actual = (await ReadStringColumnAsync(
-            context,
-            "SELECT column_name AS \"Value\" FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = {0}",
-            cancellationToken,
-            table)).ToHashSet(StringComparer.Ordinal);
-
-        foreach (string column in columns)
-        {
-            if (!actual.Contains(column))
-            {
-                throw new InvalidOperationException($"schema drift: column '{table}.{column}' is missing");
-            }
-        }
-    }
-
-    private static async Task<bool> RelationExistsAsync(ArgusDbContext context, string relation, CancellationToken cancellationToken)
-    {
-        int value = await context.Database
-            .SqlQueryRaw<int>("SELECT CASE WHEN to_regclass({0}) IS NULL THEN 0 ELSE 1 END AS \"Value\"", relation)
-            .SingleAsync(cancellationToken);
-
-        return value == 1;
-    }
-
     private static async Task<List<string>> ReadStringColumnAsync(ArgusDbContext context,
                                                                   string sql,
                                                                   CancellationToken cancellationToken,
@@ -1343,8 +906,7 @@ public static class SchemaValidator
         List<ExpectedIndex> Indexes,
         List<ExpectedCheck> Checks,
         List<ExpectedForeignKey> ForeignKeys,
-        List<ExpectedUniqueConstraint> UniqueConstraints,
-        bool MerchantKeyFunction);
+        List<ExpectedUniqueConstraint> UniqueConstraints);
 
     private sealed record ExpectedColumn(
         string Table,

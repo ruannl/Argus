@@ -28,7 +28,7 @@ public sealed class InitializationLease : IAsyncDisposable, IDisposable
 
     public ArgusDbContext Context { get; }
 
-    public InitializationTransactionInterceptor TransactionInterceptor { get; }
+    internal InitializationTransactionInterceptor TransactionInterceptor { get; }
 
     public int BackendPid { get; }
 
@@ -39,7 +39,7 @@ public sealed class InitializationLease : IAsyncDisposable, IDisposable
                                                                CancellationToken cancellationToken)
     {
         var connectionInterceptor = new InitializationConnectionInterceptor();
-        var transactionInterceptor = new InitializationTransactionInterceptor(faultInjector);
+        InitializationTransactionInterceptor transactionInterceptor = new(faultInjector);
         var options = PersistenceOptions.Build(
             databaseUrl,
             initializer: true,
@@ -49,13 +49,14 @@ public sealed class InitializationLease : IAsyncDisposable, IDisposable
         {
             await context.Database.OpenConnectionAsync(cancellationToken);
             connectionInterceptor.LeaseAcquired = true;
+            await context.Database.ExecuteSqlRawAsync("SET search_path TO pg_catalog, pg_temp", cancellationToken);
 
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 int acquired = await context.Database
                     .SqlQueryRaw<int>(
-                        "SELECT CASE WHEN pg_try_advisory_lock({0}, {1}) THEN 1 ELSE 0 END AS \"Value\"",
+                        "SELECT CASE WHEN pg_catalog.pg_try_advisory_lock({0}, {1}) THEN 1 ELSE 0 END AS \"Value\"",
                         InitializationCoordinator.LockKey1,
                         InitializationCoordinator.LockKey2)
                     .SingleAsync(cancellationToken);
@@ -69,7 +70,7 @@ public sealed class InitializationLease : IAsyncDisposable, IDisposable
             }
 
             int backendPid = await context.Database
-                .SqlQueryRaw<int>("SELECT pg_backend_pid() AS \"Value\"")
+                .SqlQueryRaw<int>("SELECT pg_catalog.pg_backend_pid() AS \"Value\"")
                 .SingleAsync(cancellationToken);
             await faultInjector.AfterLeaseAcquiredAsync(backendPid, cancellationToken);
 
@@ -77,7 +78,16 @@ public sealed class InitializationLease : IAsyncDisposable, IDisposable
         }
         catch
         {
-            await context.DisposeAsync();
+            try
+            {
+                await context.DisposeAsync();
+            }
+            catch
+            {
+                // Disposing the non-pooled session must not replace the
+                // acquisition error that explains why no work could proceed.
+            }
+
             throw;
         }
     }
@@ -86,7 +96,7 @@ public sealed class InitializationLease : IAsyncDisposable, IDisposable
     {
         int count = await Context.Database
             .SqlQueryRaw<int>(
-                "SELECT COUNT(*)::int AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND classid = {0}::oid AND objid = {1}::oid AND objsubid = 2 AND pid = pg_backend_pid()",
+                "SELECT COUNT(*)::int AS \"Value\" FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND classid = {0}::oid AND objid = {1}::oid AND objsubid = 2 AND pid = pg_catalog.pg_backend_pid()",
                 InitializationCoordinator.LockKey1,
                 InitializationCoordinator.LockKey2)
             .SingleAsync(cancellationToken);
@@ -96,7 +106,7 @@ public sealed class InitializationLease : IAsyncDisposable, IDisposable
 
     public async Task<int> CurrentBackendPidAsync(CancellationToken cancellationToken) =>
         await Context.Database
-            .SqlQueryRaw<int>("SELECT pg_backend_pid() AS \"Value\"")
+            .SqlQueryRaw<int>("SELECT pg_catalog.pg_backend_pid() AS \"Value\"")
             .SingleAsync(cancellationToken);
 
     public bool PhysicalConnectionClosed => _connectionInterceptor.PhysicalConnectionClosed;
@@ -117,7 +127,7 @@ public sealed class InitializationLease : IAsyncDisposable, IDisposable
                 await _faultInjector.BeforeUnlockAsync(cleanup.Token);
                 int unlocked = await Context.Database
                     .SqlQueryRaw<int>(
-                        "SELECT CASE WHEN pg_advisory_unlock({0}, {1}) THEN 1 ELSE 0 END AS \"Value\"",
+                        "SELECT CASE WHEN pg_catalog.pg_advisory_unlock({0}, {1}) THEN 1 ELSE 0 END AS \"Value\"",
                         InitializationCoordinator.LockKey1,
                         InitializationCoordinator.LockKey2)
                     .SingleAsync(cleanup.Token);
@@ -133,7 +143,14 @@ public sealed class InitializationLease : IAsyncDisposable, IDisposable
         }
         finally
         {
-            await Context.DisposeAsync();
+            try
+            {
+                await Context.DisposeAsync();
+            }
+            catch (Exception exception)
+            {
+                CleanupError ??= exception;
+            }
         }
     }
 

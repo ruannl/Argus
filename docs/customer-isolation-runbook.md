@@ -29,8 +29,8 @@ Row-level security is enabled and forced on these twenty-two relations:
 
 The authoritative owner is each row's `customer_id`. No request field supplies
 database authority. Customers, sessions and verification/reset tokens are the
-authentication control plane and do not carry a customer-GUC policy; migration
-ledgers are global operational metadata.
+authentication control plane and do not carry a customer-GUC policy;
+`__EFMigrationsHistory` is global operational metadata.
 
 ## Roles
 
@@ -73,8 +73,8 @@ cd backend
 dotnet run
 ```
 
-It fails closed, before routes and hosted cleanup start, if the schema revision,
-completed canonical backfill, RLS flags, exact policy expressions, normalized
+It fails closed, before routes and hosted cleanup start, if the baseline history,
+RLS flags, exact policy expressions, normalized
 function definitions that preserve literal case and internal spacing,
 function security/search paths, owners, effective grants, role
 attributes/memberships or the authenticated session identity do not match the
@@ -85,8 +85,8 @@ Maintenance is explicit and offline:
 
 ```text
 cd backend
-dotnet run -- migrate   # apply pending migrations and global backfill
-dotnet run -- seed      # migrate, then idempotently seed the two local accounts
+dotnet run -- migrate   # install or validate the baseline without seeding
+dotnet run -- seed      # validate, then seed the two local accounts if missing
 ```
 
 Both commands require a migrator login acting as `argus_owner`. They exit
@@ -131,7 +131,7 @@ also carry customer-inclusive `(customer_id, merchant_tag_id)` and
 preflight; the single-column lifecycle actions remain. Category deletion
 explicitly clears owned alias category references in the same transaction.
 
-The prefix-15 standing plan uses a named `(customer_id, id, kind)` unique key on
+The standing plan uses a named `(customer_id, id, kind)` unique key on
 `categories` and a non-deferrable, non-cascading `(customer_id, category_id,
 category_kind)` foreign key from `category_budget_plans`. The plan row therefore
 cannot outlive its category, cannot name a non-Expense kind, and blocks a kind
@@ -145,7 +145,7 @@ Operation manifests, receipts and durable snapshots deliberately keep stale
 identifiers after target deletion; do not add live cascading foreign keys there.
 RLS confines the containing rows and all dereferencing queries.
 
-The prefix-16 group tables use customer-inclusive primary keys and a
+The group tables use customer-inclusive primary keys and a
 workspace-local normalized-name unique key. Membership carries a fixed
 `category_kind = 'Expense'` check and a non-deferrable, non-cascading
 `(customer_id, category_id, category_kind)` foreign key to `categories`, plus a
@@ -158,31 +158,24 @@ row. It can never delete `category_group_state`, so a previously presented
 revision cannot become valid again. All three tables are checked for PUBLIC
 table and column grants.
 
-The prefix-22 suggestion-keyword work stores per-customer ignored keywords in
+The suggestion-keyword feature stores per-customer ignored keywords in
 the non-null `customers.suggestion_exclusions` JSONB array (default `[]`) and
 grants the runtime only `UPDATE (suggestion_exclusions)` on `customers` in
 addition to its existing column grants. The value is read and written only
 through customer-scoped stores; it carries no protected-table RLS policy of its
-own. Migration 0022 also replaces `argus_merchant_key` and regenerates the
-stored `transactions.merchant_key` generated column and its index.
+own. `argus_merchant_key` defines the stored generated
+`transactions.merchant_key` and its index is part of the baseline.
 
-The prefix-24 description-ambiguity work adds non-null
-`transactions.description_unavailable` (default false, backfilled for blank FNB
-PDF fallback rows) and nullable `import_review_rows.replace_transaction_id`. It
-grants the runtime `UPDATE` on the transaction description, normalized
+Description ambiguity uses non-null `transactions.description_unavailable`
+(default false) and nullable `import_review_rows.replace_transaction_id`.
+The runtime receives `UPDATE` on the transaction description, normalized
 description, identity, occurrence and description-unavailable columns needed for
 an explicit customer-approved replacement of an existing transaction's custom
 description, plus `replace_transaction_id` on review rows. The transaction
 attributes remain protected by the same customer RLS policy, together with the
 description provenance used to distinguish known-readable, known-unavailable and
-unknown historical descriptions. Migration 0025 is data-only: it conservatively
-marks unknown legacy FNB PDF descriptions as unavailable for duplicate decisions
-and adds ambiguity markers to still-prepared FNB reviews without expanding
-stored candidate lists or changing table grants. Migration 0026 adds the
-provenance column compatibility and its runtime update grant for databases that
-applied the earlier prefix-24 schema. Pre-migration validation treats that column
-and grant as compatibility-optional at prefixes 24–25 so original 0024/0025
-schemas can reach the migration that adds them; prefix 26 requires both.
+unknown descriptions. The baseline requires that column (default `unknown`)
+and its restricted runtime update grant.
 
 Two no-argument owner-owned `SECURITY DEFINER` functions perform the existing
 cleanup duties:
@@ -200,61 +193,20 @@ only, and no caller-chosen ids.
 The hosted cleanup services run immediately at startup and every fifteen
 minutes.
 
-## Provisioning and legacy adoption
+## Provisioning and existing databases
 
 A fresh installation:
 
 1. creates the three roles under administrator authority;
 2. creates the database and application schema;
 3. grants schema usage/create and runs the owner migration;
-4. applies table/function grants in the isolation migration;
+4. applies table/function grants in the same baseline transaction;
 5. prepares a runtime URL and runs the normal-start validation.
 
-For an existing installation, a separately authorized previous-owner or
-administrator process first runs the bounded adoption tool with a reviewed
-manifest:
-
-```text
-ARGUS_ADMIN_DATABASE_URL=postgres://previous-owner:... \
-ARGUS_ADOPT_MANIFEST=./adopt-manifest.json \
-ARGUS_ADOPT_OWNER=argus_owner ARGUS_ADOPT_SCHEMA=public \
-node scripts/adopt-db-objects.mjs
-```
-
-The manifest must list exactly the tables, sequences, views, materialized
-views and function signatures to transfer. Set `"transfer_schema_owner": true`
-to also transfer schema ownership; it defaults to false because shared schemas
-such as `public` need explicit review. The tool inventories the schema, refuses
-missing or unexpected objects, and runs only transactional `ALTER ... OWNER`
-statements. It never uses cluster-wide `REASSIGN OWNED` or touches row data.
-The tool has been executed against a small populated synthetic schema in the
-authorized test target (schema/table ownership transferred, row preserved).
-It has **not** been executed against a full populated Argus installation; a
-real cutover must exercise it there first. Then:
-
-1. inventory only this application schema's tables, dependent sequences,
-   functions and ledgers against a reviewed object manifest;
-2. transfer those SQL objects transactionally to `argus_owner` with
-   `ALTER ... OWNER`, never cluster-wide `REASSIGN OWNED`;
-3. compare customer ids and row digests before and after;
-4. then run the non-superuser migrator and grants.
-
-SQL-object ownership transfer never changes a customer's row owner and is not a
-recovery shortcut. Refuse unexpected objects and stop on drift.
-
-## Real-data cutover (not executed by this kit)
-
-A real cutover needs its own authorization:
-
-1. verified backup and tested restore path;
-2. stop and drain old privileged web/worker instances (no rolling mixture);
-3. ownership/foreign-key/alias preflight and approved object-manifest transfer;
-4. role provisioning and runtime/test/maintenance secret-layout cutover;
-5. leased migration/backfill/grants under the owner;
-6. runtime-role probes and an ordinary-host startup validation;
-7. only then new web traffic.
-
-Deployment evidence remains UNVERIFIED until separately obtained.
+The current binary validates the exact existing baseline and refuses all older
+Argus lineages. The standalone ownership-transfer tool is not an upgrade
+route or part of bootstrap. See [database maintenance](persistence-migration-runbook.md)
+for retries and the separate authorization required to move any existing data.
 
 ## Recovery
 

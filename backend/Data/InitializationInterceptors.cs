@@ -56,34 +56,35 @@ public sealed class InitializationConnectionInterceptor : DbConnectionIntercepto
     }
 }
 
-/// <summary>
-/// Calls the initialization fault seam after each EF migration commit. The
-/// coordinator enables barriers only around the migrator call so the backfill
-/// transaction is not mistaken for a migration commit.
-/// </summary>
-public sealed class InitializationTransactionInterceptor(IInitializationFaultInjector faultInjector) : DbTransactionInterceptor
+// The provider owns the migration transaction. The coordinator only enables
+// these hooks during apply; preflight and repeat validation never use them.
+internal sealed class InitializationTransactionInterceptor(IInitializationFaultInjector faultInjector) : DbTransactionInterceptor
 {
-    private int _commitOrdinal;
+    private int _commits;
 
-    public bool BarriersEnabled { get; set; }
+    internal bool Enabled { get; set; }
 
-    public override void TransactionCommitted(DbTransaction transaction, TransactionEndEventData eventData)
+    public override async ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
+                                                                                   TransactionEventData eventData,
+                                                                                   InterceptionResult result,
+                                                                                   CancellationToken cancellationToken = default)
     {
-        if (BarriersEnabled)
+        if (Enabled)
         {
-            _commitOrdinal++;
-            faultInjector.AfterMigrationCommitAsync(_commitOrdinal, CancellationToken.None).GetAwaiter().GetResult();
+            await faultInjector.BeforeBaselineCommitAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
         }
+
+        return result;
     }
 
     public override async Task TransactionCommittedAsync(DbTransaction transaction,
                                                          TransactionEndEventData eventData,
                                                          CancellationToken cancellationToken = default)
     {
-        if (BarriersEnabled)
+        if (Enabled)
         {
-            _commitOrdinal++;
-            await faultInjector.AfterMigrationCommitAsync(_commitOrdinal, cancellationToken);
+            await faultInjector.AfterMigrationCommitAsync(++_commits, cancellationToken);
         }
     }
 }

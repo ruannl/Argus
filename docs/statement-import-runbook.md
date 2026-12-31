@@ -150,12 +150,8 @@ matching text, source-description uncertainty and identity without importing a
 second transaction and without changing its category or tags. Readable near
 matches remain advisory warnings, distinct repeated rows still require a
 within-file group decision, and other formats keep their existing near-match
-policy. Provenance is tracked separately as readable, unavailable or unknown:
-migration 0025 preserves known-readable transactions (including readable rows
-created with schema 0024), treats unknown legacy FNB PDF descriptions as
-unavailable only for duplicate decisions, and reclassifies still-prepared FNB
-reviews by adding the ambiguity marker without expanding their stored candidate
-lists or inflating totals. Unknown-provenance matches require skip or
+policy. Provenance is tracked separately as readable, unavailable or unknown.
+Unknown-provenance matches require skip or
 include-as-distinct and never authorise overwriting the existing description;
 only known-unavailable transactions can be selected for replacement. A bounded
 Refresh duplicates run loads current visible candidates and recomputes totals and
@@ -475,8 +471,6 @@ tag. Pattern:
   unchanged. A version change clears the batch and requires fresh selection.
   The quick chooser advances to the next eligible row only after an acknowledged
   choice; a repeated or delayed activation for the previous row is ignored.
-- A pre-migration review starts undecided, so its first refresh applies the
-  current suggestion; it remains committable as before until then.
 
 Commit writes each included row's effective category and records
 `category_confirmed = category_decided`. A row that commits Uncategorised because
@@ -632,31 +626,14 @@ Deployment requirements:
 - The child is not a kernel sandbox. The bounds are service controls; use the
   platform's process isolation for stronger isolation.
 
-## Migration 0006 recovery
+## Baseline and recovery
 
-`0006_statement_import` adds import reviews, receipts, identity and fingerprint
-constraints, statement/account consistency, and tag-link ownership. It is
-forward-only and must not be edited after execution.
-
-Before applying it to a database with customer data:
-
-1. Take a verified backup and record the restore procedure.
-2. Confirm no transaction references a statement owned by another customer or
-   account, and no tag link joins rows from different customers. The migration
-   fails closed with an operator-safe diagnostic on either condition.
-3. Run the explicit maintenance command `dotnet run -- migrate` (or `dotnet
-   run -- seed`) with the separate migrator credential in a controlled
-   environment. Normal web startup validates only and does not migrate. The
-   migration is transactional per migration.
-4. Verify populated `0005` upgrades with `StatementImportMigrationTests` and
-   check that counts and historical rows are unchanged.
-
-If the migration fails, leave the prior schema and data intact, inspect the safe
-diagnostic, and reconcile the ownership mismatch through the operator. Do not
-drop finance tables or restore by deleting new schema/data. After imports are
-accepted, prefer a forward fix; reverting application code must not remove new
-schema, receipts, or transactions. Destructive restoration requires operator
-authorization.
+The baseline creates reviews, receipts, identity and fingerprint constraints,
+statement/account consistency and tag-link ownership. Normal startup validates
+these without making schema changes. See [database maintenance](persistence-migration-runbook.md)
+for preparation and refusals. Keep incompatible databases unchanged. For an
+existing baseline, prefer a forward fix and preserve receipts and transactions;
+deleting data or restoring a backup needs separate authorization.
 
 ## Verification battery
 

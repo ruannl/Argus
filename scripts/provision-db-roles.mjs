@@ -28,8 +28,20 @@ export function productSlug(root) {
 }
 
 export function databaseName(url) {
-  const withoutQuery = url.split("?")[0];
-  return withoutQuery.replace(/^[^/]*\/\/[^/]*\//, "");
+  const parsed = new URL(url);
+  const database = parsed.pathname.slice(1);
+  if (!["postgres:", "postgresql:"].includes(parsed.protocol) ||
+      !/^[a-z][a-z0-9_]{0,62}$/.test(database)) {
+    throw new Error("expected a PostgreSQL URL with a single lowercase database identifier");
+  }
+  return database;
+}
+
+export function databaseRoles(root, slug = productSlug(root)) {
+  if (!/^[a-z][a-z0-9_]{0,52}$/.test(slug)) {
+    throw new Error("expected a lowercase database role prefix");
+  }
+  return { owner: `${slug}_owner`, migrator: `${slug}_migrator`, runtime: `${slug}_runtime` };
 }
 
 const _toolEnvironmentKeys = [
@@ -54,7 +66,7 @@ function parseDatabaseUrl(url) {
     port: parsed.port || undefined,
     user: parsed.username ? decodeURIComponent(parsed.username) : undefined,
     password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
-    database: parsed.pathname.replace(/^\//, ""),
+    database: databaseName(url),
     sslmode: parsed.searchParams.get("sslmode") ?? undefined,
   };
 }
@@ -130,24 +142,17 @@ function queryValue(spawn, sql, options) {
   return (result.stdout ?? "").trim();
 }
 
-function roleExists(spawn, role, options) {
-  return queryValue(
+export function roleExists(spawn, role, options) {
+  if (!/^[a-z][a-z0-9_]{0,62}$/.test(role)) {
+    throw new Error("expected a lowercase database role identifier");
+  }
+  const found = queryValue(
     spawn,
-    `SELECT 1 FROM pg_roles WHERE rolname = '${role}'`,
-    options,
-  ) === "1";
-}
-
-function requireAttributes(spawn, role, expectations, options) {
-  const row = queryValue(
-    spawn,
-    `SELECT rolcanlogin || '|' || rolsuper || '|' || rolbypassrls || '|' || rolinherit || '|' || rolcreatedb || '|' || rolcreaterole
-     FROM pg_roles WHERE rolname = '${role}'`,
+    `SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${role}') THEN '1' ELSE '0' END`,
     options,
   );
-  if (row !== expectations) {
-    throw new Error(`role ${role} exists with unexpected attributes (${row}); refusing to repair silently`);
-  }
+  if (found !== "1" && found !== "0") throw new Error("role existence was not verified");
+  return found === "1";
 }
 
 function quoteLiteral(value) {
@@ -156,6 +161,66 @@ function quoteLiteral(value) {
 
 function quoteIdentifier(value) {
   return `"${String(value).replaceAll('"', '""')}"`;
+}
+
+const roleContractRefusal = "database roles, memberships, or privileges do not match the provisioning contract";
+
+// The preflight and both sides of the provisioning transaction use the
+// same predicate. Missing roles are allowed only before provisioning.
+function provisioningRoleContract(roles, { complete = false, checkDatabase = false } = {}) {
+  const { owner, migrator, runtime } = roles;
+  const names = [owner, migrator, runtime];
+  if (names.some(name => !/^[a-z][a-z0-9_]{0,62}$/.test(name))) {
+    throw new Error("invalid provisioning role identifier");
+  }
+  return `(
+    WITH application_roles AS (
+      SELECT oid, rolname, rolcanlogin, rolsuper, rolbypassrls, rolinherit, rolcreatedb, rolcreaterole, rolreplication
+      FROM pg_catalog.pg_roles WHERE rolname IN (${names.map(quoteLiteral).join(", ")})
+    ), memberships AS (
+      SELECT (pg_catalog.pg_get_userbyid(m.roleid) = '${owner}' AND
+              pg_catalog.pg_get_userbyid(m.member) = '${migrator}' AND
+              m.set_option AND NOT m.admin_option AND NOT m.inherit_option) AS valid
+      FROM pg_catalog.pg_auth_members m
+      WHERE m.roleid IN (SELECT oid FROM application_roles) OR m.member IN (SELECT oid FROM application_roles)
+    )
+    SELECT NOT EXISTS (
+      SELECT 1 FROM application_roles
+      WHERE rolcanlogin <> (rolname <> '${owner}') OR rolsuper OR rolbypassrls OR rolinherit
+         OR rolcreatedb OR rolcreaterole OR rolreplication
+    ) AND NOT EXISTS (SELECT 1 FROM memberships WHERE NOT valid)
+      AND (SELECT count(*) FROM memberships) ${complete ? "= 1" : "<= 1"}
+      ${complete ? "AND (SELECT count(*) FROM application_roles) = 3" : ""}
+      ${checkDatabase ? `AND NOT EXISTS (
+        SELECT 1 FROM application_roles
+        WHERE pg_catalog.has_database_privilege(oid, pg_catalog.current_database(), 'CREATE')
+          OR pg_catalog.has_database_privilege(oid, pg_catalog.current_database(), 'CONNECT WITH GRANT OPTION')
+          OR pg_catalog.has_database_privilege(oid, pg_catalog.current_database(), 'TEMPORARY WITH GRANT OPTION')
+      ) AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_database d
+        CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(d.datacl, pg_catalog.acldefault('d', d.datdba))) a
+        WHERE d.datname = pg_catalog.current_database()
+          AND ((a.grantee = 0 AND a.privilege_type = 'CREATE') OR
+               (a.grantee IN (SELECT oid FROM application_roles) AND (a.privilege_type <> 'CONNECT' OR a.is_grantable)))
+      )` : ""}
+  )`;
+}
+
+export function requireSafeProvisioningRoles(spawn, roles, sqlOptions, checkDatabase = false) {
+  const sql = provisioningRoleContract(roles, { checkDatabase });
+  if (queryValue(spawn, `SELECT CASE WHEN ${sql} THEN '1' ELSE '0' END`, sqlOptions) !== "1") {
+    throw new Error(roleContractRefusal);
+  }
+}
+
+function assertRoleContractSql(roles, options) {
+  return `DO $role_contract$
+    BEGIN
+      IF NOT ${provisioningRoleContract(roles, options)} THEN
+        RAISE EXCEPTION '${roleContractRefusal}';
+      END IF;
+    END
+    $role_contract$;`;
 }
 
 export function provisionRoles(options = {}) {
@@ -167,12 +232,7 @@ export function provisionRoles(options = {}) {
     throw new Error("ARGUS_ADMIN_DATABASE_URL is required");
   }
 
-  const slug = options.slug ?? productSlug(root);
-  const roles = {
-    owner: `${slug}_owner`,
-    migrator: `${slug}_migrator`,
-    runtime: `${slug}_runtime`,
-  };
+  const roles = databaseRoles(root, options.slug);
   const configuredContainer = options.dockerContainer ?? process.env.ARGUS_DOCKER_CONTAINER;
   const sqlOptions = {
     adminUrl,
@@ -182,16 +242,13 @@ export function provisionRoles(options = {}) {
   const ownerExists = roleExists(spawn, roles.owner, sqlOptions);
   const migratorExists = roleExists(spawn, roles.migrator, sqlOptions);
   const runtimeExists = roleExists(spawn, roles.runtime, sqlOptions);
+  if (options.bootstrapExpected &&
+      (options.bootstrapExpected.runtimeExists !== runtimeExists || options.bootstrapExpected.migratorExists !== migratorExists)) {
+    throw new Error("database roles changed while checking bootstrap");
+  }
 
-  if (ownerExists) {
-    requireAttributes(spawn, roles.owner, "false|false|false|false|false|false", sqlOptions);
-  }
-  if (migratorExists) {
-    requireAttributes(spawn, roles.migrator, "true|false|false|false|false|false", sqlOptions);
-  }
-  if (runtimeExists) {
-    requireAttributes(spawn, roles.runtime, "true|false|false|false|false|false", sqlOptions);
-  }
+  const checkDatabase = options.bootstrapGuard !== undefined;
+  requireSafeProvisioningRoles(spawn, roles, sqlOptions, checkDatabase);
 
   if (!migratorExists && !options.migratorPassword) {
     throw new Error("a missing migrator login role requires a nonempty migrator password");
@@ -201,6 +258,8 @@ export function provisionRoles(options = {}) {
   }
 
   const statements = ["BEGIN;"];
+  if (options.bootstrapGuard) statements.push(options.bootstrapGuard);
+  statements.push(assertRoleContractSql(roles, { checkDatabase }));
   if (!ownerExists) {
     statements.push(`CREATE ROLE ${roles.owner} NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT;`);
   }
@@ -214,11 +273,25 @@ export function provisionRoles(options = {}) {
       `CREATE ROLE ${roles.runtime} LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT NOCREATEDB NOCREATEROLE PASSWORD ${quoteLiteral(options.runtimePassword)};`,
     );
   }
-  statements.push(`GRANT ${roles.owner} TO ${roles.migrator};`);
+  statements.push(`DO $owner_membership$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid = '${roles.owner}'::pg_catalog.regrole AND member = '${roles.migrator}'::pg_catalog.regrole) THEN
+        GRANT ${roles.owner} TO ${roles.migrator};
+      END IF;
+    END
+    $owner_membership$;`);
   statements.push(
     `GRANT CONNECT ON DATABASE ${quoteIdentifier(databaseName(adminUrl))} TO ${roles.owner}, ${roles.migrator}, ${roles.runtime};`,
   );
-  statements.push("COMMIT;");
+  if (options.bootstrapGuard) {
+    statements.push(
+      `GRANT USAGE, CREATE ON SCHEMA public TO ${roles.owner};`,
+      `GRANT USAGE ON SCHEMA public TO ${roles.runtime};`,
+      "REVOKE CREATE ON SCHEMA public FROM PUBLIC;",
+    );
+  }
+  statements.push(assertRoleContractSql(roles, { complete: true, checkDatabase }), "COMMIT;");
 
   const result = runAdminSql(spawn, statements.join("\n"), sqlOptions);
   if (result.error || result.status !== 0) {

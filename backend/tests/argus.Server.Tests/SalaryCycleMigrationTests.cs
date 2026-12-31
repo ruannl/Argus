@@ -7,130 +7,12 @@ namespace argus.Server.Tests;
 public sealed class SalaryCycleMigrationTests
 {
     [Fact]
-    public async Task Prefix11ReplaysWithoutSalaryTablesAndPrefix12InstallsThem()
-    {
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schema = "salary_mig_" + Guid.NewGuid().ToString("N");
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            string ownerUrl = DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema);
-            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.CustomerRowSecurityEfId);
-
-            await using (var context = new ArgusDbContext(PersistenceOptions.Build(ownerUrl)))
-            {
-                InitializationState state = await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None);
-                Assert.Equal(11, state.EffectivePrefix);
-            }
-
-            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
-            {
-                Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname IN ('salary_cycle_state', 'salary_cycle_starts')")));
-                Assert.Equal(26L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM pg_policies WHERE schemaname = current_schema()")));
-                await PersistenceTestSupport.ExecuteAsync(connection, "INSERT INTO data_migrations (name) VALUES ('0006_canonical_identity_backfill')");
-            }
-
-            InvalidOperationException prefixRefusal = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                RuntimeDatabaseValidator.ValidateAsync(DatabaseRoleFixture.RuntimeSchemaUrl(databaseUrl, schema)));
-            Assert.Contains("is not the latest supported prefix", prefixRefusal.Message, StringComparison.Ordinal);
-
-            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.SalaryCyclesEfId);
-
-            await using (var context = new ArgusDbContext(PersistenceOptions.Build(ownerUrl)))
-            {
-                InitializationState state = await SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None);
-                Assert.Equal(12, state.EffectivePrefix);
-            }
-
-            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
-            {
-                Assert.Equal(2L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname IN ('salary_cycle_state', 'salary_cycle_starts')")));
-                Assert.Equal(30L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM pg_policies WHERE schemaname = current_schema()")));
-            }
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task Prefix11ValidationRejectsARetainedPrefix12SalarySchema()
-    {
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schema = "salary_rollback_" + Guid.NewGuid().ToString("N");
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            string ownerUrl = DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema);
-            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.SalaryCyclesEfId);
-            await using (NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl))
-            {
-                await PersistenceTestSupport.ExecuteAsync(
-                    connection,
-                    $"DELETE FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\" = '{MigrationCatalog.SalaryCyclesEfId}'");
-            }
-
-            await using var context = new ArgusDbContext(PersistenceOptions.Build(ownerUrl));
-            InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SchemaValidator.ValidateAsync(context, requireLedgers: true, CancellationToken.None));
-            Assert.Contains("unexpected table", exception.Message, StringComparison.Ordinal);
-            Assert.Contains("salary_cycle_", exception.Message, StringComparison.Ordinal);
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
-    public async Task PopulatedPrefix11UpgradesWithoutChangingFinancialRows()
-    {
-        string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
-        string schema = "salary_upgrade_" + Guid.NewGuid().ToString("N");
-        string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
-        try
-        {
-            string ownerUrl = DatabaseRoleFixture.MigrationSchemaUrl(databaseUrl, schema);
-            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.CustomerRowSecurityEfId);
-            await PersistenceTestSupport.SeedRepresentativeRowsAsync(schemaUrl);
-            IReadOnlyList<string> before = (await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl))
-                .Where(digest => !digest.StartsWith("__EFMigrationsHistory|", StringComparison.Ordinal))
-                .ToArray();
-            await PersistenceTestSupport.RunEfToAsync(ownerUrl, MigrationCatalog.SalaryCyclesEfId);
-            IReadOnlyList<string> after = await PersistenceTestSupport.ReadDataDigestsAsync(schemaUrl);
-
-            // Compare only rows that existed before; the new salary tables are
-            // empty and therefore have no digest entry in the before list.
-            foreach (string digest in before)
-            {
-                Assert.Contains(digest, after);
-            }
-
-            await using NpgsqlConnection connection = await PersistenceTestSupport.OpenSchemaConnectionAsync(schemaUrl);
-            Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM salary_cycle_state")));
-            Assert.Equal(0L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, "SELECT COUNT(*) FROM salary_cycle_starts")));
-            Assert.Equal(1L, Convert.ToInt64(await PersistenceTestSupport.ScalarAsync(connection, """
-                SELECT COUNT(*) FROM transactions t
-                WHERE t.description = 'Preserved row' AND t.amount = -12.34
-                """)));
-        }
-        finally
-        {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
-        }
-    }
-
-    [Fact]
     public async Task SalaryTablesHaveForcedRlsAndLeastPrivilegeRuntimeGrants()
     {
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schema = "salary_rls_" + Guid.NewGuid().ToString("N");
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
@@ -238,7 +120,7 @@ public sealed class SalaryCycleMigrationTests
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 
@@ -248,7 +130,7 @@ public sealed class SalaryCycleMigrationTests
         string databaseUrl = TestEnvironment.RequireTestDatabaseUrl();
         string schema = "salary_catalog_" + Guid.NewGuid().ToString("N");
         string schemaUrl = PersistenceTestSupport.SchemaUrl(databaseUrl, schema);
-        await PersistenceTestSupport.CreateSchemaAsync(databaseUrl, schema);
+        await PersistenceTestSupport.CreateDedicatedDatabaseAsync(databaseUrl, schema);
         try
         {
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
@@ -291,7 +173,7 @@ public sealed class SalaryCycleMigrationTests
         }
         finally
         {
-            await PersistenceTestSupport.DropSchemaAsync(databaseUrl, schema);
+            await PersistenceTestSupport.DropDedicatedDatabaseAsync(databaseUrl, schema);
         }
     }
 }

@@ -95,28 +95,6 @@ public sealed class PasswordResetTokenConfiguration : IEntityTypeConfiguration<P
     }
 }
 
-public sealed class SchemaMigrationConfiguration : IEntityTypeConfiguration<SchemaMigration>
-{
-    public void Configure(EntityTypeBuilder<SchemaMigration> builder)
-    {
-        builder.ToTable("schema_migrations");
-        builder.HasKey(migration => migration.Name).HasName("schema_migrations_pkey");
-        builder.Property(migration => migration.Name).HasColumnType("text").IsRequired();
-        builder.Property(migration => migration.AppliedAt).HasColumnType("timestamp with time zone").HasDefaultValueSql("now()").IsRequired();
-    }
-}
-
-public sealed class DataMigrationConfiguration : IEntityTypeConfiguration<DataMigration>
-{
-    public void Configure(EntityTypeBuilder<DataMigration> builder)
-    {
-        builder.ToTable("data_migrations");
-        builder.HasKey(migration => migration.Name).HasName("data_migrations_pkey");
-        builder.Property(migration => migration.Name).HasColumnType("text").IsRequired();
-        builder.Property(migration => migration.AppliedAt).HasColumnType("timestamp with time zone").HasDefaultValueSql("now()").IsRequired();
-    }
-}
-
 public sealed class FinancialAccountConfiguration : IEntityTypeConfiguration<FinancialAccount>
 {
     public void Configure(EntityTypeBuilder<FinancialAccount> builder)

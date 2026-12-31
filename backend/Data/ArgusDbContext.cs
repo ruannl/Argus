@@ -11,8 +11,6 @@ public sealed class ArgusDbContext(DbContextOptions<ArgusDbContext> options) : D
     public DbSet<Session> Sessions => Set<Session>();
     public DbSet<EmailVerificationToken> EmailVerificationTokens => Set<EmailVerificationToken>();
     public DbSet<PasswordResetToken> PasswordResetTokens => Set<PasswordResetToken>();
-    public DbSet<SchemaMigration> SchemaMigrations => Set<SchemaMigration>();
-    public DbSet<DataMigration> DataMigrations => Set<DataMigration>();
     public DbSet<FinancialAccount> FinancialAccounts => Set<FinancialAccount>();
     public DbSet<Category> Categories => Set<Category>();
     public DbSet<MerchantTag> MerchantTags => Set<MerchantTag>();

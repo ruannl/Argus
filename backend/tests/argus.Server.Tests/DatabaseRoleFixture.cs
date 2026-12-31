@@ -149,7 +149,7 @@ public static class DatabaseRoleFixture
 
     public static string ValidateSchemaIdentifier(string schema)
     {
-        if (!Regex.IsMatch(schema, "^[a-z][a-z0-9_]*$", RegexOptions.CultureInvariant))
+        if (schema.Length > 63 || !Regex.IsMatch(schema, @"^[a-z][a-z0-9_]*\z", RegexOptions.CultureInvariant))
         {
             throw new InvalidOperationException("test schema name must be a lowercase identifier");
         }

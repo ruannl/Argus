@@ -1,3 +1,4 @@
+using argus.Server.OperationalHealth;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
@@ -91,11 +92,8 @@ public static class PersistenceOptions
             };
         }
 
-        string? searchPath = QueryValue(uri.Query, "search_path");
-        if (searchPath is not null)
-        {
-            builder.SearchPath = searchPath;
-        }
+        string schema = QueryValue(uri.Query, "search_path") ?? "public";
+        builder.SearchPath = $"{QuoteApplicationSchema(schema)}, pg_catalog, pg_temp";
 
         string? role = QueryValue(uri.Query, "role");
         if (role is not null)
@@ -109,6 +107,22 @@ public static class PersistenceOptions
         }
 
         return builder.ConnectionString;
+    }
+
+    internal static string ApplicationSchema(string databaseUrl) =>
+        QueryValue(new Uri(databaseUrl).Query, "search_path") ?? "public";
+
+    internal static string QuoteApplicationSchema(string schema)
+    {
+        if (schema.Length is < 1 or > 63 || schema[0] is < 'a' or > 'z' ||
+            schema.Any(character => !(char.IsAsciiLetterLower(character) || char.IsAsciiDigit(character) || character == '_')) ||
+            schema.StartsWith("pg_", StringComparison.Ordinal) ||
+            schema is "information_schema" or OperationalHealthNames.Schema)
+        {
+            throw new InvalidOperationException("database URL must select a single application schema");
+        }
+
+        return $"\"{schema}\"";
     }
 
     private static string? QueryValue(string query, string name)
