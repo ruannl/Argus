@@ -1,5 +1,10 @@
 # Argus product brief
 
+> **Home period and onboarding amendment (2026-12-31):** The Home rules in
+> OVR-1 and Section 7.3 supersede earlier salary-first and setup-first wording
+> for Home only. The first-run checklist orders account creation, optional
+> category and tag review, then statement import.
+
 **Status:** Approved for architecture planning (REQUIREMENTS READY)  
 **Date:** 2026-10-30  
 **Scope:** Product behaviour and outcomes. This is not an architecture plan.  
@@ -784,7 +789,7 @@ Category and merchant tag are independent dimensions. A category describes the p
 
 ### 6.6 Financial overview
 
-- **OVR-1:** The overview offers Salary cycle, Calendar and Custom dates. Salary cycle is the default, showing the latest confirmed cycle through today. With no confirmed start, show setup with direct calendar/custom alternatives, never an invented boundary or silent fallback. Calendar presets and custom inclusive start/end dates follow Section 7.3; no rolling N-day or start-plus-duration controls are in this scope.
+- **OVR-1:** Overview offers Salary cycle, Calendar and Custom dates. Use an explicit period first, otherwise the subscriber's last valid choice in this browser, otherwise Month to date until a confirmed salary cycle exists and the latest cycle thereafter. Calendar presets and custom inclusive start/end dates follow Section 7.3; no rolling N-day or start-plus-duration controls are in this scope.
 - **OVR-2:** The overview shows money in, money out, net, and a prominent needs-categorisation indicator. Money in and money out are gross directional totals excluding transfers and excluded transactions; uncategorised amounts are included but identified.
 - **OVR-3:** The overview shows where money came from and where it went, grouped by category in each direction. Uncategorised is its own row. The two breakdowns reconcile to money in and money out.
 - **OVR-4:** The overview shows money in versus money out over time; this is the product's income-versus-expenditure view. The granularity adapts to the selected range, for example weekly for a single month and monthly for a multi-month range. The granularity is labelled.
@@ -924,7 +929,7 @@ The recommended MVP model uses **gross directional flows** as the headline, with
 ### 7.3 Period and comparison rules
 
 1. Transaction dates are calendar dates. They are not shifted by timezone. A transaction dated 31 October belongs to October regardless of when it was imported. Africa/Johannesburg determines reporting "today" and the current calendar month; it never shifts an imported transaction date.
-2. Salary cycle is the default period mode, showing the latest confirmed start through today. With no confirmed salary-cycle start, show a setup prompt with direct Calendar and Custom dates alternatives. Do not invent a salary boundary or silently fall back to a calendar period.
+2. Home remembers the last valid calendar preset, month, custom dates or salary cycle separately per subscriber in this browser across sign-ins, not filters or pagination. Preserve the period across Overview views. Explicit periods take priority. Without a choice, use the latest confirmed start through today, or Month to date if there are no starts. Explicitly choosing Salary cycle without a start still shows setup with calendar/custom alternatives. Never invent a salary boundary.
 3. Calendar presets include the current month to date, the previous month, the last three months and the last six months. Last three/six months run from the first day two/five months before the current month through today, include the current partial month, and show their exact dates and partial-period label. The Custom dates option accepts inclusive start and end dates only, not rolling N-day or start-plus-duration controls.
 4. A full calendar month compares with the previous calendar month.
 5. A calendar month-to-date period compares with the same day-of-month range in the previous month, capped at that month's last day when shorter. Label it "vs same period last month", show both exact date ranges, and explain when the prior month is shorter.
@@ -1188,8 +1193,8 @@ These are product-coherence corrections, not finance features:
 - **AC-OVR-4:** Given Calendar month to date is selected, when its comparison is shown, then the view says "Month to date" and compares the same day-of-month range in the previous month, capped at its month end if shorter, with exact date ranges and a shorter-month explanation.
 - **AC-OVR-5:** Given uncategorised transactions, when the overview is displayed, then the needs-categorisation indicator shows the count and directional amounts, and the category breakdowns show an Uncategorised row.
 - **AC-OVR-6:** Given a selected period that extends beyond the union of committed, non-hidden statement coverage periods (`start_date` to `end_date`) for the selected account(s) or contains an uncovered gap between statements, when the overview is displayed, then a coverage warning names the uncovered dates and does not imply that missing data is zero.
-- **AC-OVR-7:** Given at least one confirmed salary-cycle start, when the default Overview is opened, then it selects Salary cycle for the latest confirmed start through today.
-- **AC-OVR-8:** Given no confirmed salary-cycle start, when the default Overview is opened, then it shows setup with direct calendar/custom alternatives rather than an invented boundary or silent fallback.
+- **AC-OVR-7:** Given at least one confirmed salary-cycle start and no explicit or remembered period, Overview selects the latest confirmed start through today.
+- **AC-OVR-8:** Given no confirmed salary-cycle start and no explicit or remembered period, Overview selects Month to date. Selecting Salary cycle still shows setup.
 - **AC-OVR-9:** Given a request to confirm a new cycle start, then only an owned, visible, positive imported transaction dated today or earlier is eligible, independently of its category.
 - **AC-OVR-10:** Given a salary-cycle start is confirmed, removed or reselected, then the source transaction's imported fields, category and merchant tags remain unchanged.
 - **AC-OVR-11:** Given successive confirmed salary-cycle start dates, when the earlier full cycle is selected, then its inclusive range ends the day before the next confirmed start.

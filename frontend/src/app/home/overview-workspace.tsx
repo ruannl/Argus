@@ -7,12 +7,14 @@ import type {
   ReportResponse,
 } from "@/lib/server/backend-client";
 import type { ReportingState, ReportingView } from "@/lib/reporting-state";
-import { reportingHref } from "@/lib/reporting-state";
+import { REPORTING_VIEWS, reportingHref, reportingSearchParams } from "@/lib/reporting-state";
 import { compareMoneyDescending, formatMoney } from "@/lib/money-format";
 
 import CategoryTrendChart from "./category-trend-chart";
 import GettingStarted from "./getting-started";
 import PeriodControls from "./period-controls";
+import ViewSummary from "./view-summary";
+import { OVERVIEW_VIEW_SUMMARIES } from "./view-summaries";
 import {
   categoryDetailHref,
   comparisonHref,
@@ -34,6 +36,9 @@ import type {
 } from "@/lib/server/backend-client";
 
 type OverviewWorkspaceProps = {
+  automaticPeriod?: boolean;
+  tabSummaryCookieName?: string;
+  tabSummaryDismissed?: boolean;
   state: ReportingState;
   report: ReportResponse;
   accounts: FinancialAccount[];
@@ -59,15 +64,21 @@ function Amount({ value }: { value: string }) {
   return <span className="tabular-nums">{formatMoney(value)}</span>;
 }
 
-function ViewTabs({ state }: { state: ReportingState }) {
-  const tabs: ReadonlyArray<{ view: ReportingView; label: string }> = [
-    { view: "overview", label: "Overview" },
-    { view: "summary", label: "Summary" },
-    { view: "categories", label: "Categories" },
-    { view: "tags", label: "Tags" },
-    { view: "trends", label: "Trends" },
-    { view: "diagnostics", label: "Diagnostics" },
-  ];
+function ViewTabs({ state, automaticPeriod }: { state: ReportingState; automaticPeriod: boolean }) {
+  function tabHref(view: ReportingView) {
+    // Navigating tabs must not turn an automatic default into a saved choice.
+    const params = reportingSearchParams({ ...state, view });
+    if (automaticPeriod) {
+      params.delete("mode");
+      params.delete("preset");
+    } else {
+      params.set("mode", state.mode);
+    }
+    return params.size ? `/home?${params}` : "/home";
+  }
+  const tabs: ReadonlyArray<{ view: ReportingView; label: string }> = REPORTING_VIEWS.map(
+    (view) => ({ view, label: OVERVIEW_VIEW_SUMMARIES[view].label }),
+  );
 
   return (
     <nav aria-label="Overview views" className="finance-tabs mt-5">
@@ -79,7 +90,7 @@ function ViewTabs({ state }: { state: ReportingState }) {
               ? "rounded-full bg-ink px-4 py-2 text-sm font-semibold text-page"
               : "rounded-full px-4 py-2 text-sm font-semibold text-muted transition hover:bg-elevated hover:text-ink"
           }
-          href={reportingHref(state, { view: tab.view })}
+          href={tabHref(tab.view)}
           key={tab.view}
         >
           {tab.label}
@@ -1200,6 +1211,9 @@ function MetricDictionary() {
 
 export default function OverviewWorkspace({
   state,
+  automaticPeriod = false,
+  tabSummaryCookieName,
+  tabSummaryDismissed = false,
   report,
   accounts,
   categories,
@@ -1215,7 +1229,13 @@ export default function OverviewWorkspace({
   return (
     <TrendRangeProvider>
       <div>
-        <ViewTabs state={state} />
+        <ViewTabs state={state} automaticPeriod={automaticPeriod} />
+        <ViewSummary
+          cookieName={tabSummaryCookieName}
+          dismissed={tabSummaryDismissed}
+          key={state.view}
+          view={state.view}
+        />
         {error ? <ErrorPanel message={error} state={state} /> : null}
         {startsError ? (
           <p

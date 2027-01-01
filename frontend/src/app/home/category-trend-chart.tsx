@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
 
 import type {
   ReportCategoryTrend,
@@ -14,11 +15,36 @@ import {
   compareMoneyDescending,
   formatMoney,
   formatPercentage,
+  isZeroAmount,
   sumMoney,
 } from "@/lib/money-format";
 
 import { transactionHref } from "./reporting-links";
 import { TREND_RANGES, useTrendRange, type TrendRange } from "./trend-range";
+
+function compactMoney(amount: string | null) {
+  return amount === null ? "—" : formatMoney(amount).replace(/\.00$/, "");
+}
+
+function headlineChange(change?: ReportCategoryTrendChange) {
+  if (change?.current_amount == null || change.prior_amount == null) return null;
+  const percentage = formatPercentage(change.change_percentage);
+  switch (change.state) {
+    case "increase":
+    case "decrease":
+      return (
+        percentage && `${change.state === "increase" ? "↑" : "↓"} ${percentage.replace(/^-/, "")}`
+      );
+    case "unchanged":
+      return percentage;
+    case "new_spending":
+      return "New spending";
+    case "no_spending":
+      return "No spending";
+    default:
+      return null;
+  }
+}
 
 type SelectedCategory = ReportCategoryTrendCategory & {
   selectedMonths: ReportCategoryTrendCategory["months"];
@@ -210,15 +236,23 @@ function ChangeValue({
         ? change.state
         : comparison.availability;
   const percentage = formatPercentage(change?.change_percentage ?? null);
-  if (percentage !== null && (state === "increase" || state === "decrease")) {
+  const current = centsOf(change?.current_amount ?? "");
+  const prior = centsOf(change?.prior_amount ?? "");
+  if (
+    percentage !== null &&
+    current !== null &&
+    prior !== null &&
+    (state === "increase" || state === "decrease")
+  ) {
     const increased = state === "increase";
+    const difference = moneyFromCents(current > prior ? current - prior : prior - current);
     return (
       <span
         className={`whitespace-nowrap font-semibold ${increased ? "text-chart-in" : "text-chart-out"}`}
       >
         <span className="sr-only">{increased ? "Spending increased" : "Spending decreased"} </span>
-        <span aria-hidden="true">{increased ? "↑" : "↓"}</span>{" "}
-        <span>{`${increased ? "+" : "−"}${percentage.replace(/^-/, "")}`}</span>
+        <span aria-hidden="true">{increased ? "↑" : "↓"}</span> {difference} (
+        <span>{`${increased ? "+" : "−"}${percentage.replace(/^-/, "")}`}</span>)
       </span>
     );
   }
@@ -226,7 +260,7 @@ function ChangeValue({
     return (
       <span className="font-semibold text-ink">
         <span className="sr-only">Spending unchanged </span>
-        <span>{percentage}</span>
+        {formatMoney("0.00")} (<span>{percentage}</span>)
       </span>
     );
   }
@@ -245,6 +279,12 @@ function ChangeValue({
       <span className="sr-only">No comparison available; see period heading</span>
     </span>
   );
+}
+
+function sliceAmount(amount: string, coverage: ReportCategoryTrendComparison["current_coverage"]) {
+  return coverage !== "covered" && isZeroAmount(amount)
+    ? "No recorded amount"
+    : formatMoney(amount);
 }
 
 function PeriodChange({
@@ -276,9 +316,13 @@ function PeriodChange({
           </summary>
           <dl className="mt-1">
             <dt>Current slice</dt>
-            <dd className="font-semibold whitespace-nowrap text-ink">{formatMoney(current)}</dd>
+            <dd className="font-semibold whitespace-nowrap text-ink">
+              {sliceAmount(current, comparison.current_coverage)}
+            </dd>
             <dt>Previous slice</dt>
-            <dd className="font-semibold whitespace-nowrap text-ink">{formatMoney(prior)}</dd>
+            <dd className="font-semibold whitespace-nowrap text-ink">
+              {sliceAmount(prior, comparison.prior_coverage)}
+            </dd>
           </dl>
         </details>
       ) : null}
@@ -294,175 +338,296 @@ export default function CategoryTrendChart({
   state: ReportingState;
 }) {
   const { range, setRange } = useTrendRange();
+  const [tip, setTip] = useState<number | null>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
   const salaryCycles = state.mode === "salary_cycle";
   const monthCount = Math.min(range, trend.months.length);
   const months = trend.months.slice(-monthCount);
-  const categories = selectedCategories(trend, monthCount);
-  const maximum = categories.reduce(
-    (current, category) =>
-      category.selectedMonths.reduce(
-        (amount, month) =>
-          compareMoneyDescending(month.amount, amount) < 0 ? month.amount : amount,
-        current,
-      ),
+  const available = selectedCategories(trend, monthCount);
+  const focused = available.find((category) => category.id === focusId);
+  const categories = focused ? [focused] : available;
+  const totals = months.map((month, index) => {
+    const cells = categories.map((category) => category.selectedMonths[index]);
+    return month.coverage !== "covered" && !cells.some((cell) => cell.count > 0)
+      ? null
+      : sumMoney(cells.map((cell) => cell.amount));
+  });
+  const values = categories.flatMap((category) =>
+    category.selectedMonths.map((cell) => cell.amount),
+  );
+  const maximum = values.reduce<string>(
+    (max, value) => (value && compareMoneyDescending(value, max) < 0 ? value : max),
     "0.00",
   );
+  const columnWidth = Math.max(salaryCycles ? 7 : 3, categories.length * 0.65);
   const hasData = categories.length > 0;
   const axisLabels = axisMoneyLabels(maximum);
+  const latest = months[months.length - 1];
+  const change = focused ? focused.selectedMonths.at(-1)?.change : latest?.total_change;
+  const delta = latest?.comparison?.availability === "available" ? headlineChange(change) : null;
+  const prior = latest?.comparison?.prior_period;
+  const complete = months.every((month) => month.coverage === "covered");
+  const scope = focused ? categoryLabel(focused) : "All categories";
+  const periodAmounts = (index: number) =>
+    categories.map((category) => {
+      const cell = category.selectedMonths[index];
+      return {
+        category,
+        amount:
+          !cell.count && months[index].coverage !== "covered" ? "—" : formatMoney(cell.amount),
+      };
+    });
 
   return (
     <section
       aria-labelledby="category-trend-title"
-      className="mt-5 rounded-[1.25rem] border border-line bg-surface p-4 card-shadow"
+      className="spending-card mt-5 border border-line bg-surface text-ink"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-ink" id="category-trend-title">
             Category spending trend
           </h2>
-          <p className="mt-1 text-xs leading-5 text-muted">
-            Included Money out by category for the last {rangeLabel(range, salaryCycles)}.{" "}
-            {salaryCycles
-              ? "Each salary cycle groups one bar per category."
-              : "Each month groups one bar per category."}{" "}
-            This chart uses only the account filter; other Overview filters do not narrow it.
+          <p className="mt-1 text-[13px] leading-5 text-muted">
+            {state.accounts?.length ? "Selected accounts" : "All accounts"}
+            {latest && ` · ${months.length > 1 ? `${months[0].label} – ` : ""}${latest.label}`}
+            {latest && (complete ? " · Complete statements" : " · Incomplete statements")}
           </p>
         </div>
-        <div aria-label="Category trend range" className="flex flex-wrap gap-1" role="group">
+        <div aria-label="Category trend range" className="spending-switch" role="group">
           {TREND_RANGES.map((option) => (
             <button
               aria-pressed={range === option}
-              className="rounded-full border border-line px-3 py-1.5 text-xs font-semibold text-ink"
+              aria-label={rangeLabel(option, salaryCycles)}
               key={option}
               onClick={() => setRange(option)}
               type="button"
             >
-              {option} {salaryCycles ? "salary cycles" : "months"}
+              <span>
+                {option} <span className="spending-unit">{salaryCycles ? "cycles" : "months"}</span>
+                <span className="spending-short-unit">{salaryCycles ? "cyc" : "mo"}</span>
+              </span>
             </button>
           ))}
         </div>
       </div>
 
-      <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
-        {months.map((month) => (
-          <span key={`${month.start_date}-${month.end_date}`}>
-            {month.label}: {COVERAGE_LABELS[month.coverage]}
-          </span>
-        ))}
-      </div>
-
       {hasData ? (
         <>
-          <div className="mt-3 overflow-x-auto">
-            <div
-              aria-hidden="true"
-              className="border-b border-line pb-1"
-              style={{ minWidth: `${months.length * 4.5 + 5.5}rem` }}
-            >
-              <div className="flex items-start gap-2">
-                <div className="relative h-48 w-20 shrink-0 text-right text-[10px] leading-none text-muted tabular-nums">
-                  <span className="chart-axis-label absolute top-0 right-0">{axisLabels[0]}</span>
-                  <span className="chart-axis-label absolute top-1/2 right-0 -translate-y-1/2">
-                    {axisLabels[1]}
-                  </span>
-                  <span className="chart-axis-label absolute right-0 bottom-0">
-                    {axisLabels[2]}
-                  </span>
-                </div>
-                <div className="relative min-w-0 flex-1">
-                  <div className="pointer-events-none absolute inset-x-0 top-0 h-48">
-                    <span className="chart-axis-line absolute inset-x-0 top-0" />
-                    <span className="chart-axis-line absolute inset-x-0 top-1/2" />
-                    <span className="chart-axis-line absolute inset-x-0 top-full" />
+          <div className="spending-toolbar border-t border-line">
+            <div aria-live="polite">
+              <p className="text-[13px] text-muted">
+                {latest.label} spending{latest.is_partial ? " to date" : ""} · {scope}
+              </p>
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <strong className="text-[clamp(25px,3vw,30px)] tracking-[-0.04em] tabular-nums">
+                  {compactMoney(totals[months.length - 1])}
+                </strong>
+                {delta && prior ? (
+                  <>
+                    <span className="spending-delta">{delta}</span>
+                    <span className="text-[13px] text-muted">
+                      vs <span>{periodRange(prior.start_date, prior.end_date)}</span>
+                    </span>
+                  </>
+                ) : latest.coverage !== "covered" ? (
+                  <span className="text-[13px] text-muted">{COVERAGE_LABELS[latest.coverage]}</span>
+                ) : null}
+              </div>
+            </div>
+          </div>
+          <div className="spending-layout">
+            <div className="relative min-w-0">
+              <div
+                className="overflow-x-auto py-4"
+                role="region"
+                aria-label={`Grouped spending chart: ${scope}`}
+                tabIndex={0}
+              >
+                <div style={{ minWidth: `${months.length * columnWidth + 4}rem` }}>
+                  <div className="flex items-start gap-2">
+                    <div
+                      aria-hidden="true"
+                      className="relative h-[250px] shrink-0 text-right text-[11px] leading-none text-muted tabular-nums"
+                      style={{ minWidth: `${axisLabels[0].length}ch` }}
+                    >
+                      <span className="chart-axis-label absolute top-0 right-0 -translate-y-1/2">
+                        {axisLabels[0]}
+                      </span>
+                      <span className="chart-axis-label absolute top-1/2 right-0 -translate-y-1/2">
+                        {axisLabels[1]}
+                      </span>
+                      <span className="chart-axis-label absolute right-0 bottom-0 translate-y-1/2">
+                        {axisLabels[2]}
+                      </span>
+                    </div>
+                    <div className="relative min-w-0 flex-1">
+                      <div className="pointer-events-none absolute inset-x-0 top-0 h-[250px] opacity-15">
+                        <span className="chart-axis-line absolute inset-x-0 top-0" />
+                        <span className="absolute inset-x-0 top-1/4 border-t border-dashed border-ink" />
+                        <span className="chart-axis-line absolute inset-x-0 top-1/2" />
+                        <span className="absolute inset-x-0 top-3/4 border-t border-dashed border-ink" />
+                        <span className="chart-axis-line absolute inset-x-0 top-full" />
+                      </div>
+                      <div
+                        className="relative grid items-start"
+                        style={{ gridTemplateColumns: `repeat(${months.length}, minmax(0, 1fr))` }}
+                      >
+                        {months.map((month, monthIndex) => (
+                          <div key={month.start_date} className="relative">
+                            <button
+                              type="button"
+                              className="spending-target absolute inset-0 z-10 w-full"
+                              aria-label={`${month.label}: ${periodAmounts(monthIndex)
+                                .map(
+                                  ({ category, amount }) => `${categoryLabel(category)} ${amount}`,
+                                )
+                                .join(
+                                  ", ",
+                                )}. Total ${compactMoney(totals[monthIndex])}. ${COVERAGE_LABELS[month.coverage]}`}
+                              onMouseEnter={() => setTip(monthIndex)}
+                              onMouseLeave={() => setTip(null)}
+                              onFocus={() => setTip(monthIndex)}
+                              onBlur={() => setTip(null)}
+                              onClick={() => setTip(monthIndex)}
+                              onKeyDown={(event) => {
+                                if (event.key === "Escape") setTip(null);
+                              }}
+                            />
+                            <div
+                              aria-hidden="true"
+                              className="mx-auto flex h-[250px] w-[68%] items-end justify-center gap-[2px]"
+                            >
+                              {categories.map((category) => {
+                                const cell = category.selectedMonths[monthIndex];
+                                return (
+                                  <span
+                                    className="max-w-[26px] flex-1 rounded-t-[5px]"
+                                    key={`${category.id}-${month.start_date}`}
+                                    style={{
+                                      backgroundColor: category.color,
+                                      height: barHeight(cell.amount, maximum),
+                                    }}
+                                    title={`${month.label} · ${categoryLabel(category)}: ${formatMoney(cell.amount)}`}
+                                  />
+                                );
+                              })}
+                            </div>
+                            <p
+                              aria-hidden="true"
+                              className="mt-3 px-1 text-center text-[11px] leading-4 text-muted"
+                            >
+                              {salaryCycles ? month.label : month.label.replace(/ \d{4}$/, "")}
+                              {month.coverage !== "covered" ? " *" : ""}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                   </div>
-                  <div
-                    className="relative z-10 grid items-end gap-2"
-                    style={{ gridTemplateColumns: `repeat(${months.length}, minmax(0, 1fr))` }}
-                  >
-                    {months.map((month, monthIndex) => (
-                      <div key={month.start_date}>
-                        <div className="flex h-48 items-end justify-center gap-[2px]">
-                          {categories.map((category) => {
-                            const cell = category.selectedMonths[monthIndex];
-                            return (
-                              <span
-                                className="w-full max-w-6 flex-1 sm:max-w-8 xl:max-w-10 2xl:max-w-14"
-                                key={`${category.id}-${month.start_date}`}
-                                style={{
-                                  backgroundColor: category.color,
-                                  height: barHeight(cell.amount, maximum),
-                                }}
-                                title={`${month.label} · ${categoryLabel(category)}: ${formatMoney(cell.amount)}`}
-                              />
-                            );
-                          })}
-                        </div>
-                        <p className="mt-1 truncate text-center text-[10px] leading-4 text-muted">
-                          {month.label}
-                          {month.is_partial ? " · partial" : ""}
-                        </p>
+                </div>
+              </div>
+              {tip !== null && months[tip] && (
+                <div
+                  role="tooltip"
+                  className={`spending-tip ${tip < months.length / 2 ? "right-0" : "left-0"}`}
+                >
+                  <strong>
+                    {months[tip].label} · {COVERAGE_LABELS[months[tip].coverage]}
+                  </strong>
+                  {periodAmounts(tip)
+                    .slice(0, 6)
+                    .map(({ category, amount }) => (
+                      <div key={category.id} className="mt-2 flex items-center gap-2">
+                        <span
+                          className="size-2.5 shrink-0 rounded-[3px]"
+                          style={{ backgroundColor: category.color }}
+                        />
+                        <span className="truncate">{categoryLabel(category)}</span>
+                        <span className="ml-auto shrink-0">{amount}</span>
                       </div>
                     ))}
+                  {categories.length > 6 && (
+                    <p className="mt-2 text-muted">+ {categories.length - 6} more in breakdown</p>
+                  )}
+                  <div className="mt-2 flex justify-between border-t border-line pt-2 font-semibold">
+                    Total <span>{totals[tip] === null ? "—" : formatMoney(totals[tip])}</span>
                   </div>
                 </div>
+              )}
+            </div>
+            <div role="group" aria-label="Focus category" className="spending-key">
+              <div className="col-span-full mb-2 flex flex-wrap items-center justify-between gap-1">
+                <h3 className="font-semibold tracking-tight">
+                  {months.length}-{salaryCycles ? "cycle" : "month"} totals
+                </h3>
+                {focused ? (
+                  <button
+                    type="button"
+                    className="text-accent-text"
+                    onClick={() => setFocusId(null)}
+                  >
+                    All categories
+                  </button>
+                ) : (
+                  <span className="text-[13px] text-muted">Select to isolate</span>
+                )}
+              </div>
+              <div className="spending-list">
+                {available.map((category) => (
+                  <button
+                    type="button"
+                    aria-pressed={focused?.id === category.id}
+                    onClick={() => setFocusId(focused?.id === category.id ? null : category.id)}
+                    className="spending-item"
+                    key={`legend-${category.id}`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-2.5 w-2.5 shrink-0 rounded-sm"
+                      style={{ backgroundColor: category.color }}
+                    />
+                    <span>{categoryLabel(category)}</span>
+                    <span className="ml-auto font-semibold tabular-nums">
+                      {compactMoney(category.selectedTotal)}
+                    </span>
+                  </button>
+                ))}
               </div>
             </div>
           </div>
 
-          <ul className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
-            {categories.map((category) => (
-              <li className="inline-flex items-center gap-1.5" key={`legend-${category.id}`}>
-                <span
-                  aria-hidden="true"
-                  className="h-2.5 w-2.5 shrink-0 rounded-sm"
-                  style={{ backgroundColor: category.color }}
-                />
-                <span>{categoryLabel(category)}</span>
-                <span className="font-semibold tabular-nums text-ink">
-                  {formatMoney(category.selectedTotal)}
-                </span>
-              </li>
-            ))}
-          </ul>
-
-          <p className="mt-3 text-xs leading-5 text-muted">
-            Bars share one scale from zero. Missing statement dates are not zero spending; the
-            coverage label on each period says what the statements cover. Exact values and
-            transaction links are in the table.
-          </p>
-
-          <details className="mt-3 rounded-xl border border-line bg-page p-3">
-            <summary className="cursor-pointer text-sm font-semibold text-ink">
-              Category spending as a table
+          <details className="mt-6 border-t border-line pt-3">
+            <summary className="cursor-pointer p-1.5 text-[13px] font-semibold text-accent-text">
+              Detailed breakdown
             </summary>
             <p className="mt-2 text-xs leading-5 text-muted">
-              Below each amount, change compares that period with the one before it. Green up means
-              spending increased; red down means it decreased. A dash means no comparison; see the
-              explanation at the top of that column.
+              Included Money out uses only the account filter. Missing statement dates are not zero
+              spending. Below each amount, change compares that period with the one before it. Green
+              up means spending increased; red down means it decreased. A dash means no comparison;
+              see the explanation at the top of that column.
             </p>
             <div
               aria-label="Scrollable category spending table"
-              className="mt-2 overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-text"
+              className="spending-scroll mt-2 overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-text"
               role="region"
               tabIndex={0}
             >
-              <table className="w-full min-w-[38rem] caption-bottom text-left text-xs">
+              <table className="spending-breakdown w-full caption-bottom text-left text-xs">
                 <caption className="sr-only">
                   Included Money out by category and {salaryCycles ? "salary cycle" : "month"}, with
                   exact ZAR values, statement coverage and change from the previous period.
                 </caption>
                 <thead>
                   <tr className="text-muted">
-                    <th className="min-w-36 pr-3" scope="col">
-                      Category
-                    </th>
+                    <th scope="col">Category</th>
                     {months.map((month) => (
-                      <th className="min-w-36 px-2 text-right" key={month.start_date} scope="col">
+                      <th className="text-right" key={month.start_date} scope="col">
                         {month.label}
                         {month.is_partial ? " · partial" : ""}
                       </th>
                     ))}
-                    <th className="min-w-24 pl-2 text-right" scope="col">
+                    <th className="text-right" scope="col">
                       Total
                     </th>
                   </tr>
@@ -520,8 +685,10 @@ export default function CategoryTrendChart({
                               >
                                 {formatMoney(month.amount)}
                               </Link>
-                            ) : (
+                            ) : months[index].coverage === "covered" ? (
                               formatMoney(month.amount)
+                            ) : (
+                              "—"
                             )}
                           </div>
                           <PeriodChange
@@ -538,6 +705,36 @@ export default function CategoryTrendChart({
                     </tr>
                   ))}
                 </tbody>
+                {!focused && (
+                  <tfoot>
+                    <tr className="border-t border-line">
+                      <th scope="row" className="py-2 text-ink">
+                        Total recorded
+                      </th>
+                      {months.map((month, index) => (
+                        <td
+                          key={month.start_date}
+                          className="px-2 py-2 text-right align-top tabular-nums"
+                        >
+                          <div className="category-trend-exact-amount font-semibold">
+                            {totals[index] === null ? "—" : formatMoney(totals[index])}
+                          </div>
+                          <PeriodChange
+                            comparison={month.comparison}
+                            change={month.total_change}
+                            firstDisplayed={index === 0}
+                            label={`Total, ${month.label}`}
+                          />
+                        </td>
+                      ))}
+                      <td className="category-trend-exact-amount pl-2 text-right font-semibold tabular-nums">
+                        {formatMoney(
+                          sumMoney(categories.map((category) => category.selectedTotal)),
+                        )}
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           </details>
@@ -547,6 +744,20 @@ export default function CategoryTrendChart({
           No recorded included Money out in the last {rangeLabel(range, salaryCycles)}. An absent
           bar is not a claim of zero spending where statement coverage is missing.
         </p>
+      )}
+      {!complete && (
+        <div className="mt-2 flex flex-wrap gap-x-3 text-xs text-muted">
+          {months
+            .filter((month) => month.coverage !== "covered")
+            .map((month) => (
+              <span key={month.start_date}>
+                *{" "}
+                <span>
+                  {month.label}: {COVERAGE_LABELS[month.coverage]}
+                </span>
+              </span>
+            ))}
+        </div>
       )}
     </section>
   );

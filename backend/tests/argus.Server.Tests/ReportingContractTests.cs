@@ -246,6 +246,8 @@ public sealed class ReportingContractTests(KitFactory factory) : TransactionTest
         AssertLatestChange(categories[0], "120.00", "100.00", "increase", "20.0");
         AssertLatestChange(categories[1], "80.00", "100.00", "decrease", "-20.0");
         AssertLatestChange(categories[2], "0.00", "100.00", "decrease", "-100.0");
+        AssertCategoryChange(trend.GetProperty("months")[11].GetProperty("total_change"), "200.00", "300.00", "decrease", "-33.3");
+        AssertCategoryChange(trend.GetProperty("months")[10].GetProperty("total_change"), "1200.00", "0.00", "incomplete_coverage", null);
         Assert.Equal("1120.00", categories[0].GetProperty("money_out").GetString());
         Assert.Equal(4, categories[0].GetProperty("count").GetInt64());
         JsonElement priorCell = categories[0].GetProperty("months")[10];
@@ -417,6 +419,8 @@ public sealed class ReportingContractTests(KitFactory factory) : TransactionTest
         AssertCategoryChange(expense.GetProperty("months")[0].GetProperty("change"), "100.00", null, "unavailable", null);
         AssertCategoryChange(expense.GetProperty("months")[1].GetProperty("change"), "80.00", "100.00", "decrease", "-20.0");
         AssertCategoryChange(expense.GetProperty("months")[2].GetProperty("change"), "120.00", "80.00", "increase", "50.0");
+        AssertCategoryChange(columns[0].GetProperty("total_change"), "100.00", null, "unavailable", null);
+        AssertCategoryChange(columns[2].GetProperty("total_change"), "120.00", "80.00", "increase", "50.0");
         AssertLatestChange(expense, "120.00", "80.00", "increase", "50.0");
         // The separate Overview comparison keeps its existing elapsed-day rule.
         Assert.Equal("2025-02-25", openReport.GetProperty("comparison").GetProperty("period").GetProperty("end_date").GetString());
@@ -465,6 +469,7 @@ public sealed class ReportingContractTests(KitFactory factory) : TransactionTest
         JsonElement earliest = category.GetProperty("months")[0];
         Assert.Equal("2023-08-31", earliest.GetProperty("descriptor").GetProperty("end_date").GetString());
         AssertCategoryChange(earliest.GetProperty("change"), "120.00", "100.00", "increase", "20.0");
+        AssertCategoryChange(months[0].GetProperty("total_change"), "120.00", "400.00", "decrease", "-70.0");
     }
 
     [Fact]

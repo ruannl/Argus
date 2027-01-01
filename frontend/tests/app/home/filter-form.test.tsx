@@ -155,6 +155,47 @@ describe("overview filter form", () => {
     );
   });
 
+  it("orders category and tag dropdowns by name", () => {
+    const transport = {
+      ...category,
+      id: "33333333-3333-3333-3333-333333333333",
+      display_name: "Transport",
+    };
+    const archivedBills = {
+      ...category,
+      id: "44444444-4444-4444-4444-444444444444",
+      display_name: "Bills",
+      is_archived: true,
+    };
+    const tag = (id: string, displayName: string) => ({
+      id,
+      display_name: displayName,
+      is_archived: false,
+      transaction_count: 0,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+    render(
+      <FilterForm
+        accounts={[account]}
+        categories={[transport, archivedBills, category]}
+        state={{ view: "overview", mode: "salary_cycle" }}
+        tags={[tag("tag-z", "Zoo"), tag("tag-a", "Alpha"), tag("tag-m", "Middle")]}
+      />,
+    );
+
+    expect(
+      within(screen.getByLabelText("Category"))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["All categories", "Bills (archived)", "Groceries", "Transport"]);
+    expect(
+      within(screen.getByLabelText("Merchant tag"))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["All tags", "Untagged", "Alpha", "Middle", "Zoo"]);
+  });
+
   it("disables additional account checkboxes at the selection limit", () => {
     const accounts = Array.from({ length: 21 }, (_, index) => ({
       ...account,

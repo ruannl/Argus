@@ -277,6 +277,12 @@ states have a one-decimal `change_percentage` string; otherwise it is null.
 The amounts are gross included Money out in each compared slice, scoped only
 by the account selection. A gap or unavailable percentage does not erase
 recorded amounts.
+
+Each `category_trend.months[]` entry also returns `total_change` with the
+same fields and availability rules. It compares all included Money out in
+the matched slices, including categories active only in the predecessor
+outside the returned window. Clients must not infer it from visible rows.
+
 `category_trend.latest_comparison` and each category's `latest_change` alias
 the last displayed month for older consumers. The existing chart period
 amounts, totals, and transaction descriptors still cover their original

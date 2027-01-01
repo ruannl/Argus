@@ -99,8 +99,8 @@ export default function GettingStarted({
         Set up your Argus workspace
       </h2>
       <p className="mt-2 max-w-2xl text-sm leading-7 text-accent-soft-ink">
-        Argus works from statements you export and import yourself. Add an account, import your
-        first statement, then review categories and merchant tags as you go.
+        Argus works from statements you export and import yourself. Add an account, review the
+        default categories if you like, then import your first statement.
       </p>
 
       <ol className="mt-5 grid gap-3 lg:grid-cols-3">
@@ -123,24 +123,7 @@ export default function GettingStarted({
 
         <li className="rounded-2xl border border-line bg-surface p-4 text-ink">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="text-base font-semibold text-ink">2. Import a statement</h3>
-            {stepBadge(hasTransactions, hasAccount ? "Next" : "After step 1")}
-          </div>
-          <p className="mt-2 text-sm leading-6 text-muted">
-            Upload an FNB CSV/ZIP or mapped CSV statement, confirm the statement dates, then review
-            every row before committing.
-          </p>
-          <Link
-            className="mt-3 inline-flex text-xs font-bold text-accent-text underline underline-offset-4"
-            href="/imports"
-          >
-            Import a statement
-          </Link>
-        </li>
-
-        <li className="rounded-2xl border border-line bg-surface p-4 text-ink">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="text-base font-semibold text-ink">3. Review categories and tags</h3>
+            <h3 className="text-base font-semibold text-ink">2. Review categories and tags</h3>
             <span className="text-xs font-semibold text-muted">Optional</span>
           </div>
           <p className="mt-2 text-sm leading-6 text-muted">
@@ -161,6 +144,22 @@ export default function GettingStarted({
               Manage tags
             </Link>
           </div>
+        </li>
+        <li className="rounded-2xl border border-line bg-surface p-4 text-ink">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="text-base font-semibold text-ink">3. Import a statement</h3>
+            {stepBadge(hasTransactions, hasAccount ? "Next" : "After step 1")}
+          </div>
+          <p className="mt-2 text-sm leading-6 text-muted">
+            Upload an FNB CSV/ZIP or mapped CSV statement, confirm the statement dates, then review
+            every row before committing.
+          </p>
+          <Link
+            className="mt-3 inline-flex text-xs font-bold text-accent-text underline underline-offset-4"
+            href="/imports"
+          >
+            Import a statement
+          </Link>
         </li>
       </ol>
 

@@ -1,4 +1,8 @@
 import Link from "next/link";
+import { cookies } from "next/headers";
+import { PRODUCT_SLUG } from "@/lib/brand";
+import { periodValue, savedPeriod } from "./home-period";
+import RememberPeriod from "./remember-period";
 import {
   markAccountReadFailure,
   markOperationFailure,
@@ -18,6 +22,7 @@ import AccountReadUnavailable from "@/app/transactions/account-read-unavailable"
 import BudgetSummaryCard from "./budget-summary-card";
 import OverviewWorkspace from "./overview-workspace";
 import PeriodControls from "./period-controls";
+import { tabSummaryCookieName } from "./view-summaries";
 
 export const dynamic = "force-dynamic";
 
@@ -47,7 +52,7 @@ function InvalidState() {
         className="mt-4 inline-flex rounded-full border border-warning-line bg-surface px-4 py-2 text-sm font-bold text-warning-ink"
         href="/home"
       >
-        Reset to the default salary-cycle view
+        Return to Overview
       </Link>
     </section>
   );
@@ -104,8 +109,25 @@ export default async function HomePage({
       );
     }
 
-    const startsPromise = loadSalaryStarts(backendToken);
-    const reportResult = await loadReportPage(backendToken, account, parsed.state);
+    const startsResult = await loadSalaryStarts(backendToken);
+    if (!startsResult.ok) markOperationFailure(startsResult.kind);
+    if (!startsResult.ok && startsResult.kind === "unauthorized") {
+      return <WorkspaceExpired />;
+    }
+
+    const cookieName = `${PRODUCT_SLUG}-home-period-${account.id}`;
+    const explicit = params.mode !== undefined || params.cycle_start_id !== undefined;
+    const saved = explicit
+      ? null
+      : savedPeriod(
+          (await cookies()).get(cookieName)?.value,
+          startsResult.ok ? startsResult.starts : null,
+        );
+    const calendarDefault = !explicit && !saved && startsResult.ok && !startsResult.starts.length;
+    const state = calendarDefault
+      ? { ...parsed.state, mode: "calendar" as const, preset: "month_to_date" as const }
+      : { ...parsed.state, ...saved };
+    const reportResult = await loadReportPage(backendToken, account, state);
     if (!reportResult.ok) markOperationFailure(reportResult.kind);
     if (!reportResult.ok && reportResult.kind === "unauthorized") {
       return <WorkspaceExpired />;
@@ -113,15 +135,9 @@ export default async function HomePage({
 
     // Inventory initialization runs before the budget read so a first visit
     // sees the seeded Expense categories as the plan inventory.
-    const budgetResult = await loadBudgetForState(backendToken, parsed.state);
+    const budgetResult = await loadBudgetForState(backendToken, state);
     if (!budgetResult.ok) markOperationFailure(budgetResult.kind);
     if (!budgetResult.ok && budgetResult.kind === "unauthorized") {
-      return <WorkspaceExpired />;
-    }
-
-    const startsResult = await startsPromise;
-    if (!startsResult.ok) markOperationFailure(startsResult.kind);
-    if (!startsResult.ok && startsResult.kind === "unauthorized") {
       return <WorkspaceExpired />;
     }
 
@@ -138,6 +154,9 @@ export default async function HomePage({
       : budgetResult.kind;
 
     if (reportResult.ok) {
+      const summaryCookieName = tabSummaryCookieName(account.id, state.view);
+      const summaryDismissed = (await cookies()).get(summaryCookieName)?.value === "1";
+
       return (
         <AppShell
           account={reportResult.account}
@@ -146,7 +165,11 @@ export default async function HomePage({
           title="Overview"
           transactionHealth={reportResult.report.transaction_health}
         >
+          {explicit && reportResult.report.status !== "setup_required" && (
+            <RememberPeriod name={cookieName} value={periodValue(state)} />
+          )}
           <OverviewWorkspace
+            automaticPeriod={!explicit && !saved}
             accounts={reportResult.inventory.accounts}
             budget={budget}
             budgetErrorKind={budgetErrorKind}
@@ -155,7 +178,9 @@ export default async function HomePage({
             report={reportResult.report}
             starts={starts}
             startsError={startsError}
-            state={parsed.state}
+            state={state}
+            tabSummaryCookieName={summaryCookieName}
+            tabSummaryDismissed={summaryDismissed}
             tags={reportResult.inventory.tags}
           />
         </AppShell>
@@ -182,7 +207,7 @@ export default async function HomePage({
           <div className="mt-4 flex flex-wrap gap-2">
             <Link
               className="rounded-full border border-warning-line bg-surface px-4 py-2 text-sm font-bold text-warning-ink"
-              href={reportingHref(parsed.state)}
+              href={reportingHref(state)}
             >
               Retry the same view
             </Link>
@@ -201,13 +226,13 @@ export default async function HomePage({
             categories={[]}
             report={null}
             starts={starts}
-            state={parsed.state}
+            state={state}
             tags={[]}
             today={budget.today}
           />
         ) : null}
 
-        <BudgetSummaryCard budget={budget} errorKind={budgetErrorKind} state={parsed.state} />
+        <BudgetSummaryCard budget={budget} errorKind={budgetErrorKind} state={state} />
       </AppShell>
     );
   });

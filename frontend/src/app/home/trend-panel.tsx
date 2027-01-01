@@ -7,7 +7,7 @@ import type { ReportingState } from "@/lib/reporting-state";
 import { formatMoney } from "@/lib/money-format";
 
 import { transactionHref } from "./reporting-links";
-import { bucketDays, TrendBarPlot, TrendLegend, trendMaximum } from "./trend-chart";
+import { bucketDays, TrendLinePlot } from "./trend-chart";
 import { TREND_RANGES, useTrendRange } from "./trend-range";
 
 export default function TrendPanel({
@@ -25,7 +25,6 @@ export default function TrendPanel({
     return null;
   }
 
-  const maximum = trendMaximum(buckets);
   const cycleCount = Math.min(range, cycleBuckets.length);
 
   return (
@@ -39,7 +38,7 @@ export default function TrendPanel({
             Trend
           </h2>
           <p className="mt-1 text-xs leading-5 text-muted">
-            Bars share one scale from zero, so heights compare across buckets. The table carries the
+            Lines share one scale from zero, so points compare across buckets. The table carries the
             same values.
           </p>
         </div>
@@ -64,41 +63,12 @@ export default function TrendPanel({
           {`One bucket per salary cycle. Showing the latest ${cycleCount} ${cycleCount === 1 ? "cycle" : "cycles"}.`}
         </p>
       ) : null}
-      <TrendLegend />
-      <div className="finance-bucket-grid mt-3">
-        {buckets.map((bucket) => {
-          const days = bucketDays(bucket.start_date, bucket.end_date);
-          return (
-            <div
-              className="rounded-xl border border-line bg-page p-2"
-              key={`${bucket.start_date}-${bucket.end_date}`}
-            >
-              <p className="text-xs font-semibold text-muted">
-                {bucket.label} · {days} {days === 1 ? "day" : "days"}
-              </p>
-              <TrendBarPlot bucket={bucket} heightClassName="h-24" maximum={maximum} />
-              <div className="mt-2 space-y-1 text-xs">
-                <Link
-                  className="block font-semibold text-ink underline-offset-4 hover:underline"
-                  href={transactionHref(bucket.money_in_descriptor, state)}
-                >
-                  In <Amount value={bucket.money_in} /> · {bucket.start_date} to {bucket.end_date}
-                </Link>
-                <Link
-                  className="block font-semibold text-ink underline-offset-4 hover:underline"
-                  href={transactionHref(bucket.money_out_descriptor, state)}
-                >
-                  Out <Amount value={bucket.money_out} /> · {bucket.start_date} to {bucket.end_date}
-                </Link>
-                <p className="text-muted">
-                  {bucket.count} {bucket.count === 1 ? "transaction" : "transactions"} ·{" "}
-                  {bucket.coverage} statement coverage
-                </p>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      <TrendLinePlot
+        ariaLabel="Trend line chart"
+        buckets={buckets}
+        direction={state.direction}
+        today={report.today}
+      />
       <details className="mt-3 rounded-xl border border-line bg-page p-3">
         <summary className="cursor-pointer text-sm font-semibold text-ink">
           Trend as a table
@@ -122,7 +92,7 @@ export default function TrendPanel({
                   key={`table-${bucket.start_date}-${bucket.end_date}`}
                 >
                   <th className="py-1 font-semibold text-ink" scope="row">
-                    {bucket.label}
+                    {`${bucket.label} · ${bucketDays(bucket.start_date, bucket.end_date)} ${bucket.start_date === bucket.end_date ? "day" : "days"}`}
                   </th>
                   <td className="py-1">
                     <Link
@@ -150,8 +120,4 @@ export default function TrendPanel({
       </details>
     </section>
   );
-}
-
-function Amount({ value }: { value: string }) {
-  return <span className="tabular-nums">{formatMoney(value)}</span>;
 }

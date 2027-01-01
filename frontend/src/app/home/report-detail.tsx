@@ -6,7 +6,7 @@ import { reportingHref } from "@/lib/reporting-state";
 import { compareMoneyDescending, formatMoney } from "@/lib/money-format";
 
 import { transactionDetailHref, transactionHref } from "./reporting-links";
-import { bucketDays, TrendBarPlot, TrendLegend, trendMaximum } from "./trend-chart";
+import { bucketDays, TrendLinePlot } from "./trend-chart";
 
 type ReportDetailProps = {
   kind: "category" | "merchant_tag" | "untagged" | "comparison";
@@ -286,42 +286,32 @@ function DetailComparison({ report }: { report: ReportResponse }) {
   );
 }
 
-function TrendTable({ report, state }: { report: ReportResponse; state: ReportingState }) {
+function TrendTable({ report, state, kind }: Pick<ReportDetailProps, "report" | "state" | "kind">) {
   const buckets = report.trend ?? [];
   if (buckets.length === 0) {
     return null;
   }
 
-  const maximum = trendMaximum(buckets);
+  const ariaLabel =
+    kind === "category"
+      ? "Category trend line chart"
+      : kind === "merchant_tag"
+        ? "Merchant tag trend line chart"
+        : "Untagged trend line chart";
 
   return (
     <section className="mt-4 rounded-[1.25rem] border border-line bg-surface p-4 card-shadow">
       <h2 className="text-sm font-bold tracking-[0.1em] text-muted uppercase">Trend</h2>
-      <p className="mt-1 text-xs text-muted">
-        Bars share one scale from zero, so heights compare across buckets.
-      </p>
-      <TrendLegend />
-      <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {buckets.map((bucket) => {
-          const days = bucketDays(bucket.start_date, bucket.end_date);
-          return (
-            <div
-              className="rounded-xl border border-line bg-page p-2"
-              key={`detail-bar-${bucket.start_date}-${bucket.end_date}`}
-            >
-              <p className="text-xs font-semibold text-muted">
-                {bucket.label} · {days} {days === 1 ? "day" : "days"}
-              </p>
-              <TrendBarPlot bucket={bucket} heightClassName="h-16" maximum={maximum} />
-              <p className="mt-1 text-xs text-muted">
-                In <Amount value={bucket.money_in} /> · Out <Amount value={bucket.money_out} />
-              </p>
-            </div>
-          );
-        })}
-      </div>
-      <div className="mt-2 overflow-x-auto">
-        <table className="w-full caption-bottom text-left text-xs">
+      <TrendLinePlot
+        ariaLabel={ariaLabel}
+        buckets={buckets}
+        direction={state.direction}
+        today={report.today}
+      />
+      <div className="mt-2 overflow-x-auto" tabIndex={kind === "category" ? 0 : undefined}>
+        <table
+          className={`w-full caption-bottom text-left text-xs ${kind === "category" ? "min-w-[38rem] whitespace-nowrap [&_td]:pr-3 [&_th]:pr-3" : ""}`}
+        >
           <caption className="sr-only">Money in and money out by period bucket</caption>
           <thead>
             <tr className="text-muted">
@@ -336,7 +326,7 @@ function TrendTable({ report, state }: { report: ReportResponse; state: Reportin
             {buckets.map((bucket) => (
               <tr className="border-t border-line" key={`${bucket.start_date}-${bucket.end_date}`}>
                 <th className="py-1 font-semibold text-ink" scope="row">
-                  {bucket.label}
+                  {`${bucket.label} · ${bucketDays(bucket.start_date, bucket.end_date)} ${bucket.start_date === bucket.end_date ? "day" : "days"}`}
                 </th>
                 <td className="py-1">
                   <Link
@@ -618,7 +608,7 @@ export default function ReportDetail({
               {report.category_changes ? (
                 <ComparisonChanges path={path} report={report} state={state} />
               ) : null}
-              <TrendTable report={report} state={state} />
+              <TrendTable report={report} state={state} kind={kind} />
               <TransactionTable path={path} report={report} state={state} />
             </>
           )}

@@ -436,6 +436,50 @@ describe("import review page", () => {
     ).toBeInTheDocument();
   });
 
+  it("orders category and tag dropdowns by name", async () => {
+    const user = userEvent.setup();
+    const checkers = { ...tag, id: "tag-checkers", display_name: "Checkers" };
+    const selectedCategoryRow = {
+      ...rows[0],
+      selected_category_id: groceries.id,
+      selected_tag_ids: [],
+    };
+    vi.mocked(listCategories).mockResolvedValue({
+      ok: true,
+      value: { categories: [travel, groceries] },
+    });
+    vi.mocked(listMerchantTags).mockResolvedValue({
+      ok: true,
+      value: { merchant_tags: [tag, checkers] },
+    });
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: {
+        summary,
+        page: { rows: [selectedCategoryRow], total: 1, page: 1, page_size: 50 },
+      },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    await openClassification(user, 1);
+    expect(
+      within(screen.getByLabelText("Category for row 1"))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["Choose a category…", "Groceries (Expense)", "Travel (Expense)"]);
+    expect(
+      within(screen.getByLabelText("Choose another tag"))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["Select a tag…", "Checkers", "Woolworths"]);
+  });
+
   it("creates a category inline and assigns it to the row", async () => {
     const user = userEvent.setup();
     vi.mocked(getImportReview).mockResolvedValue({
