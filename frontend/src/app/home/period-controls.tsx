@@ -197,7 +197,7 @@ export default function PeriodControls({
                 {},
                 basePath,
               ),
-              preserve,
+              basePath === "/home" ? { ...preserve, mode: "salary_cycle" } : preserve,
             )}
           >
             Salary cycle

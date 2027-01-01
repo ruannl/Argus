@@ -2,6 +2,11 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const preferences = new Map<string, string>();
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: (key: string) => ({ value: preferences.get(key) }) }),
+}));
+
 vi.mock("@/auth", () => ({
   auth: vi.fn(),
   signOut: vi.fn(),
@@ -32,6 +37,8 @@ vi.mock("@/lib/server/account-actions", () => ({
 import { redirect } from "next/navigation";
 
 import HomePage from "@/app/home/page";
+import { tabSummaryCookieName } from "@/app/home/view-summaries";
+import { PRODUCT_SLUG } from "@/lib/brand";
 import { auth } from "@/auth";
 import { AccountReadError, getCurrentAccount } from "@/lib/server/backend-client";
 import type {
@@ -61,7 +68,16 @@ function signedIn(admin = false) {
     user: { backendToken: "backend-token" },
   } as never);
   vi.mocked(getCurrentAccount).mockResolvedValue({ ...account, admin });
-  vi.mocked(loadSalaryStarts).mockResolvedValue({ ok: true, starts: [] });
+  vi.mocked(loadSalaryStarts).mockResolvedValue({
+    ok: true,
+    starts: [
+      {
+        id: "00000000-0000-0000-0000-000000000001",
+        start_date: "2026-11-01",
+        created_at: "2026-11-01T00:00:00Z",
+      },
+    ],
+  });
   vi.mocked(loadBudgetForState).mockResolvedValue({ ok: false, kind: "unavailable" });
 }
 
@@ -628,6 +644,7 @@ function setupReport(): ReportResponse {
 
 describe("home page", () => {
   beforeEach(() => {
+    preferences.clear();
     vi.mocked(auth).mockReset();
     vi.mocked(getCurrentAccount).mockReset();
     vi.mocked(loadBudgetForState).mockReset();
@@ -698,6 +715,87 @@ describe("home page", () => {
 
     expect(screen.queryByText("customer@example.test")).not.toBeInTheDocument();
     expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it("shows a short summary between the tabs and content for each Overview tab", async () => {
+    signedIn();
+    vi.mocked(loadReportPage).mockResolvedValue({
+      ok: true,
+      account,
+      inventory: { accounts: [], categories: [], tags: [] },
+      report: readyReport(),
+    });
+
+    const expectedContent: Record<string, RegExp> = {
+      overview: /spending across categories/i,
+      summary: /Money in, Money out, Net/,
+      categories: /broken down by category/i,
+      tags: /merchant tag/i,
+      trends: /time buckets/i,
+      diagnostics: /hidden, transfer and excluded/i,
+    };
+    const labels: Record<string, string> = {
+      overview: "Overview",
+      summary: "Summary",
+      categories: "Categories",
+      tags: "Tags",
+      trends: "Trends",
+      diagnostics: "Diagnostics",
+    };
+
+    for (const view of Object.keys(expectedContent) as Array<keyof typeof expectedContent>) {
+      const { unmount } = render(await HomePage({ searchParams: Promise.resolve({ view }) }));
+      const tabNav = screen.getByRole("navigation", { name: "Overview views" });
+      const summary = screen.getByRole("region", { name: `${labels[view]} tab summary` });
+      const period = screen.getByRole("region", { name: "Selected period" });
+
+      expect(summary).toHaveTextContent(expectedContent[view]);
+      expect(summary).toHaveTextContent(/see/i);
+      expect(summary).toHaveTextContent(/open|switch|adjust|expand|read/i);
+      expect(
+        within(summary).getByRole("button", { name: `Dismiss ${labels[view]} summary` }),
+      ).toBeInTheDocument();
+      expect(tabNav.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      expect(summary.compareDocumentPosition(period) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      unmount();
+    }
+  });
+
+  it("lets the user dismiss a tab summary and remembers it for that tab", async () => {
+    signedIn();
+    vi.mocked(loadReportPage).mockResolvedValue({
+      ok: true,
+      account,
+      inventory: { accounts: [], categories: [], tags: [] },
+      report: readyReport(),
+    });
+    const user = userEvent.setup();
+    const cookieName = tabSummaryCookieName(account.id, "overview");
+    window.history.replaceState(null, "", "/home");
+
+    const first = render(await HomePage());
+    const summary = screen.getByRole("region", { name: "Overview tab summary" });
+    await user.click(within(summary).getByRole("button", { name: "Dismiss Overview summary" }));
+
+    expect(screen.queryByRole("region", { name: "Overview tab summary" })).not.toBeInTheDocument();
+    expect(document.cookie).toContain(`${cookieName}=1`);
+    first.unmount();
+
+    preferences.set(cookieName, "1");
+    const dismissed = render(await HomePage());
+    expect(screen.queryByRole("region", { name: "Overview tab summary" })).not.toBeInTheDocument();
+    dismissed.unmount();
+
+    const other = render(await HomePage({ searchParams: Promise.resolve({ view: "categories" }) }));
+    expect(screen.getByRole("region", { name: "Categories tab summary" })).toBeInTheDocument();
+    other.unmount();
+
+    document.cookie = `${cookieName}=; Max-Age=0; Path=/home`;
+    window.history.replaceState(null, "", "/");
   });
 
   it("shows the account institution in the active filter chip", async () => {
@@ -837,7 +935,7 @@ describe("home page", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("renders Trends with the grouped money in and out baseline and table alternative", async () => {
+  it("renders Trends with the money in and out line chart and table alternative", async () => {
     signedIn();
     vi.mocked(loadReportPage).mockResolvedValue({
       ok: true,
@@ -853,7 +951,16 @@ describe("home page", () => {
       "aria-current",
       "page",
     );
-    expect(screen.getByRole("region", { name: "Trend" })).toBeInTheDocument();
+    const trend = screen.getByRole("region", { name: "Trend" });
+    const chart = screen.getByRole("region", { name: "Trend line chart" });
+    expect(trend).toBeInTheDocument();
+    expect(chart.querySelectorAll("line[data-average]")).toHaveLength(2);
+    expect(chart.querySelectorAll('span[data-average-total="true"]')).toHaveLength(2);
+    expect(chart).toHaveTextContent("In R 1 000.00");
+    expect(chart).toHaveTextContent("Out R 200.00");
+    expect(within(trend).getByText("Money in average: R 1 000.00")).toBeInTheDocument();
+    expect(within(trend).getByText("Money out average: R 200.00")).toBeInTheDocument();
+    expect(within(trend).getByText("Averages over 1 complete week")).toBeInTheDocument();
     expect(screen.getByText("Trend as a table")).toBeInTheDocument();
     expect(
       screen.queryByRole("region", { name: "Category spending trend" }),
@@ -924,7 +1031,7 @@ describe("home page", () => {
 
     const trend = screen.getByRole("region", { name: "Trend" });
 
-    expect(within(trend).getByText(/Bars share one scale from zero/)).toBeInTheDocument();
+    expect(within(trend).getByText(/Lines share one scale from zero/)).toBeInTheDocument();
     expect(within(trend).getByText("2026-11-01 – 2026-11-07 · 7 days")).toBeInTheDocument();
     expect(within(trend).getByText("R 0.00")).toBeInTheDocument();
     expect(within(trend).getAllByText("Money out").length).toBeGreaterThan(0);
@@ -1111,8 +1218,66 @@ describe("home page", () => {
     ).toBeInTheDocument();
   });
 
+  it.each([
+    [
+      "mode=calendar&preset=month&month=2026-03",
+      { mode: "calendar", preset: "month", month: "2026-03" },
+    ],
+    [
+      "mode=custom&start_date=2026-02-01&end_date=2026-02-15",
+      { mode: "custom", start: "2026-02-01", end: "2026-02-15" },
+    ],
+    [
+      "cycle_start_id=00000000-0000-0000-0000-000000000001&mode=salary_cycle",
+      { mode: "salary_cycle", cycleStartId: "00000000-0000-0000-0000-000000000001" },
+    ],
+    [
+      "cycle_start_id=00000000-0000-0000-0000-000000000002&mode=salary_cycle",
+      { mode: "salary_cycle" },
+    ],
+    ["mode=calendar&preset=previous_month&direction=out", { mode: "salary_cycle" }],
+    ["mode=calendar&preset=month&month=2026-13", { mode: "salary_cycle" }],
+  ])("restores only valid period fields on Categories: %s", async (value, period) => {
+    signedIn();
+    preferences.set(`${PRODUCT_SLUG}-home-period-${account.id}`, value);
+    vi.mocked(loadReportPage).mockResolvedValue({ ok: false, kind: "unavailable" });
+    await HomePage({ searchParams: Promise.resolve({ view: "categories" }) });
+    expect(loadReportPage).toHaveBeenCalledWith("backend-token", account, {
+      view: "categories",
+      ...period,
+    });
+  });
+
+  it("starts without cycles on Month to date and offers optional categories before import", async () => {
+    signedIn();
+    preferences.set(`${PRODUCT_SLUG}-home-period-other`, "mode=calendar&preset=previous_month");
+    vi.mocked(loadSalaryStarts).mockResolvedValue({ ok: true, starts: [] });
+    vi.mocked(loadReportPage).mockResolvedValue({
+      ok: true,
+      account,
+      inventory: { accounts: [], categories: [], tags: [] },
+      report: readyReport({ status: "no_data", period_mode: "calendar" }),
+    });
+    render(await HomePage());
+    const expected = { view: "overview", mode: "calendar", preset: "month_to_date" };
+    expect(loadReportPage).toHaveBeenCalledWith("backend-token", account, expected);
+    expect(loadBudgetForState).toHaveBeenCalledWith("backend-token", expected);
+    const steps = within(screen.getByRole("region", { name: "Set up your Argus workspace" }));
+    expect(steps.getAllByRole("heading", { level: 3 }).map((node) => node.textContent)).toEqual([
+      "1. Add a financial account",
+      "2. Review categories and tags",
+      "3. Import a statement",
+    ]);
+    expect(steps.getByText("Optional")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Salary cycle" })).toHaveAttribute(
+      "href",
+      "/home?mode=salary_cycle",
+    );
+  });
+
   it("shows salary setup with Calendar and Custom alternatives, never invented dates", async () => {
     signedIn();
+    vi.mocked(loadSalaryStarts).mockResolvedValue({ ok: true, starts: [] });
     vi.mocked(loadReportPage).mockResolvedValue({
       ok: true,
       account,
@@ -1120,7 +1285,7 @@ describe("home page", () => {
       report: setupReport(),
     });
 
-    render(await HomePage());
+    render(await HomePage({ searchParams: Promise.resolve({ mode: "salary_cycle" }) }));
 
     expect(screen.getByText("Set up salary-cycle reporting")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Use calendar month to date" })).toHaveAttribute(

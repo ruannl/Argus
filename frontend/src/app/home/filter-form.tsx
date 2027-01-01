@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 
 import type { Category, FinancialAccount, MerchantTag } from "@/lib/server/backend-client";
 import { accountFilterLabel } from "@/lib/account-label";
+import { sortByDisplayName } from "@/lib/display-order";
 import { canonicalAccountIds, MAX_ACCOUNT_FILTERS, reportingHref } from "@/lib/reporting-state";
 import type { ReportingState } from "@/lib/reporting-state";
 
@@ -107,7 +108,7 @@ export default function FilterForm({ state, accounts, categories, tags }: Filter
             value={category}
           >
             <option value="">All categories</option>
-            {categories.map((item) => (
+            {sortByDisplayName(categories).map((item) => (
               <option key={item.id} value={item.id}>
                 {item.display_name}
                 {item.is_archived ? " (archived)" : ""}
@@ -124,7 +125,7 @@ export default function FilterForm({ state, accounts, categories, tags }: Filter
           >
             <option value="">All tags</option>
             <option value="untagged">Untagged</option>
-            {tags.map((item) => (
+            {sortByDisplayName(tags).map((item) => (
               <option key={item.id} value={item.id}>
                 {item.display_name}
                 {item.is_archived ? " (archived)" : ""}

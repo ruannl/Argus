@@ -335,10 +335,25 @@ function periodCell(table: HTMLElement, rowName: RegExp, periodLabel: string) {
 }
 
 describe("category trend period comparison", () => {
+  it("uses matched amounts for totals and categories, never adjacent displayed amounts", async () => {
+    const user = userEvent.setup();
+    const trend = comparisonFixture("calendar", true);
+    trend.months[5].total_change = change("409.99", "500.00", "decrease", "-18.0");
+    mount(trend);
+    await user.click(screen.getByText("Detailed breakdown"));
+    const table = screen.getByRole("table");
+    expect(periodCell(table, /Total recorded/, "Mar 2024")).toHaveTextContent("↓ R 90.01 (−18.0%)");
+    expect(periodCell(table, /Total recorded/, "Feb 2024")).not.toHaveTextContent(/[%↑↓]/);
+    expect(periodCell(table, /Household essentials/, "Mar 2024")).toHaveTextContent(
+      "↑ R 20.00 (+20.0%)",
+    );
+    expect(periodCell(table, /Tiny/, "Mar 2024")).toHaveTextContent("↓ R 0.01 (−0.0%)");
+  });
+
   it("renders the backend's exact direction under every displayed period", async () => {
     const user = userEvent.setup();
     mount(comparisonFixture("calendar", true));
-    await user.click(screen.getByText("Category spending as a table"));
+    await user.click(screen.getByText("Detailed breakdown"));
     await user.click(screen.getByRole("button", { name: "6 months" }));
     const table = screen.getByRole("table", { name: /Included Money out by category/ });
     expect(
@@ -374,8 +389,10 @@ describe("category trend period comparison", () => {
 
   it("keeps earlier periods comparable when the latest period has a coverage gap", async () => {
     const user = userEvent.setup();
-    mount(comparisonFixture());
-    await user.click(screen.getByText("Category spending as a table"));
+    const trend = comparisonFixture();
+    trend.months[5].total_change = change("409.99", "500.00", "decrease", "-18.0");
+    mount(trend);
+    await user.click(screen.getByText("Detailed breakdown"));
     await user.click(screen.getByRole("button", { name: "6 months" }));
     const table = screen.getByRole("table");
     const latestHeading = within(table).getByText("Missing coverage: the current period");
@@ -383,20 +400,24 @@ describe("category trend period comparison", () => {
     const latest = periodCell(table, /Household essentials/, "Mar 2024");
     expect(latest).toHaveTextContent("—");
     expect(latest).not.toHaveTextContent(/[%↑↓]/);
+    const total = periodCell(table, /Total recorded/, "Mar 2024");
+    expect(total).not.toHaveTextContent(/[%↑↓]/);
+    await user.click(within(total).getByText("Compared amounts"));
+    expect(within(total).getByText("R 500.00")).toBeVisible();
     for (const label of ["Oct 2023", "Nov 2023", "Dec 2023", "Jan 2024", "Feb 2024"]) {
       expect(periodCell(table, /Household essentials/, label)).toHaveTextContent("%");
       expect(periodCell(table, /Household essentials/, label)).not.toHaveTextContent("—");
     }
     // The first displayed period uses its off-screen predecessor, not the next cell.
     expect(periodCell(table, /Household essentials/, "Oct 2023")).toHaveTextContent(
-      "Spending increased ↑ +9.1%",
+      "Spending increased ↑ R 50.00 (+9.1%)",
     );
   });
 
   it("shows an explicit no-predecessor state per period without inventing a percentage", async () => {
     const user = userEvent.setup();
     mount(comparisonFixture("salary_cycle"), "salary_cycle");
-    await user.click(screen.getByText("Category spending as a table"));
+    await user.click(screen.getByText("Detailed breakdown"));
     await user.click(screen.getByRole("button", { name: "6 salary cycles" }));
     const table = screen.getByRole("table");
     expect(within(table).getByText("No previous confirmed cycle", { exact: true })).toBeVisible();
@@ -404,7 +425,7 @@ describe("category trend period comparison", () => {
     expect(first).toHaveTextContent("—");
     expect(first).not.toHaveTextContent(/[%↑↓]/);
     expect(periodCell(table, /Household essentials/, "25 Nov – 24 Dec 2023")).toHaveTextContent(
-      "Spending increased ↑ +10.0%",
+      "Spending increased ↑ R 100.00 (+10.0%)",
     );
     expect(within(table).getByText("vs 24 Feb – 24 Mar 2024", { exact: true })).toBeVisible();
     expect(within(table).getByText("To date: 25 Mar – 8 Apr 2024", { exact: true })).toBeVisible();
@@ -423,7 +444,7 @@ describe("category trend period comparison", () => {
       "aria-pressed",
       "true",
     );
-    await user.click(screen.getByText("Category spending as a table"));
+    await user.click(screen.getByText("Detailed breakdown"));
     const table = screen.getByRole("table");
     expect(within(table).getByRole("columnheader", { name: "Apr 2023" })).toBeVisible();
     expect(within(table).getByRole("columnheader", { name: "Sep 2023" })).toBeVisible();
@@ -433,7 +454,7 @@ describe("category trend period comparison", () => {
   it("keeps each period's change, disclosed amounts and original links across range switches", async () => {
     const user = userEvent.setup();
     mount(comparisonFixture());
-    await user.click(screen.getByText("Category spending as a table"));
+    await user.click(screen.getByText("Detailed breakdown"));
     const table = screen.getByRole("table");
     for (const count of [3, 2, 6]) {
       await user.click(screen.getByRole("button", { name: `${count} months` }));
@@ -478,7 +499,7 @@ describe("category trend period comparison", () => {
     Reflect.deleteProperty(trend.months[0], "comparison");
     Reflect.deleteProperty(trend.categories[0].months[1], "change");
     mount(trend);
-    await user.click(screen.getByText("Category spending as a table"));
+    await user.click(screen.getByText("Detailed breakdown"));
     await user.click(screen.getByRole("button", { name: "6 months" }));
     const table = screen.getByRole("table");
     const first = periodCell(table, /Household essentials/, "Oct 2023");
@@ -495,25 +516,42 @@ describe("category trend period comparison", () => {
     trend.months[5].comparison.shorter_prior = true;
     trend.months[5].comparison.prior_period!.end_date = "2024-02-15";
     mount(trend);
-    await user.click(screen.getByText("Category spending as a table"));
+    await user.click(screen.getByText("Detailed breakdown"));
     expect(screen.getByText(/Previous month capped at its last day\./)).toBeVisible();
     expect(screen.getByText("vs 1–15 Feb 2024", { exact: true })).toBeVisible();
   });
 });
 
 describe("category trend amount axis", () => {
-  it("labels the zero-based amount axis and draws three dashed gridlines", () => {
+  it("only shows grouped bars and rescales on category focus without filling coverage gaps", async () => {
+    const user = userEvent.setup();
     mount(comparisonFixture());
+    expect(screen.getByText("Detailed breakdown").parentElement).not.toHaveAttribute("open");
+    expect(
+      screen.getByRole("region", { name: "Grouped spending chart: All categories" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^(Grouped|Stacked|Lines)$/ })).toBeNull();
 
     const labels = Array.from(document.querySelectorAll(".chart-axis-label")).map(
       (node) => node.textContent,
     );
     expect(labels).toEqual(["R 1 000.00", "R 500.00", "R 0.00"]);
     expect(document.querySelectorAll(".chart-axis-line")).toHaveLength(3);
+    await user.click(screen.getByRole("button", { name: /^Transport/ }));
+    expect(document.querySelector(".chart-axis-label")).toHaveTextContent("R 50.00");
+    await user.click(screen.getByText("Detailed breakdown"));
+    expect(screen.queryByRole("rowheader", { name: "Total recorded" })).not.toBeInTheDocument();
+    expect(periodCell(screen.getByRole("table"), /Transport/, "Mar 2024")).not.toHaveTextContent(
+      "R 0.00",
+    );
+    await user.click(screen.getByRole("button", { name: "All categories" }));
+    expect(screen.getByRole("rowheader", { name: "Total recorded" })).toBeVisible();
+    expect(document.querySelector(".chart-axis-label")).toHaveTextContent("R 1 000.00");
   });
 
   it("formats the midpoint from exact cents without Number rounding", () => {
     const trend = comparisonFixture();
+    trend.categories = trend.categories.slice(0, 1);
     trend.categories[0].months[3].amount = "100.01";
     trend.categories[0].months[4].amount = "0.00";
     trend.categories[0].months[5].amount = "0.00";

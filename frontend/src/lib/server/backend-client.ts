@@ -3530,6 +3530,7 @@ export type ReportCategoryTrendMonth = {
   is_partial: boolean;
   coverage: "covered" | "partial" | "uncovered";
   comparison: ReportCategoryTrendComparison;
+  total_change?: ReportCategoryTrendChange;
 };
 
 export type ReportCategoryTrendCell = {

@@ -177,6 +177,7 @@ test("Overview tabs separate report sections and salary cycles leave the tab row
   await expect(page).toHaveURL(/view=trends/);
   await expect(periodPanel).toContainText("01 Nov 2026 to 21 Nov 2026");
   await expect(page.getByRole("region", { name: "Trend", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Trend line chart" })).toBeVisible();
 
   await views.getByRole("link", { name: "Diagnostics", exact: true }).click();
   await expect(page).toHaveURL(/view=diagnostics/);
@@ -192,6 +193,32 @@ test("Overview tabs separate report sections and salary cycles leave the tab row
     "href",
     /view=diagnostics/,
   );
+});
+
+test("Home tab summaries describe each view and stay dismissed after reload", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await login(page, "light");
+  await page.goto("/home?mode=calendar&preset=month_to_date");
+
+  const views = page.getByRole("navigation", { name: "Overview views" });
+  const overviewSummary = page.getByRole("region", { name: "Overview tab summary" });
+  await expect(overviewSummary).toBeVisible();
+  await expect(overviewSummary).toContainText(/spending across categories/i);
+  await expect(overviewSummary).toContainText(/Switch the range/);
+  await overviewSummary.getByRole("button", { name: "Dismiss Overview summary" }).click();
+  await expect(page.getByRole("region", { name: "Overview tab summary" })).toHaveCount(0);
+
+  await views.getByRole("link", { name: "Summary", exact: true }).click();
+  await expect(page).toHaveURL(/view=summary/);
+  const summaryTabSummary = page.getByRole("region", { name: "Summary tab summary" });
+  await expect(summaryTabSummary).toBeVisible();
+  await expect(summaryTabSummary).toContainText(/statement coverage/i);
+  await expect(summaryTabSummary).toContainText(/prior-period comparison/i);
+
+  await page.goto("/home?mode=calendar&preset=month_to_date");
+  await expect(page.getByRole("region", { name: "Overview tab summary" })).toHaveCount(0);
+  await views.getByRole("link", { name: "Summary", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Summary tab summary" })).toBeVisible();
 });
 
 test("Overview account checkboxes filter multiple accounts and feed transaction drill-downs", async ({
@@ -256,6 +283,28 @@ test("Overview account checkboxes filter multiple accounts and feed transaction 
     .toBe(false);
 });
 
+test("Home keeps the chosen period across Categories and a fresh visit", async ({ page }) => {
+  await login(page, "dark");
+  await page.goto("/home");
+  const current = (name: string) =>
+    expect(page.getByRole("link", { name, exact: true })).toHaveAttribute("aria-current", "page");
+  await current("Month to date");
+  await page.getByRole("link", { name: "Last 6 months" }).click();
+  await current("Last 6 months");
+  await page
+    .getByRole("navigation", { name: "Overview views" })
+    .getByRole("link", { name: "Categories" })
+    .click();
+  await expect(page).toHaveURL(/view=categories.*preset=last_six_months/);
+  await current("Last 6 months");
+  await page.goto("/home");
+  await current("Last 6 months");
+  await page.goto("/home?mode=calendar&preset=previous_month");
+  await current("Previous month");
+  await page.goto("/home?view=categories");
+  await current("Previous month");
+});
+
 test("category spending trend switches ranges and keeps exact monthly drill-downs", async ({
   page,
 }) => {
@@ -278,7 +327,7 @@ test("category spending trend switches ranges and keeps exact monthly drill-down
     "aria-pressed",
     "false",
   );
-  await trend.getByText("Category spending as a table").click();
+  await trend.getByText("Detailed breakdown").click();
 
   const table = trend.getByRole("table", {
     name: /Included Money out by category and month/,
@@ -318,6 +367,110 @@ test("category spending trend switches ranges and keeps exact monthly drill-down
   await fits(page);
 });
 
+test("category spending trend keeps 12 salary-cycle columns readable on desktop", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await login(page, "dark");
+  await scenario(page, "category-cycles");
+  await page.goto("/home?mode=salary_cycle");
+  const trend = page.getByRole("region", { name: "Category spending trend" });
+  await trend.getByRole("button", { name: "12 salary cycles" }).click();
+  await trend.getByText("Detailed breakdown").click();
+  const region = trend.getByRole("region", { name: "Scrollable category spending table" });
+  const category = region.getByRole("columnheader", { name: "Category", exact: true });
+  const row = region.getByRole("rowheader", { name: "Utilities" });
+  await region.screenshot({ path: info.outputPath("breakdown.png") });
+  expect((await category.boundingBox())!.width).toBeGreaterThanOrEqual(144);
+  expect((await row.boundingBox())!.height).toBeLessThan(120);
+  expect(
+    await region
+      .locator("thead tr:first-child th")
+      .evaluateAll((cells) => cells.slice(1, -1).every((cell) => cell.clientWidth >= 144)),
+  ).toBe(true);
+  const left = (await row.boundingBox())!.x;
+  await region.evaluate((node) => {
+    node.scrollLeft = node.scrollWidth;
+  });
+  expect(await region.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
+  expect((await row.boundingBox())!.x).toBeCloseTo(left);
+  await expect(region.getByRole("columnheader", { name: "Total", exact: true })).toBeInViewport();
+  await fits(page);
+});
+
+test("category detail line chart labels all twelve outgoing amounts", async ({ page }, info) => {
+  await login(page, "light");
+  await scenario(page, "category-year");
+  await page.goto(
+    `/home/categories/${ids.category}?view=categories&mode=calendar&preset=last_twelve_months&category=${ids.category}&direction=out`,
+  );
+  const chart = page.getByRole("region", { name: "Category trend line chart" });
+  await expect(chart.locator("line:not([stroke-dasharray])")).toHaveCount(11);
+  await expect(chart.locator("line[stroke-dasharray]")).toHaveAttribute("y1", "36%");
+  await expect(page.getByText("Monthly average: R 640.00 · 12 complete months")).toBeVisible();
+  await expect(chart.locator("text")).toHaveCount(12);
+  await expect(chart.locator("text").nth(9)).toHaveText("R 1 000.00");
+  const table = page.getByRole("table", { name: "Money in and money out by period bucket" });
+  await expect(table.getByRole("link", { name: "R 1 000.00" })).toHaveAttribute(
+    "href",
+    /start_date=2026-10-01&end_date=2026-10-31.*category_id=.*direction=out/,
+  );
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await fits(page);
+    const averageLabel = await chart.getByText("R 640.00", { exact: true }).boundingBox();
+    const averageLine = await chart.locator("line[stroke-dasharray]").boundingBox();
+    expect(averageLabel!.x + averageLabel!.width).toBeLessThan(averageLine!.x);
+    expect(Math.abs(averageLabel!.y + averageLabel!.height / 2 - averageLine!.y)).toBeLessThan(2);
+    if (width === 1440)
+      expect(await chart.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    const boxes = await chart
+      .locator("text")
+      .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()));
+    expect(boxes.every((box, index) => index === 0 || box.left > boxes[index - 1].right)).toBe(
+      true,
+    );
+    expect(
+      await table
+        .getByRole("link", { name: "R 1 000.00" })
+        .evaluate((node) => node.getClientRects().length),
+    ).toBe(1);
+    await page.setViewportSize({ width, height: 1500 });
+    await chart.locator("..").screenshot({ path: info.outputPath(`year-${width}.png`) });
+    await page.setViewportSize({ width, height: 900 });
+  }
+  await chart.focus();
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => chart.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
+});
+
+test("category spending trend keeps long desktop totals within the plot height", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page, "light");
+  await scenario(page, "long-category-list");
+  await page.goto("/home?mode=calendar&preset=month_to_date");
+  const trend = page.getByRole("region", { name: "Category spending trend" });
+  const chart = trend.getByRole("region", { name: /Grouped spending chart/ });
+  const totals = trend.getByRole("group", { name: "Focus category" });
+  const list = totals.locator(".spending-list");
+  await expect(totals.getByRole("button")).toHaveCount(18);
+  expect(await list.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+  expect((await totals.boundingBox())!.height).toBeLessThanOrEqual(
+    (await chart.boundingBox())!.height + 1,
+  );
+  await trend.screenshot({ path: info.outputPath("long-totals.png") });
+  const last = totals.getByRole("button").last();
+  await last.focus();
+  await page.keyboard.press("Enter");
+  await expect(chart).toHaveAccessibleName(/groceries 18$/);
+  expect(await list.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  await totals.getByRole("button", { name: "All categories" }).click();
+  await expect(chart).toHaveAccessibleName(/All categories$/);
+});
+
 for (const theme of ["light", "dark"] as const) {
   test(`${theme}: category spending trend shows a dashed amount axis`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -327,6 +480,10 @@ for (const theme of ["light", "dark"] as const) {
     const trend = page.getByRole("region", { name: "Category spending trend" });
     const labels = trend.locator(".chart-axis-label");
     await expect(labels).toHaveCount(3);
+    await expect(trend.getByRole("group", { name: "Chart type" })).toHaveCount(0);
+    const groceries = trend.locator('span[title^="Oct 2026 · Household"]');
+    const transport = trend.locator('span[title^="Oct 2026 · Synthetic"]');
+    expect((await transport.boundingBox())!.x).toBeGreaterThan((await groceries.boundingBox())!.x);
     await expect(labels.nth(0)).toHaveText("R 1 000.00");
     await expect(labels.nth(1)).toHaveText("R 500.00");
     await expect(labels.nth(2)).toHaveText("R 0.00");
@@ -393,8 +550,25 @@ test.describe("category change accessibility", () => {
         }
 
         const trend = page.getByRole("region", { name: "Category spending trend" });
+        await expect(trend.getByRole("table")).toHaveCount(0);
+        await expect(trend.locator(".spending-delta")).toHaveText("↑ 16.7%");
+        const longestRange = trend.getByRole("button", { name: "12 months" });
+        expect((await longestRange.boundingBox())!.height).toBeLessThan(50);
+        await page.setViewportSize({ width, height: 1500 });
+        await trend.screenshot({ path: info.outputPath("grouped.png") });
+        await page.setViewportSize({ width, height: 900 });
+        const period = trend.getByRole("button", { name: /^Nov 2026:/ });
+        await period.tap();
+        await expect(trend.getByRole("tooltip")).toContainText("R 175.00");
+        await page.keyboard.press("Escape");
+        await expect(trend.getByRole("tooltip")).toHaveCount(0);
+        await trend.getByRole("button", { name: /^Synthetic transport/ }).tap();
+        await expect(trend.locator(".spending-delta")).toHaveText("↓ 100.0%");
+        await expect(trend.locator(".chart-axis-label").first()).toHaveText("R 50.00");
+        await fits(page);
+        await trend.getByRole("button", { name: "All categories" }).tap();
         await trend.getByRole("button", { name: "6 months" }).click();
-        const tableSummary = trend.getByText("Category spending as a table");
+        const tableSummary = trend.getByText("Detailed breakdown");
         await tableSummary.focus();
         await page.keyboard.press("Enter");
         const scroller = trend.getByRole("region", { name: "Scrollable category spending table" });
@@ -402,9 +576,12 @@ test.describe("category change accessibility", () => {
           name: /Included Money out by category and month/,
         });
         const header = table.getByRole("rowheader", { name: "Change vs previous period" });
+        await expect(table.getByRole("row", { name: /Total recorded/ })).toContainText(
+          "↑ R 25.00 (+16.7%)",
+        );
         await expect(header).toHaveCount(1);
         await expect(header).toHaveAttribute("scope", "row");
-        await expect(trend.getByText("vs 1–21 Oct 2026", { exact: true })).toBeVisible();
+        await expect(table.getByText("vs 1–21 Oct 2026", { exact: true })).toBeVisible();
         await expect(trend.getByText("To date: 1–21 Nov 2026", { exact: true })).toBeVisible();
         await expect(trend.getByText("vs 1–31 May 2026", { exact: true })).toBeVisible();
 
@@ -579,14 +756,27 @@ for (const theme of ["light", "dark"]) {
         }
         if (route.includes("view=trends")) {
           const moneyTrend = page.getByRole("region", { name: "Trend", exact: true });
-          await expect(moneyTrend.locator(".bg-chart-in").last()).toHaveCSS(
-            "background-color",
+          await expect(
+            moneyTrend.locator('span:has-text("Money in") > span[aria-hidden="true"]').first(),
+          ).toHaveCSS(
+            "border-top-color",
             theme === "dark" ? "rgb(74, 222, 128)" : "rgb(22, 101, 52)",
           );
-          await expect(moneyTrend.locator(".bg-chart-out").last()).toHaveCSS(
-            "background-color",
+          await expect(
+            moneyTrend.locator('span:has-text("Money out") > span[aria-hidden="true"]').first(),
+          ).toHaveCSS(
+            "border-top-color",
             theme === "dark" ? "rgb(248, 113, 113)" : "rgb(153, 27, 27)",
           );
+          await expect(moneyTrend.locator("line[data-average]").nth(0)).toHaveCSS(
+            "stroke",
+            theme === "dark" ? "rgb(74, 222, 128)" : "rgb(22, 101, 52)",
+          );
+          await expect(moneyTrend.locator("line[data-average]").nth(1)).toHaveCSS(
+            "stroke",
+            theme === "dark" ? "rgb(248, 113, 113)" : "rgb(153, 27, 27)",
+          );
+          await expect(moneyTrend.getByText("Out R 1 234.56", { exact: true })).toBeVisible();
         }
         if (route === "/home?mode=calendar&preset=month_to_date") {
           await expect(page.getByRole("region", { name: "Category spending trend" })).toBeVisible();

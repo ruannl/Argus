@@ -1898,6 +1898,12 @@ export default function ReviewWorkspace({
                     !categoriesUnavailable &&
                     row.selected_category_id !== null &&
                     !selectedCategory;
+                  const categoryOptions = sortByDisplayName(
+                    selectedCategory &&
+                      !assignableCategories.some((category) => category.id === selectedCategory.id)
+                      ? [...assignableCategories, selectedCategory]
+                      : assignableCategories,
+                  );
                   const isExpanded = expandedRowId === row.row_id;
                   const detailId = `review-row-detail-${row.row_id}`;
                   const blocking = blockingReason(row);
@@ -2381,17 +2387,17 @@ export default function ReviewWorkspace({
                                     value=""
                                   >
                                     <option value="">Select a tag…</option>
-                                    {tags
-                                      .filter(
+                                    {sortByDisplayName(
+                                      tags.filter(
                                         (tag) =>
                                           !tag.is_archived &&
                                           !row.selected_tag_ids.includes(tag.id),
-                                      )
-                                      .map((tag) => (
-                                        <option key={tag.id} value={tag.id}>
-                                          {tag.display_name}
-                                        </option>
-                                      ))}
+                                      ),
+                                    ).map((tag) => (
+                                      <option key={tag.id} value={tag.id}>
+                                        {tag.display_name}
+                                      </option>
+                                    ))}
                                   </select>
                                 </label>
 
@@ -2541,20 +2547,15 @@ export default function ReviewWorkspace({
                                   <option value="" disabled>
                                     Choose a category…
                                   </option>
-                                  {selectedCategory ? (
-                                    <option value={selectedCategory.id}>
-                                      {selectedCategory.display_name} ({selectedCategory.kind})
-                                      {selectedCategory.is_archived ? " — archived" : ""}
-                                    </option>
-                                  ) : null}
                                   {categoryMissing ? (
                                     <option value={row.selected_category_id!}>
                                       Unavailable category
                                     </option>
                                   ) : null}
-                                  {assignableCategories.map((category) => (
+                                  {categoryOptions.map((category) => (
                                     <option key={category.id} value={category.id}>
                                       {category.display_name} ({category.kind})
+                                      {category.is_archived ? " — archived" : ""}
                                     </option>
                                   ))}
                                 </select>

@@ -1201,7 +1201,10 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             {
                 ReportCategoryTrendComparisonResponse comparison = CategoryTrendComparison(month, comparisons[index], hasPriorData[index], coverage);
 
-                return new ReportCategoryTrendMonthResponse(FormatDate(month.Start), FormatDate(month.End), month.Label, month.IsPartial, comparison.CurrentCoverage!, comparison);
+                // Include prior-only categories even though they have no displayed row.
+                ReportCategoryTrendChangeResponse totalChange = CategoryTrendChange(items.Values.Sum(item => item.MoneyOut[index]), items.Values.Sum(item => item.ComparedPrior[index]), comparison);
+
+                return new ReportCategoryTrendMonthResponse(FormatDate(month.Start), FormatDate(month.End), month.Label, month.IsPartial, comparison.CurrentCoverage!, comparison, totalChange);
             })
             .ToArray();
 

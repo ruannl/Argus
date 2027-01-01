@@ -555,6 +555,7 @@ const availableCategoryTrend: CategoryTrend = {
       ? {
           ...month,
           coverage: "covered",
+          total_change: change("175.00", "150.00", "increase", "16.7"),
           comparison: {
             ...month.comparison,
             current_coverage: "covered",
@@ -1441,6 +1442,122 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
     if (path === "/v1/finance/salary-cycles")
       return send({ revision: "0", starts: [], next_before_date: null });
     if (path === "/v1/finance/reports/query") {
+      if (scenario === "category-cycles") {
+        const cycle = (index: number) => {
+          const start_date = new Date(Date.UTC(2026, index, 21)).toISOString().slice(0, 10);
+          const end_date = new Date(Date.UTC(2026, index + 1, 20)).toISOString().slice(0, 10);
+          const label =
+            new Date(start_date).toLocaleDateString("en-GB", {
+              day: "numeric",
+              month: "short",
+              timeZone: "UTC",
+            }) +
+            " – " +
+            new Date(end_date).toLocaleDateString("en-GB", {
+              day: "numeric",
+              month: "short",
+              year: "numeric",
+              timeZone: "UTC",
+            });
+          return { ...mayPeriod, mode: "salary_cycle", preset: null, start_date, end_date, label };
+        };
+        const months = Array.from({ length: 12 }, (_, index) => {
+          const partial = index === 11;
+          const base = trendMonths[partial ? 5 : 0];
+          const current = { ...cycle(index), is_partial: partial, is_open_salary_cycle: partial };
+          return {
+            ...base,
+            ...current,
+            comparison: {
+              ...base.comparison,
+              current_period: current,
+              prior_period: cycle(index - 1),
+            },
+          };
+        });
+        const utilities = {
+          ...categoryTrend.categories[0],
+          display_name: "Utilities",
+          months: months.map((month, index) => ({
+            ...categoryTrend.categories[0].months[0],
+            amount: "7108.00",
+            change:
+              index === 11
+                ? change("7108.00", "7108.00", "incomplete_coverage", null)
+                : change("7108.00", "3750.00", "increase", "89.5"),
+            descriptor: {
+              ...categoryTrend.categories[0].months[0].descriptor,
+              start_date: month.start_date,
+              end_date: month.end_date,
+            },
+          })),
+        };
+        return send({
+          ...report,
+          category_trend: { ...categoryTrend, months, categories: [utilities] },
+        });
+      }
+      if (scenario === "category-year") {
+        const monthly = [520, 430, 650, 380, 740, 860, 540, 470, 690, 1000, 790, 610];
+        const trend = monthly.map((amount, index) => {
+          const start_date = `2026-${String(index + 1).padStart(2, "0")}-01`;
+          const end_date = new Date(Date.UTC(2026, index + 1, 0)).toISOString().slice(0, 10);
+          const label = new Date(start_date).toLocaleDateString("en-GB", {
+            month: "long",
+            year: "numeric",
+            timeZone: "UTC",
+          });
+          const scope = { ...descriptor, start_date, end_date, category_id: ids.category };
+          return {
+            ...report.trend![0],
+            start_date,
+            end_date,
+            label,
+            coverage: "covered",
+            money_out: amount.toFixed(2),
+            money_out_share: (amount / 10).toFixed(1),
+            money_in_descriptor: { ...scope, direction: "in" },
+            money_out_descriptor: { ...scope, direction: "out" },
+          };
+        });
+        return send({
+          ...report,
+          view: "category",
+          today: "2027-01-01",
+          trend,
+          period: {
+            ...report.period,
+            preset: "last_twelve_months",
+            label: "Last twelve months",
+            start_date: trend[0].start_date,
+            end_date: trend[11].end_date,
+            is_partial: false,
+          },
+          focus: {
+            ...report.focus,
+            kind: "category",
+            category_id: ids.category,
+            category_name: category.display_name,
+            direction: "out",
+          },
+        });
+      }
+      if (scenario === "long-category-list") {
+        const sample = categoryTrend.categories[0];
+        const categories = Array.from({ length: 18 }, (_, index) => {
+          const id = `22222222-2222-4222-8222-${String(index + 1).padStart(12, "0")}`;
+          return {
+            ...sample,
+            id,
+            display_name: `Household essentials and groceries ${index + 1}`,
+            months: sample.months.map((cell) => ({
+              ...cell,
+              descriptor: { ...cell.descriptor, category_id: id },
+            })),
+          };
+        });
+        return send({ ...report, category_trend: { ...categoryTrend, categories } });
+      }
       if (scenario === "category-groups") return send(categoryGroupReport());
       if (scenario !== "category-change" || !report.coverage) return send(report);
 

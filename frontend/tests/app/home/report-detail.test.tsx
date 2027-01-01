@@ -233,7 +233,13 @@ describe("report detail", () => {
     expect(screen.getByRole("heading", { level: 2, name: "Groceries" })).toBeInTheDocument();
     expect(screen.getByText(/2026-02-15 to 2026-02-28/)).toBeInTheDocument();
     expect(screen.getByText(/Missing statement dates are not zero spending/)).toBeInTheDocument();
-    expect(screen.getByText(/Bars share one scale from zero/)).toBeInTheDocument();
+    const chart = screen.getByRole("region", { name: "Category trend line chart" });
+    expect(chart.querySelectorAll("circle")).toHaveLength(1);
+    expect(chart.querySelector("text")).toHaveTextContent("R 100.00");
+    expect(chart.querySelectorAll("line:not([data-average])")).toHaveLength(0);
+    expect(chart.querySelectorAll("line[data-average]")).toHaveLength(2);
+    expect(chart).toHaveTextContent("In R 0.00");
+    expect(chart).toHaveTextContent("Out R 100.00");
     expect(screen.getByText("2026-02-01 – 2026-02-07 · 7 days")).toBeInTheDocument();
     const transactionLink = screen.getByRole("link", { name: "Weekly shop" });
     expect(transactionLink.getAttribute("href")).toContain(
@@ -247,6 +253,113 @@ describe("report detail", () => {
       "href",
       "/home?view=summary&account=11111111-1111-1111-1111-111111111111",
     );
+  });
+
+  it("does not connect across missing coverage or plot an unknown zero", () => {
+    const sample = report().trend![0];
+    const trend = (["covered", "covered", "uncovered", "partial", "covered"] as const).map(
+      (coverage, index) => ({
+        ...sample,
+        coverage,
+        start_date: `2026-02-0${index + 1}`,
+        end_date: `2026-02-0${index + 1}`,
+        money_out: coverage === "uncovered" ? "0.00" : "100.00",
+        money_out_share: coverage === "uncovered" ? "0.0" : "100.0",
+      }),
+    );
+    render(
+      <ReportDetail
+        kind="category"
+        path="/home/categories/example"
+        state={state}
+        report={report({ trend })}
+      />,
+    );
+    const chart = screen.getByRole("region", { name: "Category trend line chart" });
+    expect(chart.querySelectorAll("line:not([data-average])")).toHaveLength(2);
+    expect(chart.querySelectorAll("line[data-average]")).toHaveLength(2);
+    expect(chart.querySelectorAll("text")).toHaveLength(7);
+    expect(chart.querySelectorAll("line:not([data-average])[stroke-dasharray]")).toHaveLength(1);
+  });
+
+  it("averages only complete covered months, including zeroes and rounding half cents exactly", () => {
+    const base = report().trend![0];
+    const trend = [
+      ["2024-01-02", "2024-01-31", "500.00"],
+      ["2024-02-01", "2024-02-29", "100.01"],
+      ["2024-03-01", "2024-03-31", "0.00"],
+      ["2024-04-01", "2024-04-30", "300.00"],
+      ["2024-05-01", "2024-05-15", "700.00"],
+    ].map(([start_date, end_date, money_in], index) => ({
+      ...base,
+      start_date,
+      end_date,
+      money_in,
+      money_out: "0.00",
+      granularity: "month" as const,
+      coverage: index === 3 ? ("partial" as const) : ("covered" as const),
+    }));
+    const props = {
+      kind: "category" as const,
+      path: "/home/categories/example",
+      state: { ...state, mode: "calendar" as const, direction: "in" as const },
+    };
+    const { rerender } = render(
+      <ReportDetail {...props} report={report({ trend, today: "2024-05-15" })} />,
+    );
+    expect(screen.getByText("Monthly average: R 50.01 · 2 complete months")).toBeVisible();
+    rerender(
+      <ReportDetail {...props} report={report({ trend: trend.slice(2), today: "2024-05-15" })} />,
+    );
+    expect(screen.getByText("Monthly average: R 0.00 · 1 complete month")).toBeVisible();
+  });
+
+  it("shows an average line for a series when no complete covered bucket exists", () => {
+    const base = report().trend![0];
+    const trend = [
+      {
+        ...base,
+        start_date: "2026-02-01",
+        end_date: "2026-02-28",
+        granularity: "month" as const,
+        coverage: "partial" as const,
+        money_in: "100.00",
+        money_out: "50.00",
+      },
+    ];
+    render(
+      <ReportDetail
+        kind="merchant_tag"
+        path="/home/tags/example"
+        state={{ ...state, direction: "out" }}
+        report={report({ trend })}
+      />,
+    );
+    const chart = screen.getByRole("region", { name: "Merchant tag trend line chart" });
+    expect(chart.querySelectorAll("line[data-average]")).toHaveLength(1);
+    expect(screen.getByText("Average: R 50.00 · 1 displayed month")).toBeVisible();
+  });
+
+  it("shows a line chart for merchant tag and untagged details", () => {
+    const { unmount } = render(
+      <ReportDetail
+        kind="merchant_tag"
+        path="/home/tags/example"
+        state={state}
+        report={report()}
+      />,
+    );
+    const tagChart = screen.getByRole("region", { name: "Merchant tag trend line chart" });
+    expect(tagChart.querySelectorAll("circle")).toHaveLength(1);
+    expect(tagChart.querySelectorAll("line[data-average]")).toHaveLength(2);
+    expect(screen.getByText("2026-02-01 – 2026-02-07 · 7 days")).toBeInTheDocument();
+    expect(screen.queryByText(/Bars share one scale from zero/)).toBeNull();
+    unmount();
+
+    render(<ReportDetail kind="untagged" path="/home/untagged" state={state} report={report()} />);
+    const untaggedChart = screen.getByRole("region", { name: "Untagged trend line chart" });
+    expect(untaggedChart.querySelectorAll("circle")).toHaveLength(1);
+    expect(untaggedChart.querySelectorAll("line[data-average]")).toHaveLength(2);
   });
 
   it("shows comparison deltas with distinct current and prior transaction links", () => {

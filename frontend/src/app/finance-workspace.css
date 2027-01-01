@@ -73,11 +73,11 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   --success-line: #13805c;
   --success-ink: #0c6145;
   --control-line: var(--control-edge);
-  --chart-1: #2563eb;
-  --chart-2: #0d9488;
-  --chart-3: #d97706;
-  --chart-4: #7c3aed;
-  --chart-5: #db2777;
+  --chart-1: #126bff;
+  --chart-2: #00ba91;
+  --chart-3: #ffac00;
+  --chart-4: #9044ff;
+  --chart-5: #ff4079;
   --chart-6: #65a30d;
   --chart-7: #0891b2;
   --chart-8: #c026d3;
@@ -122,11 +122,11 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   --success-line: #34d399;
   --success-ink: #a7f3d0;
   --control-line: var(--control-edge);
-  --chart-1: #6fb3ff;
-  --chart-2: #22e0c4;
-  --chart-3: #ffc94d;
-  --chart-4: #bfa1ff;
-  --chart-5: #ff7d92;
+  --chart-1: #49a4ff;
+  --chart-2: #00efbc;
+  --chart-3: #ffcc32;
+  --chart-4: #b78aff;
+  --chart-5: #ff6092;
   --chart-6: #b6f04a;
   --chart-7: #4fd6ff;
   --chart-8: #f47fff;
@@ -174,6 +174,187 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
 }
 .finance-workspace .chart-axis-line {
   border-top: 1px dashed var(--chart-axis-line);
+}
+.finance-workspace section.spending-card {
+  --wash: #f1f6fc;
+  container-type: inline-size;
+  padding: clamp(16px, 3vw, 34px);
+  border-radius: 22px;
+  box-shadow: 0 12px 40px #264a7c0d;
+}
+.dark .finance-workspace section.spending-card {
+  --wash: #1b3453;
+}
+.finance-workspace .spending-card h2 {
+  font-size: clamp(21px, 2vw, 26px);
+  letter-spacing: -0.035em;
+}
+.spending-toolbar {
+  margin: 18px 0 10px;
+  padding-top: 16px;
+}
+.spending-switch {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  background: var(--wash);
+  border-radius: 11px;
+}
+.spending-short-unit {
+  display: none;
+}
+.finance-workspace .spending-switch button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px solid transparent;
+  color: var(--muted);
+}
+.finance-workspace .spending-switch button:hover {
+  color: var(--accent-text);
+}
+.finance-workspace .spending-card button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--accent-text);
+  border-color: var(--line);
+  box-shadow: 0 1px 5px #14376420;
+}
+.spending-delta {
+  background: var(--wash);
+  border-radius: 7px;
+  color: var(--accent-text);
+  padding: 4px 8px;
+  font-weight: 600;
+  font-size: 13px;
+}
+.spending-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(280px, 30%, 360px);
+  gap: 30px;
+}
+.spending-key {
+  border-left: 1px solid var(--line);
+  padding-left: 24px;
+}
+@container (width > 860px) {
+  .spending-key {
+    /* Only the plot sets the row height. Keep the reset control above the scroll area. */
+    contain: size;
+    display: flex;
+    flex-direction: column;
+  }
+  .spending-list {
+    overflow-y: auto;
+    padding: 4px;
+    scroll-padding-block: 4px;
+  }
+}
+.finance-workspace .spending-key .spending-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) fit-content(48%);
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 6px;
+  font-weight: 400;
+  font-size: 14px;
+  border: 1px solid transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.finance-workspace .spending-item .tabular-nums {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.spending-item:hover {
+  background: var(--wash);
+}
+.spending-target:is(:hover, :focus-visible) {
+  background: #5999ff12;
+}
+.spending-tip {
+  position: absolute;
+  top: 0;
+  z-index: 11;
+  pointer-events: none;
+  width: min(100%, 245px);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  padding: 15px;
+  border-radius: 14px;
+  box-shadow: 0 8px 32px #071d4330;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.finance-workspace .spending-card > details {
+  border-radius: 0;
+}
+.finance-workspace .spending-breakdown :is(td, th) {
+  padding: 10px;
+  min-width: 11rem;
+  overflow-wrap: normal;
+}
+.finance-workspace .spending-breakdown th:first-child {
+  width: 11rem;
+  overflow-wrap: break-word;
+}
+.finance-workspace .spending-breakdown :is(td, th):last-child {
+  min-width: 8rem;
+}
+@container (width > 860px) {
+  .spending-scroll {
+    scroll-padding-left: 11rem;
+  }
+  .spending-breakdown th:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--surface);
+    box-shadow: 1px 0 var(--line);
+  }
+}
+@container (max-width: 860px) {
+  .spending-layout {
+    grid-template-columns: 100%;
+    gap: 8px;
+  }
+  .spending-key {
+    border: 0;
+    padding: 0;
+  }
+  .spending-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 16px;
+  }
+}
+@container (max-width: 540px) {
+  .spending-list {
+    display: block;
+  }
+  .spending-switch {
+    width: 100%;
+  }
+  .finance-workspace .spending-switch button {
+    flex: 1;
+    font-size: 12px;
+    gap: 3px;
+    padding: 6px 2px;
+  }
+  .spending-toolbar {
+    margin: 16px 0;
+    padding-top: 14px;
+  }
+}
+@container (max-width: 340px) {
+  .spending-unit {
+    display: none;
+  }
+  .spending-short-unit {
+    display: inline;
+  }
 }
 .finance-workspace .category-share-track {
   height: 0.625rem;
@@ -629,11 +810,7 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
 @supports (backdrop-filter: blur(12px)) {
   .finance-workspace .finance-shell {
     background-color: rgba(244, 249, 255, 0.9);
-    background-image: linear-gradient(
-      110deg,
-      rgba(255, 255, 255, 0.96),
-      rgba(196, 224, 255, 0.84)
-    );
+    background-image: linear-gradient(110deg, rgba(255, 255, 255, 0.96), rgba(196, 224, 255, 0.84));
     border-bottom-color: rgba(98, 146, 210, 0.42);
     backdrop-filter: blur(16px);
     box-shadow:
@@ -642,11 +819,7 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   }
   .finance-workspace .finance-summary {
     background-color: rgba(231, 243, 255, 0.92);
-    background-image: linear-gradient(
-      115deg,
-      rgba(208, 230, 255, 0.96),
-      rgba(246, 251, 255, 0.9)
-    );
+    background-image: linear-gradient(115deg, rgba(208, 230, 255, 0.96), rgba(246, 251, 255, 0.9));
     border-color: rgba(112, 156, 216, 0.58);
     backdrop-filter: blur(12px);
     box-shadow:
@@ -655,11 +828,7 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   }
   .finance-workspace .finance-money-strip {
     background-color: rgba(210, 232, 255, 0.95);
-    background-image: linear-gradient(
-      110deg,
-      rgba(183, 216, 255, 0.97),
-      rgba(250, 253, 255, 0.9)
-    );
+    background-image: linear-gradient(110deg, rgba(183, 216, 255, 0.97), rgba(250, 253, 255, 0.9));
     border-color: rgba(84, 138, 208, 0.58);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.94),
@@ -667,11 +836,7 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   }
   .finance-workspace .card-shadow:not(.finance-summary) {
     background-color: rgba(255, 255, 255, 0.96);
-    background-image: linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.96),
-      rgba(237, 246, 255, 0.94)
-    );
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(237, 246, 255, 0.94));
     border-color: rgba(142, 176, 219, 0.46);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.97),
@@ -679,11 +844,7 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   }
   .finance-workspace .finance-table-frame {
     background-color: rgba(255, 255, 255, 0.96);
-    background-image: linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.96),
-      rgba(237, 246, 255, 0.94)
-    );
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(237, 246, 255, 0.94));
     border-color: rgba(142, 176, 219, 0.46);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.97),
@@ -947,11 +1108,6 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
   }
 }
 
-.finance-workspace .finance-bucket-grid {
-  display: grid;
-  gap: 0.5rem;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-}
 .finance-workspace .finance-budget-grid {
   display: grid;
   gap: 0.75rem;

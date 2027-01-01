@@ -275,7 +275,8 @@ public sealed record ReportCategoryTrendMonthResponse(string StartDate,
                                                        string Label,
                                                        bool IsPartial,
                                                        string Coverage,
-                                                       ReportCategoryTrendComparisonResponse Comparison);
+                                                       ReportCategoryTrendComparisonResponse Comparison,
+                                                       ReportCategoryTrendChangeResponse TotalChange);
 
 public sealed record ReportCategoryTrendCellResponse(string Amount,
                                                       long Count,
