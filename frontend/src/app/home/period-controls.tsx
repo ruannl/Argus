@@ -23,6 +23,8 @@ type PeriodControlsProps = {
   starts: SalaryCycleBoundary[];
   basePath?: string;
   showFilters?: boolean;
+  /** Hide Last 3/6/12-month shortcuts on surfaces such as Budgets that reject multi-month periods. */
+  showMultiMonthPresets?: boolean;
   /** Extra validated navigation-only address parameters to carry on choices. */
   preserve?: Record<string, string>;
 };
@@ -159,6 +161,7 @@ export default function PeriodControls({
   starts,
   basePath = "/home",
   showFilters = true,
+  showMultiMonthPresets = true,
   preserve,
 }: PeriodControlsProps) {
   const activeAccounts = canonicalAccountIds(state.accounts).map((id) => ({
@@ -167,6 +170,9 @@ export default function PeriodControls({
   }));
   const activeCategory = categories.find((category) => category.id === state.category);
   const activeTag = tags.find((tag) => tag.id === state.merchantTag);
+  const visiblePresets = showMultiMonthPresets
+    ? PRESETS
+    : PRESETS.filter(([preset]) => preset === "month_to_date" || preset === "previous_month");
 
   return (
     <section aria-labelledby="period-controls-title" className="mt-6 space-y-4">
@@ -202,7 +208,7 @@ export default function PeriodControls({
           >
             Salary cycle
           </Link>
-          {PRESETS.map(([preset, label]) => (
+          {visiblePresets.map(([preset, label]) => (
             <Link
               aria-current={
                 state.mode === "calendar" && state.preset === preset ? "page" : undefined

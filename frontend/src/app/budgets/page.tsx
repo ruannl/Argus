@@ -9,8 +9,12 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import AppShell from "@/components/app-shell";
 import WorkspaceExpired from "@/components/workspace-expired";
-import { getCurrentAccount, listCategories } from "@/lib/server/backend-client";
-import type { BudgetReportResponse, BudgetRequestErrorKind } from "@/lib/server/backend-client";
+import { getCurrentAccount, listCategories, listCategoryGroups } from "@/lib/server/backend-client";
+import type {
+  BudgetReportResponse,
+  BudgetRequestErrorKind,
+  CategoryGroupSnapshot,
+} from "@/lib/server/backend-client";
 import { decodeOverviewContext, parseReportingState, reportingHref } from "@/lib/reporting-state";
 import type { ReportingState } from "@/lib/reporting-state";
 import { loadBudgetForState, loadSalaryStarts } from "@/lib/server/reporting";
@@ -129,9 +133,16 @@ export default async function BudgetsPage({
       return <WorkspaceExpired />;
     }
 
+    const groupsPromise = listCategoryGroups(backendToken);
     const budgetResult = await loadBudgetForState(backendToken, state);
     if (!budgetResult.ok) markOperationFailure(budgetResult.kind);
     if (!budgetResult.ok && budgetResult.kind === "unauthorized") {
+      return <WorkspaceExpired />;
+    }
+
+    const groupsResult = await groupsPromise;
+    if (!groupsResult.ok) markOperationFailure(groupsResult.kind);
+    if (!groupsResult.ok && groupsResult.kind === "unauthorized") {
       return <WorkspaceExpired />;
     }
 
@@ -143,6 +154,9 @@ export default async function BudgetsPage({
 
     const budget: BudgetReportResponse | null = budgetResult.ok ? budgetResult.value : null;
     const errorKind: BudgetRequestErrorKind | null = budgetResult.ok ? null : budgetResult.kind;
+    const categoryGroups: CategoryGroupSnapshot | null = groupsResult.ok
+      ? groupsResult.value
+      : null;
     const starts = startsResult.ok ? startsResult.starts : [];
     const startsError = startsResult.ok
       ? null
@@ -158,7 +172,7 @@ export default async function BudgetsPage({
         overviewHref={overviewHref}
         title="Budgets"
       >
-        {budget ? (
+        {budget && budget.plan.categories.some((category) => category.planned_amount !== null) ? (
           <PeriodControls
             accounts={[]}
             basePath="/budgets"
@@ -166,6 +180,7 @@ export default async function BudgetsPage({
             preserve={returnContext ? { overview_context: returnContext } : undefined}
             report={null}
             showFilters={false}
+            showMultiMonthPresets={false}
             starts={starts}
             state={state}
             tags={[]}
@@ -174,7 +189,9 @@ export default async function BudgetsPage({
         ) : null}
         <BudgetsSection
           budget={budget}
+          categoryGroups={categoryGroups}
           errorKind={errorKind}
+          groupsUnavailable={!groupsResult.ok}
           returnContext={returnContext}
           starts={starts}
           startsError={startsError}

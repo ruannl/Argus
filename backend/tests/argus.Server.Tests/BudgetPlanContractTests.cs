@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using argus.Server.Budgets;
 using argus.Server.Reporting;
 
 namespace argus.Server.Tests;
@@ -212,7 +213,7 @@ public sealed class BudgetPlanContractTests(KitFactory factory) : BudgetTestBase
     }
 
     [Fact]
-    public async Task SnapshotSuggestsTheThreeMonthAverageOfConfirmedRecordedSpending()
+    public async Task SnapshotSuggestsTheTwelveMonthCoveredAverageOfConfirmedRecordedSpending()
     {
         var (session, customerId) = await NewCustomerAsync();
         Guid groceries = await CategoryIdAsync(session, "Groceries");
@@ -220,26 +221,94 @@ public sealed class BudgetPlanContractTests(KitFactory factory) : BudgetTestBase
         Guid account = await CreateAccountAsync(session, "Everyday");
         DateOnly today = ReportingClock.Today(TimeProvider.System);
         DateOnly currentMonthStart = new(today.Year, today.Month, 1);
-        DateOnly previousMonth = currentMonthStart.AddMonths(-1);
-        DateOnly windowStart = currentMonthStart.AddMonths(-3);
-        DateOnly outsideWindow = currentMonthStart;
+        (DateOnly windowStart, DateOnly windowEnd) = BudgetSuggestions.Window(today);
+        DateOnly firstMonth = windowStart;
+        DateOnly secondMonth = windowStart.AddMonths(1);
+        DateOnly thirdMonth = windowStart.AddMonths(2);
+        await InsertCoverageStatementAsync(customerId, account, windowStart, windowEnd);
 
-        _ = await InsertTransactionAsync(customerId, account, groceries, -1000.00m, date: previousMonth);
-        _ = await InsertTransactionAsync(customerId, account, groceries, 200.00m, date: previousMonth);
-        _ = await InsertTransactionAsync(customerId, account, groceries, -500.00m, hidden: true, date: previousMonth);
-        _ = await InsertTransactionAsync(customerId, account, groceries, -900.00m, confirmed: false, date: previousMonth);
-        _ = await InsertTransactionAsync(customerId, account, groceries, -300.00m, date: outsideWindow);
-        _ = await InsertTransactionAsync(customerId, account, travel, 150.00m, date: windowStart);
+        _ = await InsertTransactionAsync(customerId, account, groceries, -1000.00m, date: firstMonth);
+        _ = await InsertTransactionAsync(customerId, account, groceries, 200.00m, date: firstMonth);
+        _ = await InsertTransactionAsync(customerId, account, groceries, -500.00m, hidden: true, date: secondMonth);
+        _ = await InsertTransactionAsync(customerId, account, groceries, -900.00m, confirmed: false, date: secondMonth);
+        _ = await InsertTransactionAsync(customerId, account, groceries, -700.00m, date: thirdMonth);
+        _ = await InsertTransactionAsync(customerId, account, groceries, -300.00m, date: currentMonthStart);
+        _ = await InsertTransactionAsync(customerId, account, travel, 150.00m, date: firstMonth);
 
         HttpResponseMessage response = await GetBudgetsAsync(session);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         JsonElement body = await BodyAsync(response);
 
-        // Only the confirmed, visible rows inside the three complete months count:
-        // 1000.00 out minus 200.00 in leaves 800.00, divided by three months.
-        Assert.Equal("266.67", Row(body, groceries).GetProperty("suggested_amount").GetString());
+        // Only confirmed, visible rows inside the 12 complete covered months count:
+        // 1700.00 out minus 200.00 in leaves 1500.00, divided by twelve covered months.
+        Assert.Equal("12", body.GetProperty("suggestion_covered_months").GetString());
+        Assert.Equal("125.00", Row(body, groceries).GetProperty("suggested_amount").GetString());
         Assert.Equal(JsonValueKind.Null, Row(body, travel).GetProperty("suggested_amount").ValueKind);
         Assert.Equal(JsonValueKind.Null, Row(body, groceries).GetProperty("planned_amount").ValueKind);
+    }
+
+    [Fact]
+    public async Task SnapshotSuggestsOnlyFullyCoveredMonthsAndExcludesUncoveredMonthsFromBothSides()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        Guid groceries = await CategoryIdAsync(session, "Groceries");
+        Guid account = await CreateAccountAsync(session, "Everyday");
+        DateOnly today = ReportingClock.Today(TimeProvider.System);
+        (DateOnly windowStart, _) = BudgetSuggestions.Window(today);
+        DateOnly monthOne = windowStart.AddMonths(1);
+        DateOnly monthTwo = windowStart.AddMonths(2);
+        DateOnly monthThree = windowStart.AddMonths(3);
+        DateOnly partialMonth = windowStart.AddMonths(4);
+        DateOnly hiddenMonth = windowStart.AddMonths(5);
+        DateOnly monthOneEnd = monthOne.AddMonths(1).AddDays(-1);
+        DateOnly monthTwoEnd = monthTwo.AddMonths(1).AddDays(-1);
+        DateOnly monthThreeEnd = monthThree.AddMonths(1).AddDays(-1);
+        DateOnly partialEnd = partialMonth.AddMonths(1).AddDays(-1);
+
+        _ = await InsertTransactionAsync(customerId, account, groceries, -600.00m, date: monthOne,
+            statementStart: monthOne, statementEnd: monthOneEnd);
+        _ = await InsertTransactionAsync(customerId, account, groceries, -300.00m, date: monthTwo,
+            statementStart: monthTwo, statementEnd: monthTwoEnd);
+        _ = await InsertTransactionAsync(customerId, account, groceries, 100.00m, date: monthTwo,
+            statementStart: monthTwo, statementEnd: monthTwoEnd);
+        _ = await InsertTransactionAsync(customerId, account, groceries, -500.00m, date: monthThree,
+            statementStart: monthThree, statementEnd: monthThreeEnd);
+        _ = await InsertTransactionAsync(customerId, account, groceries, -9999.00m, date: partialMonth.AddDays(10),
+            statementStart: partialMonth.AddDays(5), statementEnd: partialEnd);
+        await InsertCoverageStatementAsync(customerId, account, hiddenMonth, hiddenMonth.AddMonths(1).AddDays(-1), isHidden: true);
+
+        HttpResponseMessage response = await GetBudgetsAsync(session);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        JsonElement body = await BodyAsync(response);
+
+        // The partial and hidden-covered months count on neither side: 1400.00 out
+        // minus 100.00 in leaves 1300.00, divided by the three fully covered months.
+        Assert.Equal("3", body.GetProperty("suggestion_covered_months").GetString());
+        Assert.Equal("433.33", Row(body, groceries).GetProperty("suggested_amount").GetString());
+    }
+
+    [Fact]
+    public async Task SnapshotRequiresAtLeastThreeCoveredMonthsForASuggestion()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        Guid groceries = await CategoryIdAsync(session, "Groceries");
+        Guid account = await CreateAccountAsync(session, "Everyday");
+        DateOnly today = ReportingClock.Today(TimeProvider.System);
+        (DateOnly windowStart, _) = BudgetSuggestions.Window(today);
+        DateOnly firstMonth = windowStart;
+        DateOnly secondMonth = windowStart.AddMonths(1);
+
+        _ = await InsertTransactionAsync(customerId, account, groceries, -1000.00m, date: firstMonth,
+            statementStart: firstMonth, statementEnd: firstMonth.AddMonths(1).AddDays(-1));
+        _ = await InsertTransactionAsync(customerId, account, groceries, -2000.00m, date: secondMonth,
+            statementStart: secondMonth, statementEnd: secondMonth.AddMonths(1).AddDays(-1));
+
+        HttpResponseMessage response = await GetBudgetsAsync(session);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        JsonElement body = await BodyAsync(response);
+
+        Assert.Equal("2", body.GetProperty("suggestion_covered_months").GetString());
+        Assert.Equal(JsonValueKind.Null, Row(body, groceries).GetProperty("suggested_amount").ValueKind);
     }
 
     [Fact]

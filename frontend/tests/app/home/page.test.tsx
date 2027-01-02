@@ -545,6 +545,7 @@ function readyBudget() {
     plan: {
       currency: "ZAR" as const,
       revision: "4",
+      suggestion_covered_months: "12",
       categories: [
         {
           category_id: "44444444-4444-4444-4444-444444444444",

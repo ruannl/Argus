@@ -1759,7 +1759,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
                 BudgetDescriptor(period, category.CategoryId, "Expense", false)));
         }
 
-        var unplannedRows = new List<BudgetUnplannedRowResponse>();
+        var unplannedEntries = new List<(BudgetUnplannedRowResponse Row, decimal Net, string Name, Guid Id)>();
         long unplannedActualCount = 0;
         long unplannedSuggestionCount = 0;
         decimal unplannedActualOut = 0m;
@@ -1786,13 +1786,25 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
             unplannedSuggestionCount += suggestions?.Count ?? 0;
             unplannedSuggestionOut += suggestions?.MoneyOut ?? 0m;
             unplannedSuggestionIn += suggestions?.MoneyIn ?? 0m;
-            unplannedRows.Add(new BudgetUnplannedRowResponse(
-                category.CategoryId,
-                BudgetFlow(actual),
-                BudgetFlow(suggestions),
-                BudgetDescriptor(period, category.CategoryId, "Expense", true),
-                BudgetDescriptor(period, category.CategoryId, "Expense", false)));
+            decimal actualNet = (actual?.MoneyOut ?? 0m) - (actual?.MoneyIn ?? 0m);
+            unplannedEntries.Add((
+                new BudgetUnplannedRowResponse(
+                    category.CategoryId,
+                    BudgetFlow(actual),
+                    BudgetFlow(suggestions),
+                    BudgetDescriptor(period, category.CategoryId, "Expense", true),
+                    BudgetDescriptor(period, category.CategoryId, "Expense", false)),
+                actualNet,
+                category.DisplayName,
+                category.CategoryId));
         }
+
+        BudgetUnplannedRowResponse[] unplannedRows = unplannedEntries
+            .OrderByDescending(entry => entry.Net)
+            .ThenBy(entry => entry.Name, StringComparer.Ordinal)
+            .ThenBy(entry => entry.Id)
+            .Select(entry => entry.Row)
+            .ToArray();
 
         BudgetFlowResponse uncategorisedRecorded = BudgetFlowFromAggregates(
             systemCategory is null
@@ -1825,7 +1837,7 @@ public sealed class ReportStore(IDbContextFactory<ArgusDbContext> contextFactory
                 BudgetMoney.Format(plannedTotal),
                 BudgetMath.Flow(plannedActualCount, plannedActualOut, plannedActualIn),
                 BudgetMath.Difference(plannedTotal, actualTotal)),
-            unplannedRows.ToArray(),
+            unplannedRows,
             new BudgetUnplannedTotalResponse(
                 BudgetMath.Flow(unplannedActualCount, unplannedActualOut, unplannedActualIn),
                 BudgetMath.Flow(unplannedSuggestionCount, unplannedSuggestionOut, unplannedSuggestionIn)),

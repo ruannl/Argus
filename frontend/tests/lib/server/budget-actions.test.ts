@@ -26,6 +26,7 @@ const otherCategoryId = "33333333-3333-4333-8333-333333333333";
 const snapshot: BudgetSnapshot = {
   currency: "ZAR",
   revision: "3",
+  suggestion_covered_months: "12",
   categories: [
     {
       category_id: categoryId,
