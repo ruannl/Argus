@@ -11,6 +11,7 @@ import { auth } from "@/auth";
 import AppShell from "@/components/app-shell";
 import WorkspaceExpired from "@/components/workspace-expired";
 import AccountReadUnavailable from "@/app/transactions/account-read-unavailable";
+import { PRODUCT_NAME } from "@/lib/brand";
 import { getGoal, getCurrentAccount, listGoals } from "@/lib/server/backend-client";
 import type { CurrentAccount } from "@/lib/server/backend-client";
 import type { Goal, GoalPage } from "@/lib/goal-contract";
@@ -161,7 +162,7 @@ function GoalsShell({
     <AppShell
       account={account}
       activeNav="goals"
-      description="Record what you are setting aside and what you have already paid toward a planned goal. Argus does not move or verify money."
+      description={`Record what you are setting aside and what you have already paid toward a planned goal. ${PRODUCT_NAME} does not move or verify money.`}
       title="Savings goals"
     >
       {children ?? (

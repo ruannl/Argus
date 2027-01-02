@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import FinanceScrollRegion from "@/components/finance-scroll-region";
 import SessionLogoutForm from "@/components/session-logout-form";
 import WorkspaceTransactionHealth from "@/components/transaction-health-indicator";
-import { PRODUCT_NAME } from "@/lib/brand";
+import ProductLogo from "@/components/product-logo";
 import type { CurrentAccount } from "@/lib/server/backend-client";
 import type { TransactionHealth } from "@/lib/transaction-health";
 
@@ -76,11 +76,8 @@ export default function AppShell({
     <main className="finance-workspace finance-app min-h-screen">
       <header className="finance-shell border-b border-line bg-surface">
         <div className="finance-shell-inner mx-auto flex w-full flex-wrap items-center gap-x-4 gap-y-2 px-4 py-1.5 sm:px-6 lg:px-8">
-          <Link
-            className="text-[0.8125rem] font-semibold tracking-[0.08em] text-ink uppercase"
-            href="/home"
-          >
-            {PRODUCT_NAME}
+          <Link href="/home">
+            <ProductLogo width={96} />
           </Link>
           <span className="finance-workspace-marker text-muted">ZAR workspace</span>
 

@@ -7,6 +7,7 @@ import {
   deleteSuggestionExclusionAction,
   updateSuggestionExclusionAction,
 } from "@/lib/server/suggestion-exclusion-actions";
+import { PRODUCT_NAME } from "@/lib/brand";
 import type { SuggestionExclusionActionResult } from "@/lib/server/suggestion-exclusion-actions";
 import type { SuggestionExclusion } from "@/lib/server/backend-client";
 
@@ -154,10 +155,10 @@ export default function SuggestionExclusionsSection({
         Ignored keywords
       </h2>
       <p className="mt-3 max-w-2xl text-base leading-7 text-muted">
-        Words that are left out when Argus builds merchant keys for suggestions. Bank statements
-        often include prefixes, reference labels or fee descriptions that are not part of the
-        merchant name. Ignoring a word here does not change stored transaction descriptions, does
-        not affect aliases and does not change transaction search. Common banking words such as
+        Words that are left out when {PRODUCT_NAME} builds merchant keys for suggestions. Bank
+        statements often include prefixes, reference labels or fee descriptions that are not part of
+        the merchant name. Ignoring a word here does not change stored transaction descriptions,
+        does not affect aliases and does not change transaction search. Common banking words such as
         payment, pos, card or debit are already ignored.
       </p>
 

@@ -5,7 +5,7 @@
  * lives in `landing-content.ts`.
  */
 
-export const PRODUCT_NAME = "Argus";
+export const PRODUCT_NAME = "Zargus";
 
 /** Token used inside protocol strings (header names, cookie names). */
 export const PRODUCT_TOKEN = "81e1a205-ec1c-4e03-b785-9748db1e7677";

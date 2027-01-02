@@ -21,6 +21,7 @@ import type {
   GoalEntryKind,
   GoalFieldErrors,
 } from "@/lib/goal-contract";
+import { PRODUCT_NAME } from "@/lib/brand";
 import { goalDetailHref, goalHref } from "@/lib/goal-return";
 import { formatMoney } from "@/lib/money-format";
 import {
@@ -762,8 +763,8 @@ export default function GoalDetail({
           <p className="mt-1 text-sm leading-6 text-warning-ink">
             Keep this reference. Retrieve the stored values before submitting again. The next submit
             reuses the same {uncertain.operation.kind === "entry" ? "movement" : "reversal"}{" "}
-            reference; if the first attempt was saved, Argus refuses a duplicate instead of creating
-            a second one.
+            reference; if the first attempt was saved, {PRODUCT_NAME} refuses a duplicate instead of
+            creating a second one.
           </p>
           <button
             className="mt-3 rounded-full border border-warning-line bg-surface px-4 py-2 text-sm font-bold text-warning-ink disabled:opacity-60"
@@ -856,7 +857,8 @@ export default function GoalDetail({
             <>
               <p className="mt-2 text-sm leading-6 text-warning-ink">
                 The reversal identity and its original movement are retained. Confirm the reversal
-                date to retry; if the earlier attempt was stored, Argus refuses a duplicate.
+                date to retry; if the earlier attempt was stored, {PRODUCT_NAME} refuses a
+                duplicate.
               </p>
               <ReversalForm
                 busy={busy}

@@ -19,7 +19,7 @@ test("real goals workspace remains readable in dark theme at narrow and wide wid
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     ).toBe(true);
     await expect(page.getByRole("heading", { name: "Savings goals" })).toBeVisible();
-    await expect(page.getByText("Argus records your statements.")).toBeVisible();
+    await expect(page.getByText("Zargus records your statements.")).toBeVisible();
     await page.screenshot({
       path: `${EVIDENCE}/walkthrough-dark-${width}.png`,
       fullPage: true,
