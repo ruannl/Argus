@@ -1,13 +1,20 @@
-# Argus
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/zargus-logo-dark.svg">
+    <img src="docs/assets/zargus-logo-light.svg" alt="Zargus" width="360">
+  </picture>
+</p>
+
+# Zargus
 
 **See where your money goes.**
 
-Argus is a personal finance workspace for South African ZAR bank statements.
+Zargus is a personal finance workspace for South African ZAR bank statements.
 It turns exported statements into a reviewed transaction record you can
 classify by category and merchant tag, then search, filter, and correct
 without changing the imported date, description, or amount.
 
-Argus is not a budgeting app, an accounting system, or a bank aggregator.
+Zargus is not a budgeting app, an accounting system, or a bank aggregator.
 Statements are imported manually.
 
 ## What it does
@@ -24,7 +31,7 @@ Statements are imported manually.
   assign several to one transaction, and define aliases that map a description
   to a tag and an optional category.
 - **Statement import** — upload an FNB CSV export (a bare CSV or the ZIP that
-  contains one CSV), or map a generic CSV. Argus inspects the file, lets you
+  contains one CSV), or map a generic CSV. Zargus inspects the file, lets you
   confirm the mapping, and prepares a durable review. Every row is validated
   with duplicate, category, and merchant-tag decisions before commit. Category
   defaults are preselected but stay unconfirmed until you accept them, and
