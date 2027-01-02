@@ -20,6 +20,7 @@ const financeSans = localFont({
 
 export const metadata: Metadata = {
   title: PRODUCT_NAME,
+  icons: { icon: { url: "/favicon.svg", type: "image/svg+xml" } },
   description:
     "See where your money goes. Make sense of your money, see the patterns, and understand your financial behaviour with ZAR bank statement insights.",
 };

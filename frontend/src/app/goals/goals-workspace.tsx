@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import type { FormEvent, RefObject } from "react";
 
+import { PRODUCT_NAME } from "@/lib/brand";
 import { goalMeaningLabel, hasGoalErrors, validateGoalDraft } from "@/lib/goal-contract";
 import type {
   Goal,
@@ -212,7 +213,7 @@ function GoalCard({
           "No movements recorded yet."
         )}
         {goal.target_date
-          ? " The date is an aim only; Argus does not forecast a savings schedule or close the goal automatically."
+          ? ` The date is an aim only; ${PRODUCT_NAME} does not forecast a savings schedule or close the goal automatically.`
           : " No date is required."}
         {planned
           ? " Funded progress is not available savings; only the still set-aside amount is money held."
@@ -320,7 +321,7 @@ function RecoveryPanel({
       {recovery.kind === "missing" ? (
         <p className="mt-2 text-sm leading-6 text-muted" role="status">
           No goal is currently visible at this reference; the earlier save may still be in flight.
-          Argus will not claim the save failed.
+          {PRODUCT_NAME} will not claim the save failed.
         </p>
       ) : null}
       {recovery.kind === "unavailable" ? (
@@ -475,7 +476,7 @@ export default function GoalsWorkspace({
     setRetryCreateId(id);
     setUncertain(null);
     setRecoveryNotice(
-      "The retained reference is active for the create form. Submitting uses this same reference; if the earlier save arrives later, Argus reads it back instead of creating a duplicate. Close recovery to start a different goal.",
+      `The retained reference is active for the create form. Submitting uses this same reference; if the earlier save arrives later, ${PRODUCT_NAME} reads it back instead of creating a duplicate. Close recovery to start a different goal.`,
     );
     document.getElementById("create-name")?.focus();
   }
@@ -561,8 +562,8 @@ export default function GoalsWorkspace({
             {uncertain.message}
           </p>
           <p className="mt-1 text-sm leading-6 text-warning-ink">
-            Keep this reference. Retrieve the stored values before trying again; Argus will not
-            automatically repeat the save or generate a new goal identity.
+            Keep this reference. Retrieve the stored values before trying again; {PRODUCT_NAME} will
+            not automatically repeat the save or generate a new goal identity.
           </p>
           <button
             className="mt-3 rounded-full border border-warning-line bg-surface px-4 py-2 text-sm font-bold text-warning-ink disabled:opacity-60"
@@ -882,9 +883,9 @@ export default function GoalsWorkspace({
           </fieldset>
 
           <p className="mt-4 max-w-3xl text-sm leading-6 text-muted">
-            Argus records your statements. It does not move money, cannot verify a bank balance and
-            cannot detect the same money being counted in two goals. Every later movement is kept in
-            the timeline and is never silently edited.
+            {PRODUCT_NAME} records your statements. It does not move money, cannot verify a bank
+            balance and cannot detect the same money being counted in two goals. Every later
+            movement is kept in the timeline and is never silently edited.
           </p>
 
           <button

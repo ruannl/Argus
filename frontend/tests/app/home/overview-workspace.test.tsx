@@ -630,7 +630,7 @@ describe("overview category breakdown", () => {
     );
 
     expect(
-      screen.getByRole("heading", { name: "Set up your Argus workspace" }),
+      screen.getByRole("heading", { name: "Set up your Zargus workspace" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Add an account" })).toHaveAttribute(
       "href",
@@ -670,7 +670,7 @@ describe("overview category breakdown", () => {
     );
 
     expect(
-      screen.getByRole("heading", { name: "Set up your Argus workspace" }),
+      screen.getByRole("heading", { name: "Set up your Zargus workspace" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Done")).toBeInTheDocument();
     expect(screen.getByText("Next")).toBeInTheDocument();
@@ -699,7 +699,7 @@ describe("overview category breakdown", () => {
     );
 
     expect(
-      screen.queryByRole("heading", { name: "Set up your Argus workspace" }),
+      screen.queryByRole("heading", { name: "Set up your Zargus workspace" }),
     ).not.toBeInTheDocument();
   });
 });

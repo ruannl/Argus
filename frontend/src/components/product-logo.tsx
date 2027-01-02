@@ -1,0 +1,28 @@
+import { PRODUCT_NAME } from "@/lib/brand";
+
+export default function ProductLogo({ width }: { width: number }) {
+  return (
+    <svg
+      aria-label={PRODUCT_NAME}
+      role="img"
+      width={width}
+      viewBox="0 0 442 112"
+      className="block shrink-0 text-ink"
+      fillRule="evenodd"
+    >
+      <path
+        className="fill-[#1f5fbf] dark:fill-[#49a4ff]"
+        d="M4 22Q4 6 20 6H96C96 43 66 73 29 74L26 78H96Q96 94 80 94H4C4 57 34 27 71 26L74 22Z M23 63C35 38 52 32 77 37C65 62 48 68 23 63Z"
+      />
+      <circle cx="50" cy="50" r="9" className="fill-[#00856c] dark:fill-[#00efbc]" />
+      <g fill="currentColor">
+        <path d="M122 17H179V28L139 72H179V84H120V73L160 29H122Z" />
+        <path d="M224 34H237V84H224V78C220 83 214 85 207 85C193 85 183 74 183 59S193 33 207 33C214 33 220 36 224 41ZM210 45C202 45 196 51 196 59S202 73 210 73S224 67 224 59S218 45 210 45Z" />
+        <path d="M248 34H261V43Q266 32 279 33V46C268 45 261 51 261 63V84H248Z" />
+        <path d="M323 34H336V81C336 98 325 108 308 108Q293 108 283 99L290 90Q298 97 308 97C318 97 323 91 323 82V77C319 82 313 84 306 84C292 84 282 73 282 59C282 44 292 33 306 33C313 33 319 36 323 41ZM309 45C301 45 295 51 295 59S301 73 309 73S323 67 323 59S317 45 309 45Z" />
+        <path d="M346 34H359V62C359 70 363 74 369 74C376 74 381 69 381 61V34H394V84H381V78Q375 85 365 85C353 85 346 77 346 64Z" />
+        <path d="M440 39L434 48Q428 43 420 43C416 43 414 45 414 48C414 55 441 51 441 69C441 79 433 85 421 85Q409 85 400 77L406 68Q413 74 422 74C426 74 429 73 429 70C429 62 402 66 402 49C402 39 410 33 421 33Q432 33 440 39Z" />
+      </g>
+    </svg>
+  );
+}

@@ -233,6 +233,31 @@ public sealed class MerchantAliasConfiguration : IEntityTypeConfiguration<Mercha
     }
 }
 
+public sealed class StatementReconciliationConfiguration : IEntityTypeConfiguration<StatementReconciliation>
+{
+    public void Configure(EntityTypeBuilder<StatementReconciliation> builder)
+    {
+        builder.ToTable("statement_reconciliations", table =>
+        {
+            table.HasCheckConstraint("reconciliation_slot_positive", "source_slot > 0");
+            table.HasCheckConstraint("reconciliation_kind", "decision IN ('match', 'separate', 'skip')");
+            table.HasCheckConstraint("reconciliation_target", "(decision = 'match') = (target_transaction_id IS NOT NULL)");
+            table.HasCheckConstraint("reconciliation_date", "(decision = 'match') = (supporting_date IS NOT NULL)");
+        });
+        builder.HasKey(r => new { r.CustomerId, r.SupportingImportId, r.SourceSlot }).HasName("statement_reconciliations_pkey");
+        builder.HasIndex(r => new { r.CustomerId, r.SupportingImportId, r.TargetTransactionId }).IsUnique().HasDatabaseName("reconciliation_target_once");
+        builder.HasIndex(r => new { r.CustomerId, r.FinancialAccountId, r.TargetTransactionId }).HasDatabaseName("reconciliation_reverse");
+        builder.HasOne<StatementImport>().WithMany()
+            .HasForeignKey(r => new { r.CustomerId, r.FinancialAccountId, r.SupportingImportId })
+            .HasPrincipalKey(i => new { i.CustomerId, i.FinancialAccountId, i.Id })
+            .OnDelete(DeleteBehavior.Cascade).HasConstraintName("reconciliation_support_fk");
+        builder.HasOne<Transaction>().WithMany()
+            .HasForeignKey(r => new { r.CustomerId, r.FinancialAccountId, r.TargetTransactionId })
+            .HasPrincipalKey(t => new { t.CustomerId, t.FinancialAccountId, t.Id })
+            .OnDelete(DeleteBehavior.Cascade).HasConstraintName("reconciliation_target_fk");
+    }
+}
+
 public sealed class StatementImportConfiguration : IEntityTypeConfiguration<StatementImport>
 {
     public void Configure(EntityTypeBuilder<StatementImport> builder)
@@ -271,6 +296,7 @@ public sealed class StatementImportConfiguration : IEntityTypeConfiguration<Stat
         builder.Property(import => import.ExactOverrideCount).HasColumnType("integer").HasDefaultValue(0).IsRequired();
         builder.Property(import => import.StatementOverrideCount).HasColumnType("integer").HasDefaultValue(0).IsRequired();
         builder.Property(import => import.OverrideSummary).HasColumnType("jsonb").HasDefaultValueSql("'{}'::jsonb").IsRequired();
+        builder.Property(import => import.ReconciliationCounts).HasColumnType("jsonb");
         builder.HasAlternateKey(import => new { import.CustomerId, import.Id }).HasName("statement_imports_customer_id_id_key");
         builder.HasAlternateKey(import => new { import.CustomerId, import.FinancialAccountId, import.Id }).HasName("statement_imports_customer_account_id_key");
         builder.HasIndex(import => new { import.CustomerId, import.FinancialAccountId, import.StatementFingerprint, import.FingerprintOccurrence })
@@ -332,6 +358,7 @@ public sealed class TransactionConfiguration : IEntityTypeConfiguration<Transact
         builder.Property(transaction => transaction.DescriptionUnavailable).HasColumnType("boolean").HasDefaultValue(false).IsRequired();
         builder.Property(transaction => transaction.DescriptionProvenance).HasColumnType("text").HasDefaultValue("unknown").IsRequired();
         builder.HasAlternateKey(transaction => new { transaction.CustomerId, transaction.Id }).HasName("transactions_customer_id_key");
+        builder.HasAlternateKey(transaction => new { transaction.CustomerId, transaction.FinancialAccountId, transaction.Id }).HasName("transactions_customer_account_id_key");
         builder.HasAlternateKey(transaction => new { transaction.CustomerId, transaction.FinancialAccountId, transaction.IdentityKey, transaction.OccurrenceIndex })
             .HasName("transactions_identity_occurrence_key");
         builder.HasAlternateKey(transaction => new { transaction.CustomerId, transaction.StatementImportId, transaction.SourceRowNumber })
@@ -513,6 +540,7 @@ public sealed class ImportReviewRowConfiguration : IEntityTypeConfiguration<Impo
         builder.Property(row => row.SourcePage).HasColumnType("integer");
         builder.Property(row => row.SourceRowNumber).HasColumnType("integer").IsRequired();
         builder.Property(row => row.RawValues).HasColumnType("jsonb").IsRequired();
+        builder.Property(row => row.ReconciliationState).HasColumnType("jsonb");
         builder.Property(row => row.TransactionDate).HasColumnType("date");
         builder.Property(row => row.Description).HasColumnType("text").IsRequired();
         builder.Property(row => row.NormalizedDescription).HasColumnType("text").IsRequired();

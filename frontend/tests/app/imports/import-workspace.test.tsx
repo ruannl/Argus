@@ -700,4 +700,196 @@ describe("import workspace", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("description_unavailable")).toBeInTheDocument();
   });
+
+  it("keeps correction scope fixed and binds the support version only when preparing", async () => {
+    const inspectBodies: Record<string, unknown>[] = [];
+    const prepareBodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const options = JSON.parse(String((init?.body as FormData).get("options"))) as Record<
+          string,
+          unknown
+        >;
+        const mode = new URL(url, "http://localhost").searchParams.get("mode");
+        if (mode === "prepare") {
+          prepareBodies.push(options);
+          return jsonResponse({ summary: { id: "correction-review" }, page: { rows: [] } });
+        }
+        inspectBodies.push(options);
+        return jsonResponse({
+          ...inspectResult("1"),
+          detected_source_kind: "standard_bank_pdf",
+          mapping: {},
+          proposed_start_date: "2025-01-01",
+          proposed_end_date: "2025-01-31",
+        });
+      }),
+    );
+    const correction = {
+      id: "11111111-1111-4111-8111-111111111111",
+      financial_account_id: account.id,
+      source_type: "standard_bank_pdf",
+      statement_label: "Statement 2026-03-01 to 2026-04-30",
+      source_filename: "later.pdf",
+      start_date: "2026-03-01",
+      end_date: "2026-04-30",
+      total_rows: 1,
+      imported_count: 0,
+      suppressed_count: 1,
+      skipped_count: 0,
+      possible_duplicate_count: 0,
+      exact_override_count: 0,
+      statement_override_count: 0,
+      is_hidden: false,
+      version: 2,
+      live_hidden_count: 0,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: "2026-05-02T00:00:00Z",
+      active_decisions: 2,
+      reconciliation: {
+        candidates: 2,
+        singles: 2,
+        ambiguous: 0,
+        pairs: 2,
+        pending: 0,
+        exact: 1,
+        confirmed: 1,
+      },
+    };
+    const user = userEvent.setup();
+    const { container } = render(
+      <ImportWorkspace
+        correction={correction}
+        accounts={[account]}
+        reviews={[]}
+        history={[]}
+        initialTab="new"
+        loadError={null}
+        nextCursor={null}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: "Correct previous decisions" })).toBeInTheDocument();
+    expect(screen.getByText(/2 active decisions on that supporting statement/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Upload the later Standard Bank PDF statement later\.pdf/),
+    ).toBeInTheDocument();
+    const accountSelect = screen.getByLabelText("Financial account") as HTMLSelectElement;
+    const formatSelect = screen.getByLabelText("Statement format") as HTMLSelectElement;
+    expect(accountSelect).toBeDisabled();
+    expect(formatSelect).toBeDisabled();
+    expect(formatSelect).toHaveValue("standard_bank_pdf");
+
+    fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, {
+      target: {
+        files: [new File(["%PDF-1.4"], "later.pdf", { type: "application/pdf" })],
+      },
+    });
+    await user.click(screen.getByRole("button", { name: "Inspect statement" }));
+    await waitFor(() => expect(inspectBodies).toHaveLength(1));
+    expect(inspectBodies[0]).toMatchObject({
+      financial_account_id: account.id,
+      source_kind: "standard_bank_pdf",
+      start_date: "2026-03-01",
+      end_date: "2026-04-30",
+    });
+    expect(inspectBodies[0]).not.toHaveProperty("correction");
+    const startInput = screen.getByLabelText("Statement start date") as HTMLInputElement;
+    const endInput = screen.getByLabelText("Statement end date") as HTMLInputElement;
+    expect(startInput).toHaveValue("2026-03-01");
+    expect(endInput).toHaveValue("2026-04-30");
+    expect(startInput).toHaveAttribute("readonly");
+    expect(endInput).toHaveAttribute("readonly");
+
+    await user.click(screen.getByRole("button", { name: "Prepare review" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/imports/review/correction-review"));
+    expect(prepareBodies).toHaveLength(1);
+    expect(prepareBodies[0]).toMatchObject({
+      financial_account_id: account.id,
+      source_kind: "standard_bank_pdf",
+      start_date: "2026-03-01",
+      end_date: "2026-04-30",
+      correction: { id: correction.id, version: 2 },
+    });
+  });
+
+  it("explains a stale correction upload without pretending activity changed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const mode = new URL(url, "http://localhost").searchParams.get("mode");
+        if (mode === "prepare") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: "review_stale" }), {
+              status: 409,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }
+        return jsonResponse({
+          ...inspectResult("1"),
+          detected_source_kind: "standard_bank_pdf",
+          mapping: {},
+        });
+      }),
+    );
+    const correction = {
+      id: "11111111-1111-4111-8111-111111111111",
+      financial_account_id: account.id,
+      source_type: "standard_bank_pdf",
+      statement_label: "Statement 2026-03-01 to 2026-04-30",
+      source_filename: "later.pdf",
+      start_date: "2026-03-01",
+      end_date: "2026-04-30",
+      total_rows: 1,
+      imported_count: 0,
+      suppressed_count: 1,
+      skipped_count: 0,
+      possible_duplicate_count: 0,
+      exact_override_count: 0,
+      statement_override_count: 0,
+      is_hidden: false,
+      version: 2,
+      live_hidden_count: 0,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: "2026-05-02T00:00:00Z",
+      active_decisions: 2,
+      reconciliation: {
+        candidates: 2,
+        singles: 2,
+        ambiguous: 0,
+        pairs: 2,
+        pending: 0,
+        exact: 1,
+        confirmed: 1,
+      },
+    };
+    const user = userEvent.setup();
+    const { container } = render(
+      <ImportWorkspace
+        correction={correction}
+        accounts={[account]}
+        reviews={[]}
+        history={[]}
+        initialTab="new"
+        loadError={null}
+        nextCursor={null}
+      />,
+    );
+    fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, {
+      target: {
+        files: [new File(["%PDF-1.4"], "other.pdf", { type: "application/pdf" })],
+      },
+    });
+    await user.click(screen.getByRole("button", { name: "Inspect statement" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Prepare review" })).toBeEnabled(),
+    );
+    await user.click(screen.getByRole("button", { name: "Prepare review" }));
+    expect(
+      await screen.findByText(/supporting statement or the uploaded file no longer matches/),
+    ).toBeInTheDocument();
+    expect(push).not.toHaveBeenCalled();
+  });
 });

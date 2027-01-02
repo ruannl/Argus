@@ -24,6 +24,7 @@ vi.mock("@/lib/server/import-actions", () => ({
   commitImportReviewAction: vi.fn(),
   patchImportReviewAction: vi.fn(),
   queryImportReviewAction: vi.fn(),
+  queryImportCandidatesAction: vi.fn(),
   refreshImportReviewAction: vi.fn(),
 }));
 
@@ -52,6 +53,7 @@ import {
   commitImportReviewAction,
   patchImportReviewAction,
   queryImportReviewAction,
+  queryImportCandidatesAction,
   refreshImportReviewAction,
 } from "@/lib/server/import-actions";
 import type { ImportActionResult } from "@/lib/server/import-actions";
@@ -296,6 +298,7 @@ describe("import review page", () => {
     vi.mocked(endSessionAction).mockReset();
     vi.mocked(patchImportReviewAction).mockReset();
     vi.mocked(queryImportReviewAction).mockReset();
+    vi.mocked(queryImportCandidatesAction).mockReset();
     vi.mocked(commitImportReviewAction).mockReset();
     vi.mocked(refreshImportReviewAction).mockReset();
     vi.mocked(abandonImportReviewAction).mockReset();
@@ -318,6 +321,826 @@ describe("import review page", () => {
       ok: true,
       value: { suggestion_exclusions: [], built_in_keywords: [] },
     });
+  });
+
+  it.each([true, false])(
+    "shows the first reporting month and sends only an explicit matching choice, PDF first: %s",
+    async (pdfFirst) => {
+      const user = userEvent.setup();
+      const reason = pdfFirst ? "existing_date_clue" : "incoming_date_clue";
+      const date = pdfFirst ? "2026-04-01" : "2026-03-31";
+      const incoming = {
+        ...rows[0],
+        description: pdfFirst ? "ARROW CAFE" : "ARROW CAFE 31/03",
+        transaction_date: pdfFirst ? "2026-03-31" : "2026-04-01",
+        amount: "-39.00",
+        reconciliation: {
+          total: 1,
+          action: null,
+          target: null,
+          previous: null,
+          correction: null,
+          pending: null,
+          reasons: [reason],
+        },
+      };
+      const ready = {
+        ...summary,
+        source_kind: pdfFirst ? "generic_csv" : "standard_bank_pdf",
+        invalid_unskipped_count: 0,
+        within_file_pending_count: 0,
+        reconciliation: {
+          candidates: 1,
+          singles: 1,
+          ambiguous: 0,
+          pairs: 1,
+          pending: 0,
+          exact: 1,
+          confirmed: 0,
+        },
+      };
+      vi.mocked(getImportReview).mockResolvedValue({
+        ok: true,
+        value: { summary: ready, page: { rows: [incoming], total: 1, page: 1, page_size: 50 } },
+      });
+      vi.mocked(queryImportCandidatesAction).mockResolvedValue({
+        ok: true,
+        candidates: {
+          row_id: incoming.row_id,
+          version: 3,
+          total: 1,
+          page: 1,
+          items: [
+            {
+              id: "target",
+              statement_id: "owner",
+              source: pdfFirst ? "standard_bank_pdf" : "generic_csv",
+              filename: null,
+              start_date: "2026-03-01",
+              end_date: "2026-04-30",
+              row: 5,
+              page: null,
+              date,
+              amount: "-39.00",
+              description: pdfFirst ? "ARROW CAFE 31/03" : "ARROW CAFE",
+              missing_primary: false,
+              hidden: false,
+              occupied: false,
+              reason,
+            },
+          ],
+        },
+      });
+      vi.mocked(patchImportReviewAction).mockResolvedValue({
+        ok: true,
+        message: "",
+        review: { ...ready, version: 4 },
+      });
+      vi.mocked(queryImportReviewAction).mockResolvedValue({
+        ok: true,
+        review: {
+          summary: {
+            ...ready,
+            version: 4,
+            reconciliation: { ...ready.reconciliation, pending: 1, confirmed: 1 },
+          },
+          page: { rows: [], total: 2, page: 1, page_size: 1 },
+        },
+      });
+      render(
+        await ReviewPage({
+          params: Promise.resolve({ id: summary.id }),
+          searchParams: Promise.resolve({}),
+        }),
+      );
+      expect(screen.getByRole("button", { name: "Commit import" })).toBeEnabled();
+      await user.click(
+        screen.getByRole("button", { name: /Show classification and details for row 1/ }),
+      );
+      await user.click(screen.getByRole("button", { name: "Compare saved purchases" }));
+      const panel = screen.getByRole("region", { name: "Compare row 1" });
+      expect(panel).toHaveTextContent(`Matching keeps ${date}`);
+      expect(panel).toHaveTextContent("ARROW CAFE 31/03");
+      expect(panel).toHaveTextContent("not a verified purchase date");
+      expect(within(panel).getByText("Dates differ by 1 day")).toBeInTheDocument();
+      expect(within(panel).getByText("Same amount")).toBeInTheDocument();
+      expect(within(panel).getByText("Description differs")).toBeInTheDocument();
+      expect(patchImportReviewAction).not.toHaveBeenCalled();
+      await user.click(within(panel).getByRole("button", { name: /Match saved row 5/ }));
+      expect(patchImportReviewAction).toHaveBeenCalledWith(
+        summary.id,
+        3,
+        [{ row_id: incoming.row_id, reconciliation_action: "match", match_target: "target" }],
+        undefined,
+      );
+      await waitFor(() => expect(queryImportReviewAction).toHaveBeenCalled());
+      expect(screen.getByRole("button", { name: "Commit import" })).toBeDisabled();
+      expect(screen.getByText(/1 decision outstanding/)).toHaveTextContent("1 exact repeat");
+      expect(screen.getByText(/1 confirmed match/)).toBeInTheDocument();
+    },
+  );
+
+  it.each([
+    ["changed", null, false, "Keep separate", "separate", false],
+    ["previous", "skip", false, "Keep separate", "separate", false],
+    ["exact correction", "skip", true, "Accept exact protection", "acknowledge_exact", false],
+    ["mixed correction", "skip", true, "Accept exact protection", "acknowledge_exact", true],
+  ] as const)(
+    "resolves the %s decision without opening a candidate page",
+    async (scenario, previous, exact, control, action, mixed) => {
+      const user = userEvent.setup();
+      const incoming = {
+        ...rows[0],
+        skip: exact,
+        override: false,
+        duplicate_state: exact ? "suppressed" : "none",
+        duplicate_reasons: [],
+        validation_codes: [],
+        reconciliation: {
+          total: 0,
+          action: null,
+          target: null,
+          pending: exact ? "correction_exact" : scenario,
+          previous,
+          correction: exact ? { id: "support", version: 1 } : null,
+          reasons: [],
+        },
+      };
+      const otherRows = mixed
+        ? [
+            {
+              ...incoming,
+              row_id: "still-pending",
+              source_row_number: 2,
+              description: "Another purchase",
+              skip: false,
+              duplicate_state: "none",
+              reconciliation: { ...incoming.reconciliation, pending: "changed", previous: null },
+            },
+          ]
+        : [];
+      const ready = {
+        ...summary,
+        total_rows: 1 + otherRows.length,
+        imported_count: !exact || mixed ? 1 : 0,
+        skipped_count: 0,
+        suppressed_count: exact ? 1 : 0,
+        within_file_pending_count: 0,
+        invalid_unskipped_count: 0,
+        reconciliation: {
+          candidates: 0,
+          singles: 0,
+          ambiguous: 0,
+          pairs: 0,
+          pending: 1 + otherRows.length,
+          exact: Number(exact),
+          confirmed: 0,
+        },
+      };
+      const resolved = {
+        ...ready,
+        version: 4,
+        reconciliation: { ...ready.reconciliation, pending: otherRows.length },
+      };
+      const resolvedRow = {
+        ...incoming,
+        reconciliation: {
+          ...incoming.reconciliation,
+          pending: null,
+          action: exact ? null : ("separate" as const),
+          acknowledged_exact: exact,
+        },
+      };
+      vi.mocked(getImportReview).mockResolvedValue({
+        ok: true,
+        value: {
+          summary: ready,
+          page: { rows: [incoming, ...otherRows], total: ready.total_rows, page: 1, page_size: 50 },
+        },
+      });
+      vi.mocked(patchImportReviewAction).mockResolvedValue({
+        ok: true,
+        message: "",
+        review: resolved,
+      });
+      vi.mocked(queryImportReviewAction).mockResolvedValue({
+        ok: true,
+        review: {
+          summary: resolved,
+          page: {
+            rows: [resolvedRow, ...otherRows],
+            total: ready.total_rows,
+            page: 1,
+            page_size: 50,
+          },
+        },
+      });
+      render(
+        await ReviewPage({
+          params: Promise.resolve({ id: summary.id }),
+          searchParams: Promise.resolve({}),
+        }),
+      );
+      expect(screen.getByRole("button", { name: "Commit import" })).toBeDisabled();
+      expect(
+        screen.getByText(new RegExp(`^Projected new purchases: ${ready.imported_count}\\.`)),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(new RegExp(`^${mixed ? "2 decisions" : "1 decision"} outstanding ·`)),
+      ).toHaveTextContent(`${Number(exact)} exact repeat`);
+      await user.click(
+        screen.getByRole("button", { name: /Show classification and details for row 1/ }),
+      );
+      const panel = screen.getByRole("region", { name: "Compare row 1" });
+      expect(
+        within(panel).queryByRole("button", { name: "Compare saved purchases" }),
+      ).not.toBeInTheDocument();
+      expect(within(panel).getByRole("button", { name: "Skip this purchase" })).toBeEnabled();
+      if (previous === "skip")
+        expect(panel).toHaveTextContent("An earlier upload skipped this row.");
+      await user.click(within(panel).getByRole("button", { name: control }));
+      expect(patchImportReviewAction).toHaveBeenCalledWith(
+        summary.id,
+        3,
+        [{ row_id: incoming.row_id, reconciliation_action: action }],
+        undefined,
+      );
+      expect(queryImportCandidatesAction).not.toHaveBeenCalled();
+      if (mixed) {
+        expect(await screen.findByText(/^1 decision outstanding ·/)).toBeInTheDocument();
+        expect(screen.getByText(/^Projected new purchases: 1\./)).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Commit import" })).toBeDisabled();
+      } else {
+        await waitFor(() =>
+          expect(screen.getByRole("button", { name: "Commit import" })).toBeEnabled(),
+        );
+      }
+    },
+  );
+
+  it("compares the old saved purchase and new row side by side with clear differences and outcomes", async () => {
+    const user = userEvent.setup();
+    const incoming = {
+      ...rows[0],
+      row_id: "compare-same-day",
+      source_row_number: 133,
+      transaction_date: "2026-10-01",
+      description: "FNBCC DCRE1626821 261001",
+      amount: "-12989.00",
+      reconciliation: {
+        total: 1,
+        action: null,
+        target: null,
+        previous: null,
+        correction: null,
+        pending: null,
+        reasons: ["same_day"],
+      },
+    };
+    const ready = {
+      ...summary,
+      source_kind: "generic_csv",
+      source_filename: "FNB_Platinum_Cheque_Account_2026-08-25_to_2026-12-31.csv",
+      start_date: "2026-08-25",
+      end_date: "2026-12-31",
+      invalid_unskipped_count: 0,
+      within_file_pending_count: 0,
+      total_rows: 1,
+      imported_count: 1,
+      suppressed_count: 0,
+      skipped_count: 0,
+      reconciliation: {
+        candidates: 1,
+        singles: 1,
+        ambiguous: 0,
+        pairs: 1,
+        pending: 0,
+        exact: 0,
+        confirmed: 0,
+      },
+    };
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: { summary: ready, page: { rows: [incoming], total: 1, page: 1, page_size: 50 } },
+    });
+    vi.mocked(queryImportCandidatesAction).mockResolvedValue({
+      ok: true,
+      candidates: {
+        row_id: incoming.row_id,
+        version: 3,
+        total: 1,
+        page: 1,
+        items: [
+          {
+            id: "saved-target",
+            statement_id: "saved-statement",
+            source: "fnb_cheque_pdf",
+            filename: "FNB_FUSION_PRIVATE_WEALTH_ACC_173.pdf",
+            start_date: "2026-09-11",
+            end_date: "2026-10-10",
+            row: 68,
+            page: 2,
+            date: "2026-10-01",
+            amount: "-12989.00",
+            description: "DebiCheck Internal D/O Fnbcc Dcre1626821",
+            missing_primary: false,
+            hidden: false,
+            occupied: false,
+            reason: "same_day",
+          },
+        ],
+      },
+    });
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: summary.id }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Show classification and details for row 1" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Compare saved purchases" }));
+    const panel = screen.getByRole("region", { name: "Compare row 133" });
+    expect(panel).toHaveTextContent("New CSV row");
+    expect(panel).toHaveTextContent("Saved PDF row 68");
+    expect(within(panel).getByText("Same date")).toBeInTheDocument();
+    expect(within(panel).getByText("Same amount")).toBeInTheDocument();
+    expect(within(panel).getByText("Description differs")).toBeInTheDocument();
+    expect(panel).toHaveTextContent("Same date and amount; the description text differs.");
+    expect(panel).toHaveTextContent("Matching keeps 2026-10-01 (reporting month 2026-10)");
+    expect(
+      within(panel).getByRole("button", {
+        name: "Confirm same purchase — Match saved row 68 · 2026-10-01",
+      }),
+    ).toBeEnabled();
+    expect(within(panel).getByRole("button", { name: "Keep separate" })).toBeEnabled();
+    expect(within(panel).getByRole("button", { name: "Skip this purchase" })).toBeEnabled();
+    expect(panel).toHaveTextContent("Keep separate:");
+    expect(panel).toHaveTextContent("keeping separate adds -12989.00 ZAR on 2026-10-01");
+    expect(panel).toHaveTextContent("Skip this purchase:");
+    expect(panel).toHaveTextContent("adds nothing; the incoming row is ignored");
+    expect(patchImportReviewAction).not.toHaveBeenCalled();
+  });
+
+  it("labels exact suppressions, skips, confirmations and advisory single-candidate defaults", async () => {
+    const user = userEvent.setup();
+    const make = (number: number, overrides: Record<string, unknown>) => ({
+      ...rows[0],
+      row_id: `compare-row-${number}`,
+      source_line: number + 10,
+      source_row_number: number,
+      transaction_date: "2026-05-05",
+      description: `SHOP ${number}`,
+      amount: "-5.00",
+      skip: false,
+      duplicate_state: "none",
+      duplicate_reasons: [],
+      ...overrides,
+    });
+    const compareRows = [
+      make(1, {
+        reconciliation: {
+          total: 1,
+          action: null,
+          target: null,
+          previous: null,
+          correction: null,
+          pending: null,
+          reasons: ["same_day"],
+        },
+      }),
+      make(2, {
+        reconciliation: {
+          total: 1,
+          action: "match",
+          target: "target-2",
+          previous: null,
+          correction: null,
+          pending: null,
+          reasons: ["same_day"],
+        },
+      }),
+      make(3, {
+        reconciliation: {
+          total: 1,
+          action: "separate",
+          target: null,
+          previous: null,
+          correction: null,
+          pending: null,
+          reasons: ["same_day"],
+        },
+      }),
+      make(4, {
+        skip: true,
+        reconciliation: {
+          total: 1,
+          action: "skip",
+          target: null,
+          previous: null,
+          correction: null,
+          pending: null,
+          reasons: ["same_day"],
+        },
+      }),
+      make(5, {
+        skip: true,
+        duplicate_state: "suppressed",
+        duplicate_reasons: ["existing_occurrence"],
+      }),
+    ];
+    const ready = {
+      ...summary,
+      invalid_unskipped_count: 0,
+      within_file_pending_count: 0,
+      total_rows: 5,
+      imported_count: 2,
+      suppressed_count: 2,
+      skipped_count: 1,
+      reconciliation: {
+        candidates: 3,
+        singles: 3,
+        ambiguous: 0,
+        pairs: 4,
+        pending: 0,
+        exact: 1,
+        confirmed: 1,
+      },
+    };
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: {
+        summary: ready,
+        page: { rows: compareRows, total: 5, page: 1, page_size: 50 },
+      },
+    });
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: summary.id }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Commit import" })).toBeEnabled();
+    expect(
+      screen.getByText(/3 candidate rows · 3 single choices · 0 ambiguous rows · 4 possible pairs/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/0 decisions outstanding/)).toHaveTextContent("1 exact repeat");
+    expect(screen.getByText(/0 decisions outstanding/)).toHaveTextContent("1 confirmed match");
+    expect(screen.getByText(/0 decisions outstanding/)).toHaveTextContent("1 skipped");
+    const body = screen.getAllByRole("row");
+    expect(within(body[1]).getByText("1 possible previous import match")).toBeInTheDocument();
+    expect(within(body[2]).getByText("Confirmed match")).toBeInTheDocument();
+    expect(within(body[3]).getByText("Kept separate")).toBeInTheDocument();
+    expect(within(body[4]).getByText("Skipped")).toBeInTheDocument();
+    expect(within(body[5]).getByText("Suppressed duplicate")).toBeInTheDocument();
+    expect(within(body[1]).queryByText(/Suppressed duplicate/)).toBeNull();
+    expect(patchImportReviewAction).not.toHaveBeenCalled();
+    await user.click(
+      await screen.findByRole("button", { name: "Show classification and details for row 1" }),
+    );
+    const collapsedPanel = screen.getByRole("region", { name: "Compare row 1" });
+    expect(collapsedPanel).toHaveTextContent("1 possible previous import match");
+    expect(
+      within(collapsedPanel).getByRole("button", { name: "Compare saved purchases" }),
+    ).toBeInTheDocument();
+    expect(within(collapsedPanel).queryByRole("button", { name: "Keep separate" })).toBeNull();
+    expect(within(collapsedPanel).queryByRole("button", { name: "Skip this purchase" })).toBeNull();
+  });
+
+  it("shows all-page blockers, pending-only rows and competition after one choice", async () => {
+    const user = userEvent.setup();
+    const single = {
+      ...rows[0],
+      row_id: "row-single",
+      source_row_number: 1,
+      transaction_date: "2026-04-02",
+      description: "OTHER SHOP",
+      amount: "-5.00",
+      reconciliation: {
+        total: 1,
+        action: null,
+        target: null,
+        previous: null,
+        correction: null,
+        pending: null,
+        reasons: ["same_day"],
+      },
+    };
+    const firstAmbiguous = {
+      ...rows[0],
+      row_id: "row-a",
+      source_row_number: 2,
+      transaction_date: "2026-04-03",
+      description: "BETA ONE",
+      amount: "-6.00",
+      reconciliation: {
+        total: 2,
+        action: null,
+        target: null,
+        previous: null,
+        correction: null,
+        pending: "ambiguous",
+        reasons: ["same_day"],
+      },
+    };
+    const claimedRow = {
+      ...firstAmbiguous,
+      row_id: "row-b",
+      source_row_number: 3,
+      description: "BETA TWO",
+      reconciliation: {
+        ...firstAmbiguous.reconciliation,
+        pending: "claimed",
+      },
+    };
+    const initialSummary = {
+      ...summary,
+      invalid_unskipped_count: 0,
+      within_file_pending_count: 0,
+      total_rows: 3,
+      imported_count: 3,
+      suppressed_count: 0,
+      skipped_count: 0,
+      reconciliation: {
+        candidates: 3,
+        singles: 1,
+        ambiguous: 2,
+        pairs: 5,
+        pending: 2,
+        exact: 0,
+        confirmed: 0,
+      },
+    };
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: {
+        summary: initialSummary,
+        page: { rows: [single], total: 3, page: 1, page_size: 1 },
+      },
+    });
+    vi.mocked(queryImportCandidatesAction).mockImplementation(async (_review, rowId) => ({
+      ok: true,
+      candidates: {
+        row_id: rowId,
+        version: 1,
+        total: 2,
+        page: 1,
+        items: [
+          {
+            id: "alpha-one",
+            statement_id: "owner",
+            source: "generic_csv",
+            filename: null,
+            start_date: "2026-03-01",
+            end_date: "2026-04-30",
+            row: 2,
+            page: null,
+            date: "2026-04-03",
+            amount: "-6.00",
+            description: "ALPHA ONE",
+            missing_primary: false,
+            hidden: false,
+            occupied: rowId === "row-b",
+            reason: "same_day",
+          },
+          {
+            id: "alpha-two",
+            statement_id: "owner",
+            source: "generic_csv",
+            filename: null,
+            start_date: "2026-03-01",
+            end_date: "2026-04-30",
+            row: 3,
+            page: null,
+            date: "2026-04-03",
+            amount: "-6.00",
+            description: "ALPHA TWO",
+            missing_primary: false,
+            hidden: false,
+            occupied: false,
+            reason: "same_day",
+          },
+        ],
+      },
+    }));
+    const afterChoiceSummary = {
+      ...initialSummary,
+      version: 4,
+      reconciliation: { ...initialSummary.reconciliation, pending: 1, confirmed: 1 },
+    };
+    vi.mocked(patchImportReviewAction).mockResolvedValue({
+      ok: true,
+      message: "",
+      review: afterChoiceSummary,
+    });
+    vi.mocked(queryImportReviewAction)
+      .mockResolvedValueOnce({
+        ok: true,
+        review: {
+          summary: initialSummary,
+          page: { rows: [firstAmbiguous], total: 2, page: 1, page_size: 1 },
+        },
+      })
+      .mockResolvedValue({
+        ok: true,
+        review: {
+          summary: afterChoiceSummary,
+          page: { rows: [claimedRow], total: 1, page: 1, page_size: 1 },
+        },
+      });
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: summary.id }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+    const commit = screen.getByRole("button", { name: "Commit import" });
+    expect(commit).toBeDisabled();
+    expect(
+      screen.getByText(/2 purchases still need a comparison decision across all pages/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("New if kept (projected)")).toBeInTheDocument();
+    expect(screen.getByText(/would be new if kept/)).toBeInTheDocument();
+    expect(screen.getByText(/not a saved inclusion/)).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Show outstanding decisions across all pages" }),
+    );
+    expect(queryImportReviewAction).toHaveBeenCalledWith(summary.id, {
+      page: 1,
+      page_size: 200,
+      pending_only: true,
+    });
+    expect(await screen.findByText("BETA ONE")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Show classification and details for row 1" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Compare saved purchases" }));
+    const firstPanel = screen.getByRole("region", { name: "Compare row 2" });
+    await user.click(within(firstPanel).getByRole("button", { name: /Match saved row 2/ }));
+    expect(patchImportReviewAction).toHaveBeenCalledWith(
+      summary.id,
+      3,
+      [{ row_id: "row-a", reconciliation_action: "match", match_target: "alpha-one" }],
+      undefined,
+    );
+    await waitFor(() => expect(screen.getByText("BETA TWO")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Commit import" })).toBeDisabled();
+    await user.click(
+      screen.getByRole("button", { name: "Show classification and details for row 1" }),
+    );
+    expect(screen.getByText(/claimed by or released from another row/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Compare saved purchases" }));
+    const panel = screen.getByRole("region", { name: "Compare row 3" });
+    expect(within(panel).getByRole("button", { name: "Already claimed" })).toBeDisabled();
+    expect(within(panel).getByRole("button", { name: /Match saved row 3/ })).toBeEnabled();
+    expect(within(panel).queryByRole("button", { name: /Match saved row 2/ })).toBeNull();
+    expect(panel).toHaveTextContent("Matching keeps 2026-04-03 (reporting month 2026-04)");
+  });
+
+  it("explains changed evidence, previous targets and correction context with keyboard activation", async () => {
+    const user = userEvent.setup();
+    const changedRow = {
+      ...rows[0],
+      row_id: "changed-row",
+      source_row_number: 1,
+      description: "ARROW CAFE 31/03",
+      transaction_date: "2026-04-01",
+      amount: "-39.00",
+      reconciliation: {
+        total: 1,
+        action: null,
+        target: null,
+        previous: "match",
+        previous_target: "previous-target",
+        previous_support: "support-id",
+        correction: { id: "support-id", version: 2 },
+        pending: "changed",
+        reasons: ["adjacent_text"],
+      },
+    };
+    const changedSummary = {
+      ...summary,
+      invalid_unskipped_count: 0,
+      within_file_pending_count: 0,
+      total_rows: 1,
+      imported_count: 1,
+      suppressed_count: 0,
+      skipped_count: 0,
+      reconciliation: {
+        candidates: 1,
+        singles: 1,
+        ambiguous: 0,
+        pairs: 1,
+        pending: 1,
+        exact: 0,
+        confirmed: 0,
+      },
+    };
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: {
+        summary: changedSummary,
+        page: { rows: [changedRow], total: 1, page: 1, page_size: 50 },
+      },
+    });
+    vi.mocked(queryImportCandidatesAction).mockResolvedValue({
+      ok: true,
+      candidates: {
+        row_id: "changed-row",
+        version: 3,
+        total: 1,
+        page: 1,
+        items: [
+          {
+            id: "previous-target",
+            statement_id: "owner",
+            source: "standard_bank_pdf",
+            filename: "earlier.pdf",
+            start_date: "2026-03-01",
+            end_date: "2026-04-30",
+            row: 4,
+            page: 2,
+            date: "2026-03-31",
+            amount: "-39.00",
+            description: "ARROW CAFE 31/03",
+            missing_primary: true,
+            hidden: true,
+            occupied: false,
+            reason: "incoming_date_clue",
+          },
+        ],
+      },
+    });
+    vi.mocked(patchImportReviewAction).mockResolvedValue({
+      ok: true,
+      message: "",
+      review: {
+        ...changedSummary,
+        version: 4,
+        reconciliation: { ...changedSummary.reconciliation, pending: 0, confirmed: 1 },
+      },
+    });
+    vi.mocked(queryImportReviewAction).mockResolvedValue({
+      ok: true,
+      review: {
+        summary: {
+          ...changedSummary,
+          version: 4,
+          reconciliation: { ...changedSummary.reconciliation, pending: 0, confirmed: 1 },
+        },
+        page: { rows: [], total: 0, page: 1, page_size: 50 },
+      },
+    });
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: summary.id }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+    expect(screen.getByText(/Correction review/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Commit import" })).toBeDisabled();
+    await user.click(
+      screen.getByRole("button", { name: "Show classification and details for row 1" }),
+    );
+    const panel = screen.getByRole("region", { name: "Compare row 1" });
+    expect(
+      screen.getByText(/The available saved purchases or their details changed/),
+    ).toBeInTheDocument();
+    expect(panel).toHaveTextContent("An earlier upload confirmed this row as a match");
+    expect(
+      within(panel).getByRole("link", { name: "Earlier supporting statement" }),
+    ).toHaveAttribute("href", "/imports/support-id");
+    expect(panel).toHaveTextContent("No choice was copied");
+    const compare = within(panel).getByRole("button", { name: "Compare saved purchases" });
+    compare.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(queryImportCandidatesAction).toHaveBeenCalledWith(summary.id, "changed-row", 3, 1),
+    );
+    expect(panel).toHaveTextContent("Previously matched to this saved purchase.");
+    expect(panel).toHaveTextContent("(primary description unavailable)");
+    expect(panel).toHaveTextContent("hidden");
+    expect(panel).toHaveTextContent("reporting month 2026-03");
+    expect(panel).toHaveTextContent("This is a clue, not a verified purchase date.");
+    const matchButton = within(panel).getByRole("button", { name: /Match saved row 4/ });
+    expect(matchButton).toBeEnabled();
+    matchButton.focus();
+    await user.keyboard(" ");
+    await waitFor(() =>
+      expect(patchImportReviewAction).toHaveBeenCalledWith(
+        summary.id,
+        3,
+        [
+          {
+            row_id: "changed-row",
+            reconciliation_action: "match",
+            match_target: "previous-target",
+          },
+        ],
+        undefined,
+      ),
+    );
   });
 
   it("renders compact rows with classification controls in expanded details", async () => {
@@ -1024,8 +1847,12 @@ describe("import review page", () => {
       }),
     );
 
+    const activeRow = screen.getAllByText("Woolworths groceries")[0].closest("tr") as HTMLElement;
     const invalidRow = screen.getAllByText("Broken amount")[0].closest("tr") as HTMLElement;
     const suppressedRow = screen.getAllByText("Existing coffee")[0].closest("tr") as HTMLElement;
+    expect(activeRow).not.toHaveClass("finance-review-row-skipped");
+    expect(invalidRow).toHaveClass("finance-review-row-skipped");
+    expect(suppressedRow).toHaveClass("finance-review-row-skipped");
     expect(within(invalidRow).getByRole("checkbox", { name: "Skip row 2" })).toBeChecked();
     expect(within(suppressedRow).getByRole("checkbox", { name: "Skip row 3" })).toBeChecked();
 
@@ -1039,6 +1866,8 @@ describe("import review page", () => {
         undefined,
       ),
     );
+    expect(suppressedRow).not.toHaveClass("finance-review-row-skipped");
+    expect(invalidRow).toHaveClass("finance-review-row-skipped");
   });
 
   it("does not block commit for a skipped pending repeat row", async () => {
@@ -1123,6 +1952,7 @@ describe("import review page", () => {
       false,
       false,
       false,
+      false,
     );
     expect(screen.getByRole("checkbox", { name: /Possible duplicates only/ })).toBeChecked();
   });
@@ -1150,6 +1980,7 @@ describe("import review page", () => {
       true,
       false,
       false,
+      false,
     );
     expect(screen.getByRole("checkbox", { name: "No tags only" })).toBeChecked();
   });
@@ -1169,7 +2000,7 @@ describe("import review page", () => {
     render(
       await ReviewPage({
         params: Promise.resolve({ id: "review-id" }),
-        searchParams: Promise.resolve({ untagged: "true" }),
+        searchParams: Promise.resolve({ untagged: "true", comparison: "exclude" }),
       }),
     );
 
@@ -1181,6 +2012,7 @@ describe("import review page", () => {
       page_size: 200,
       sort_direction: "asc",
       untagged: true,
+      comparison: "exclude",
       description: "Spar",
     });
     await waitFor(() => expect(screen.getAllByText("Spar Menlyn").length).toBeGreaterThan(0));
@@ -1197,6 +2029,7 @@ describe("import review page", () => {
       true,
       false,
       false,
+      true,
     );
   });
 
@@ -1448,6 +2281,7 @@ describe("import review page", () => {
       false,
       false,
       false,
+      false,
     );
     expect(screen.getByLabelText("Rows per page")).toHaveValue("25");
   });
@@ -1471,6 +2305,7 @@ describe("import review page", () => {
       1,
       200,
       "asc",
+      false,
       false,
       false,
       false,
@@ -1501,6 +2336,7 @@ describe("import review page", () => {
       1,
       200,
       "asc",
+      false,
       false,
       false,
       false,
@@ -1551,6 +2387,7 @@ describe("import review page", () => {
       false,
       true,
       false,
+      false,
     );
     expect(screen.getByRole("checkbox", { name: "Repeats in file only" })).toBeChecked();
   });
@@ -1578,8 +2415,87 @@ describe("import review page", () => {
       false,
       false,
       true,
+      false,
     );
     expect(screen.getByRole("checkbox", { name: "Exclude duplicates" })).toBeChecked();
+  });
+
+  it("excludes possible previous import matches when the filter is enabled", async () => {
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: { summary, page: { rows: [rows[0]], total: 1, page: 1, page_size: 50 } },
+    });
+
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({ comparison: "exclude" }),
+      }),
+    );
+
+    expect(getImportReview).toHaveBeenCalledWith(
+      "backend-token",
+      "review-id",
+      1,
+      200,
+      "asc",
+      false,
+      false,
+      false,
+      false,
+      true,
+    );
+    expect(
+      screen.getByRole("checkbox", { name: "Hide rows with possible previous import matches" }),
+    ).toBeChecked();
+  });
+
+  it("changes only the URL when hiding or showing comparisons, even with decisions off page", async () => {
+    const user = userEvent.setup();
+    testRouter.push.mockReset();
+    const largeSummary = {
+      ...summary,
+      total_rows: 203,
+      skipped_count: 0,
+      reconciliation: {
+        candidates: 202,
+        singles: 202,
+        ambiguous: 0,
+        pairs: 202,
+        pending: 0,
+        exact: 0,
+        confirmed: 1,
+      },
+    };
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: { summary: largeSummary, page: { rows, total: 203, page: 1, page_size: 50 } },
+    });
+
+    const view = render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    await user.click(
+      screen.getByRole("checkbox", { name: "Hide rows with possible previous import matches" }),
+    );
+
+    expect(testRouter.push.mock.calls[0][0]).toContain("comparison=exclude");
+    view.unmount();
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({ comparison: "exclude" }),
+      }),
+    );
+    await user.click(
+      screen.getByRole("checkbox", { name: "Hide rows with possible previous import matches" }),
+    );
+    expect(testRouter.push.mock.calls[1][0]).not.toContain("comparison=");
+    expect(patchImportReviewAction).not.toHaveBeenCalled();
   });
 
   it("wires repeat and exclusion filters into the review URL", async () => {
@@ -1631,6 +2547,7 @@ describe("import review page", () => {
       false,
       false,
       false,
+      false,
     );
     expect(screen.getByLabelText("Sort by date")).toHaveValue("desc");
   });
@@ -1654,6 +2571,7 @@ describe("import review page", () => {
       1,
       200,
       "asc",
+      false,
       false,
       false,
       false,
@@ -3552,6 +4470,35 @@ describe("import review page", () => {
     );
     expect(screen.getByLabelText("Category for row 1")).toBeDisabled();
     expect(refreshImportReviewAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("explains how to recover when an outdated correction cannot be refreshed", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getImportReview).mockResolvedValue({
+      ok: true,
+      value: {
+        summary: { ...summary, needs_refresh: true },
+        page: { rows, total: 4, page: 1, page_size: 50 },
+      },
+    });
+    vi.mocked(refreshImportReviewAction).mockResolvedValue({
+      ok: false,
+      errorKind: "review_stale",
+      message: "This review is out of date.",
+    });
+    render(
+      await ReviewPage({
+        params: Promise.resolve({ id: "review-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: "Refresh duplicates" }));
+    expect(
+      await screen.findByText(/start from the later supporting statement if it is still available/),
+    ).toHaveTextContent("Saved activity is unchanged.");
+    expect(screen.getByRole("button", { name: "Commit import" })).toBeDisabled();
+    expect(refreshImportReviewAction).toHaveBeenCalledTimes(1);
+    expect(commitImportReviewAction).not.toHaveBeenCalled();
   });
 
   it("keeps a page read-only when its response is older than a confirmed save", async () => {

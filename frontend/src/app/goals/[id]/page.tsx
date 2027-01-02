@@ -9,6 +9,7 @@ import { auth } from "@/auth";
 import AppShell from "@/components/app-shell";
 import WorkspaceExpired from "@/components/workspace-expired";
 import AccountReadUnavailable from "@/app/transactions/account-read-unavailable";
+import { PRODUCT_NAME } from "@/lib/brand";
 import { getCurrentAccount, getGoal, listGoalEntries } from "@/lib/server/backend-client";
 import type { CurrentAccount } from "@/lib/server/backend-client";
 import { goalDetailHref } from "@/lib/goal-return";
@@ -104,7 +105,7 @@ export default async function GoalDetailPage({
       <AppShell
         account={account}
         activeNav="goals"
-        description="A goal records your own statements. Argus does not move or verify money."
+        description={`A goal records your own statements. ${PRODUCT_NAME} does not move or verify money.`}
         title={goalResult.value.name}
       >
         <GoalDetail

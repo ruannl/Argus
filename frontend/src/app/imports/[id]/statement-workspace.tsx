@@ -10,6 +10,14 @@ import {
 } from "@/lib/server/import-actions";
 import type { ImportActionResult } from "@/lib/server/import-actions";
 import type { ImportStatementDetail } from "@/lib/server/backend-client";
+import { importSourceKindLabel } from "@/lib/import-review-view";
+
+function decisionLabel(decision: string): string {
+  if (decision === "match") return "Confirmed match";
+  if (decision === "separate") return "Kept separate as a new purchase";
+  if (decision === "skip") return "Skipped";
+  return "Recorded decision";
+}
 
 type StatementWorkspaceProps = {
   detail: ImportStatementDetail;
@@ -66,8 +74,8 @@ export default function StatementWorkspace({ detail }: StatementWorkspaceProps) 
               {summary.statement_label}
             </h2>
             <p className="mt-2 text-sm text-muted">
-              {summary.start_date} to {summary.end_date} · {summary.source_type} · version{" "}
-              {summary.version}
+              {summary.start_date} to {summary.end_date} ·{" "}
+              {importSourceKindLabel(summary.source_type)} · version {summary.version}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -87,7 +95,10 @@ export default function StatementWorkspace({ detail }: StatementWorkspaceProps) 
           {[
             ["Total rows", summary.total_rows],
             ["Imported", summary.imported_count],
-            ["Suppressed", summary.suppressed_count],
+            [
+              summary.reconciliation ? "Already represented" : "Suppressed",
+              summary.suppressed_count,
+            ],
             ["Skipped", summary.skipped_count],
             ["Possible duplicates", summary.possible_duplicate_count],
             ["Exact overrides", summary.exact_override_count],
@@ -104,6 +115,73 @@ export default function StatementWorkspace({ detail }: StatementWorkspaceProps) 
             </div>
           ))}
         </dl>
+        {summary.reconciliation && (
+          <section className="mt-4 space-y-2 text-sm">
+            <h2 className="font-bold">Import-time counts (historical)</h2>
+            <p>
+              {summary.reconciliation.exact} exact repeat
+              {summary.reconciliation.exact === 1 ? "" : "s"} · {summary.reconciliation.confirmed}{" "}
+              confirmed match
+              {summary.reconciliation.confirmed === 1 ? "" : "es"} · {summary.reconciliation.pairs}{" "}
+              comparison pair
+              {summary.reconciliation.pairs === 1 ? "" : "s"} recorded at import.
+            </p>
+            <h2 className="font-bold">
+              Current active evidence: {summary.active_decisions} decision
+              {summary.active_decisions === 1 ? "" : "s"}
+            </h2>
+            <p>
+              These are this statement’s current comparison decisions, separate from its owned rows
+              and deletion counts. Hiding or deleting this supporting statement does not delete the
+              purchases it matched.
+            </p>
+            {detail.evidence?.map((item) => (
+              <p key={item.slot}>
+                <span className="font-semibold">{decisionLabel(item.decision)}</span> · evidence{" "}
+                {item.slot}
+                {item.supporting_date ? ` · incoming date ${item.supporting_date}` : ""}
+                {item.owner && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <Link className="underline" href={`/imports/${item.owner}`}>
+                      counted on {item.counted_date} in the original statement
+                    </Link>
+                  </>
+                )}
+              </p>
+            ))}
+            {(detail.evidence_page ?? 1) > 1 && (
+              <Link
+                className="underline"
+                href={`/imports/${summary.id}?page=${detail.page}&evidence_page=${detail.evidence_page! - 1}`}
+              >
+                Previous decisions
+              </Link>
+            )}
+            {(detail.evidence_page ?? 1) * 20 < (summary.active_decisions ?? 0) && (
+              <Link
+                className="underline"
+                href={`/imports/${summary.id}?page=${detail.page}&evidence_page=${(detail.evidence_page ?? 1) + 1}`}
+              >
+                Next decisions
+              </Link>
+            )}
+            {!!summary.active_decisions && (
+              <p>
+                To correct these decisions, upload the later{" "}
+                {importSourceKindLabel(summary.source_type)} statement for {summary.start_date} to{" "}
+                {summary.end_date} — not the first file — through the ordinary upload and review
+                flow. We do not retain uploads, so without that later file existing activity stays
+                unchanged. Correction replaces this statement’s active decisions and leaves existing
+                purchases with their original statement.{" "}
+                <Link className="font-semibold underline" href={`/imports?correct=${summary.id}`}>
+                  Correct decisions
+                </Link>
+              </p>
+            )}
+          </section>
+        )}
 
         {message ? (
           <p
@@ -237,8 +315,8 @@ export default function StatementWorkspace({ detail }: StatementWorkspaceProps) 
         </div>
         {detail.rows.length === 0 ? (
           <p className="rounded-2xl border border-line bg-surface p-4 text-sm text-muted">
-            This statement created no new transactions. Its rows were suppressed as existing
-            occurrences.
+            This statement created no new transactions. Its incoming rows were already represented
+            by earlier purchases or explicitly skipped.
           </p>
         ) : (
           detail.rows.map((row) => (
@@ -299,7 +377,9 @@ export default function StatementWorkspace({ detail }: StatementWorkspaceProps) 
                 ? "rounded-full bg-ink px-3 py-1.5 text-xs font-bold text-page"
                 : "rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink"
             }
-            href={`/imports/${summary.id}?page=${pageNumber}`}
+            href={`/imports/${summary.id}?page=${pageNumber}${
+              (detail.evidence_page ?? 1) > 1 ? `&evidence_page=${detail.evidence_page}` : ""
+            }`}
             key={pageNumber}
           >
             {pageNumber}

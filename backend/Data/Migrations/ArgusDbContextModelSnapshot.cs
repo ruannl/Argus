@@ -772,6 +772,10 @@ namespace argus.Server.Data.Migrations
                         .HasColumnType("jsonb")
                         .HasColumnName("raw_values");
 
+                    b.Property<JsonDocument>("ReconciliationState")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("reconciliation_state");
+
                     b.Property<Guid?>("ReplaceTransactionId")
                         .HasColumnType("uuid")
                         .HasColumnName("replace_transaction_id");
@@ -1334,6 +1338,10 @@ namespace argus.Server.Data.Migrations
                         .HasDefaultValue(0)
                         .HasColumnName("possible_duplicate_count");
 
+                    b.Property<JsonDocument>("ReconciliationCounts")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("reconciliation_counts");
+
                     b.Property<int>("SkippedCount")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
@@ -1417,6 +1425,59 @@ namespace argus.Server.Data.Migrations
                             t.HasCheckConstraint("statement_imports_fingerprint_occurrence_check", "fingerprint_occurrence > 0");
 
                             t.HasCheckConstraint("statement_imports_version_check", "version > 0");
+                        });
+                });
+
+            modelBuilder.Entity("argus.Server.Data.Entities.StatementReconciliation", b =>
+                {
+                    b.Property<Guid>("CustomerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("customer_id");
+
+                    b.Property<Guid>("SupportingImportId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("supporting_import_id");
+
+                    b.Property<int>("SourceSlot")
+                        .HasColumnType("integer")
+                        .HasColumnName("source_slot");
+
+                    b.Property<string>("Decision")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("decision");
+
+                    b.Property<Guid>("FinancialAccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("financial_account_id");
+
+                    b.Property<DateOnly?>("SupportingDate")
+                        .HasColumnType("date")
+                        .HasColumnName("supporting_date");
+
+                    b.Property<Guid?>("TargetTransactionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("target_transaction_id");
+
+                    b.HasKey("CustomerId", "SupportingImportId", "SourceSlot")
+                        .HasName("statement_reconciliations_pkey");
+
+                    b.HasIndex("CustomerId", "FinancialAccountId", "TargetTransactionId")
+                        .HasDatabaseName("reconciliation_reverse");
+
+                    b.HasIndex("CustomerId", "SupportingImportId", "TargetTransactionId")
+                        .IsUnique()
+                        .HasDatabaseName("reconciliation_target_once");
+
+                    b.ToTable("statement_reconciliations", null, t =>
+                        {
+                            t.HasCheckConstraint("reconciliation_date", "(decision = 'match') = (supporting_date IS NOT NULL)");
+
+                            t.HasCheckConstraint("reconciliation_kind", "decision IN ('match', 'separate', 'skip')");
+
+                            t.HasCheckConstraint("reconciliation_slot_positive", "source_slot > 0");
+
+                            t.HasCheckConstraint("reconciliation_target", "(decision = 'match') = (target_transaction_id IS NOT NULL)");
                         });
                 });
 
@@ -1551,6 +1612,9 @@ namespace argus.Server.Data.Migrations
 
                     b.HasAlternateKey("CustomerId", "Id")
                         .HasName("transactions_customer_id_key");
+
+                    b.HasAlternateKey("CustomerId", "FinancialAccountId", "Id")
+                        .HasName("transactions_customer_account_id_key");
 
                     b.HasAlternateKey("CustomerId", "StatementImportId", "SourceRowNumber")
                         .HasName("transactions_statement_row_key");
@@ -2062,6 +2126,24 @@ namespace argus.Server.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("statement_imports_customer_id_financial_account_id_fkey");
+                });
+
+            modelBuilder.Entity("argus.Server.Data.Entities.StatementReconciliation", b =>
+                {
+                    b.HasOne("argus.Server.Data.Entities.StatementImport", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId", "FinancialAccountId", "SupportingImportId")
+                        .HasPrincipalKey("CustomerId", "FinancialAccountId", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("reconciliation_support_fk");
+
+                    b.HasOne("argus.Server.Data.Entities.Transaction", null)
+                        .WithMany()
+                        .HasForeignKey("CustomerId", "FinancialAccountId", "TargetTransactionId")
+                        .HasPrincipalKey("CustomerId", "FinancialAccountId", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .HasConstraintName("reconciliation_target_fk");
                 });
 
             modelBuilder.Entity("argus.Server.Data.Entities.Transaction", b =>

@@ -3,7 +3,7 @@ using System.Text;
 namespace argus.Server.Data;
 
 /// <summary>
-/// Installs the current isolation contract after the baseline creates its
+/// Installs the frozen first isolation contract after the baseline creates its
 /// dependencies. No data is converted and no policy or function is replaced.
 /// </summary>
 internal static class BaselineIsolationSql
@@ -47,7 +47,7 @@ internal static class BaselineIsolationSql
             sql.AppendLine($"GRANT EXECUTE ON FUNCTION {signature} TO {owner}, {runtime};");
         }
 
-        foreach (string table in DatabaseIsolationContract.ProtectedTables)
+        foreach (string table in DatabaseIsolationContract.InitialProtectedTables)
         {
             sql.AppendLine($"""
                 ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
@@ -62,7 +62,7 @@ internal static class BaselineIsolationSql
         }
 
         foreach (IGrouping<(string Table, string Privilege, bool Columns), (string Table, string? Column, string Privilege)> grant in
-                 DatabaseIsolationContract.RuntimeGrants().GroupBy(item => (item.Table, item.Privilege, item.Column is not null)))
+                 DatabaseIsolationContract.RuntimeGrants(initial: true).GroupBy(item => (item.Table, item.Privilege, item.Column is not null)))
         {
             string columns = grant.Key.Columns ? $" ({string.Join(", ", grant.Select(item => item.Column))})" : "";
             sql.AppendLine($"""GRANT {grant.Key.Privilege}{columns} ON TABLE "{grant.Key.Table}" TO {runtime};""");

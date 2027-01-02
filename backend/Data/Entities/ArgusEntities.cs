@@ -105,8 +105,20 @@ public sealed class MerchantAlias
     public DateTime UpdatedAt { get; set; }
 }
 
+public sealed class StatementReconciliation
+{
+    public Guid CustomerId { get; set; }
+    public Guid FinancialAccountId { get; set; }
+    public Guid SupportingImportId { get; set; }
+    public int SourceSlot { get; set; }
+    public required string Decision { get; set; }
+    public Guid? TargetTransactionId { get; set; }
+    public DateOnly? SupportingDate { get; set; }
+}
+
 public sealed class StatementImport
 {
+    public JsonDocument? ReconciliationCounts { get; set; }
     public Guid Id { get; set; }
     public Guid CustomerId { get; set; }
     public Guid FinancialAccountId { get; set; }
@@ -209,6 +221,7 @@ public sealed class ImportReview
 
 public sealed class ImportReviewRow
 {
+    public JsonDocument? ReconciliationState { get; set; }
     public Guid RowId { get; set; }
     public Guid ReviewId { get; set; }
     public Guid CustomerId { get; set; }

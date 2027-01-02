@@ -42,11 +42,23 @@ public sealed partial class PersistenceModelTests
                 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
                 """);
             string owner = DatabaseRoleFixture.MigrationSchemaUrl(referenceUrl, "public");
-            await new InitializationCoordinator(owner, NoopInitializationFaultInjector.Instance).InitializeAsync();
+            // The historical comparator deliberately captures only migration one.
+            // The ordinary test always exercises the complete production coordinator.
+            if (!string.IsNullOrEmpty(capture))
+            {
+                await using InitializationLease lease = await InitializationLease.AcquireAsync(owner, NoopInitializationFaultInjector.Instance, CancellationToken.None);
+                Assert.False(await BaselineTargetAdmission.ClassifyAsync(lease.Context, "public", MigrationCatalog.EfIds, DatabaseIdentity.Maintenance, true, CancellationToken.None));
+                await lease.Context.Database.MigrateAsync(MigrationCatalog.InitialBaselineId);
+                await SchemaValidator.ValidateBaselineCatalogAsync(lease.Context, CancellationToken.None, initial: true);
+            }
+            else
+            {
+                await new InitializationCoordinator(owner, NoopInitializationFaultInjector.Instance).InitializeAsync();
+            }
             await using (ArgusDbContext context = new(PersistenceOptions.Build(owner)))
             {
                 Assert.Equal(MigrationCatalog.EfIds, context.Database.GetMigrations());
-                Assert.Equal(MigrationCatalog.EfIds, await context.Database.GetAppliedMigrationsAsync());
+                Assert.Equal(string.IsNullOrEmpty(capture) ? MigrationCatalog.EfIds : [MigrationCatalog.InitialBaselineId], await context.Database.GetAppliedMigrationsAsync());
             }
             IReadOnlyList<string> before = await ReadStartingDataAsync(reference);
             Assert.Contains("count|customers|0", before);

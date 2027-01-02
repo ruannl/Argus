@@ -194,11 +194,17 @@ the ordinary Category controls usable.
 ## Statement coverage
 
 Coverage is the union of committed, non-hidden `statement_imports.start_date`
-to `end_date` intervals for the selected account or all accounts. It is
-independent of category/tag filters and individual child hide flags. The report
-names uncovered inclusive intervals and pages them; a covered empty bin may
-truthfully show zero recorded transactions, while an uncovered bin shows any
-imported value with an `uncovered` label and does not imply zero spending.
+to `end_date` intervals for the selected account or all accounts. The later
+statement can contribute coverage even if all its rows are already represented
+and it owns no transactions. Hiding or deleting that statement removes its
+coverage contribution without changing purchases owned by the earlier
+statement. Coverage remains independent of category/tag filters and individual
+child hide flags. The report names uncovered inclusive intervals and pages
+them; a covered empty bin may truthfully show zero recorded transactions, while
+an uncovered bin shows any imported value with an `uncovered` label and does not
+imply zero spending. Cross-format reconciliation decisions do not change report
+predicates, transaction dates, categories, tags, visibility or totals; a
+confirmed copy adds no second transaction or amount.
 
 ## HTTP surface and errors
 

@@ -334,6 +334,9 @@ and deliberately make the decision again. There is no automatic retry.
 | Review lifetime                       | 24 hours absolute                                 |
 | Abandoned/Expired header retention    | 30 days                                           |
 | JSON review mutation body             | 256 KiB; at most 200 row decisions per request    |
+| Reconciliation candidate page          | 5 candidates; page 1–4000                         |
+| Reconciliation comparison work        | 20,000 existing candidates; 250,000 comparisons   |
+| Active evidence page                  | 20 decisions per page; evidence_page 1–1000       |
 
 A request that exceeds a bound fails with a fixed safe error and no partial
 finance records. Parser exhaustion is a safe failure, not silent truncation of
@@ -352,10 +355,12 @@ Previous imports list for the matching owned account and format.
 
 Logs, audit events, URLs, and error response bodies never contain transaction
 descriptions, amounts, statement contents, user-defined category or tag names,
-source filenames, or preambles. Authorized inspect, review, and statement responses do
-contain the mapped descriptions and amounts the customer is reviewing; that is
-the product content, not an error or log surface. Audit entries use generated identifiers and counts
-only. The selected file basename is shown on the active Imports page and sent
+source filenames, or preambles. Authorized inspect, review, candidate query and
+statement responses do contain the mapped descriptions and amounts the customer
+is reviewing or comparing; that is the product content, not an error or log
+surface. Candidate details are released only by the authorized, review-version
+keyed candidate query; compact stored review state keeps IDs and reason codes.
+Audit entries use generated identifiers and counts only. The selected file basename is shown on the active Imports page and sent
 as optional `source_filename` metadata with both inspect and prepare requests
 (never as the multipart filename, which stays `statement.bin`). Inspect parses
 request-locally and persists nothing; prepare strips path components, validates
@@ -371,17 +376,33 @@ or duplicate identity.
    rows. It persists nothing.
 2. **Prepare** re-sends the file with confirmed ZAR, coverage dates, and
    mapping. It creates a `Prepared` review with a version, summary hash,
-   duplicate snapshot, and 24-hour expiry. No transactions exist yet.
+   duplicate snapshot, reconciliation candidate evidence and 24-hour expiry.
+   Optional `correction` binds a re-upload to a live supporting statement and
+   its version; wrong, stale, missing or mismatched account/profile/date/
+   fingerprint sources fail closed with `409 review_stale` and no review is
+   created. No transactions exist yet.
 3. **Review** reads the durable rows, oldest transaction date first by default.
    The review table and statement detail request the backend's maximum page
    size of 200 rows by default; the review still offers 25, 50, 100, 150 or
    200 rows per page. The list can be narrowed to repeats in file, possible
    duplicates, rows excluding duplicates (suppressed exact duplicates, overrides, within-file
-   repeats and near matches), or untagged rows; these filters combine with the
-   date order. It can also be narrowed by a case-insensitive literal substring
+   repeats and near matches), rows excluding possible previous import matches
+   (`comparison=exclude`, which removes any row with reconciliation comparison
+   edges), or untagged rows; these filters combine with the
+   date order. “Hide rows with possible previous import matches” only changes
+   which rows appear on screen. It does not skip rows, change any saved choice,
+   or remove a blocker on another page. It can also be narrowed by a
+   case-insensitive literal substring
    of the description through a private POST query; the filter text never
    enters URLs, logs, browser storage or telemetry, and clears when the review
-   view reloads. Invalid rows must be skipped. Repeated identical rows
+   view reloads. The same private query supports pending-only filtering across
+   all pages and a bounded row-specific candidate page keyed to the expected
+   review version. Cross-format offers are shown side by side with source,
+   occurrence, date, amount, description/missing-primary indication, reason,
+   hidden state and reporting-date preview; date clues are explained in plain
+   language as clues, not verified purchase dates. Pending decisions block
+   commit across all pages and show a conditional `new if kept` projection.
+   Invalid rows must be skipped. Repeated identical rows
    require a keep-all, skip-all, or per-row decision. A row
    that matches an existing occurrence is suppressed unless explicitly
    overridden. Tag suggestions are unselected and combine the customer's
@@ -413,20 +434,29 @@ or duplicate identity.
    selection before commit. A deliberate review decision is confirmed at
    commit; an untouched suggestion stays unconfirmed and can be changed or
    deferred in Transactions after import.
-4. **Refresh** recomputes duplicate state under the account lock. It preserves
-   skips and selected tag IDs, but resets overrides and group decisions that
-   depend on changed duplicate state; the customer must renew confirmation.
+4. **Refresh** recomputes duplicate and comparison evidence under the account
+   lock. It preserves explicit reconciliation choices, skips and selected tag
+   IDs when their evidence and effect are unchanged, but resets overrides,
+   group decisions and changed reconciliation choices that depend on changed
+   evidence; the customer must renew confirmation and review any new competing
+   candidate. Legacy reviews lacking reconciliation state refresh without
+   forced per-row decisions and without guessing prior targets.
 5. **Commit** atomically creates the statement, included transactions, tag
-   links, reconciled counts, account version bump, and a receipt, then purges
-   the review payload. The transaction categories are the customer's deliberate
+   links, reconciled counts, active comparison evidence (and retires a
+   correction's previous support decisions under its version), account version
+   bump, and a receipt, then purges the review payload. It recomputes the full
+   eligible comparison graph under locks and refuses stale evidence, unresolved
+   ambiguity, shared-target reuse, invalid combinations or a stale correction
+   source before effects. The transaction categories are the customer's deliberate
    review decisions or, for untouched rows, the stored suggestion with
    `category_confirmed = FALSE`. A new review is required for any later source
    change. The browser freezes the exact commit attempt before sending it; that
    attempt is the only basis for recovery after a lost reply.
-6. **Abandon or expiry** purges the review rows and configuration and retains
-   only a minimal terminal header for 30 days. Neither action can undo a
-   committed import. Expiry cleanup locks the review header before deleting its
-   child rows, matching the commit/edit lock order.
+6. **Abandon or expiry** purges the review rows and configuration (including
+   temporary reconciliation state) and retains only a minimal terminal header
+   for 30 days. Neither action can undo a committed import or its saved
+   reconciliation evidence. Expiry cleanup locks the review header before
+   deleting its child rows, matching the commit/edit lock order.
 
 ### Suggestion sources (2026-11-09)
 
@@ -511,14 +541,20 @@ test-host and PostgreSQL evidence, not a live development-service exercise.
 ### Counts
 
 `total_rows = imported_count + suppressed_count + skipped_count` on every
-review and committed statement. `categorised_count` is a separate projection of
-included rows with a non-null category selection; it is not a reconciliation
-bucket. Invalid rows are included in total and count
+review and committed statement. In the cross-format UI, "new" corresponds to
+imported, "already represented" to suppressed (exact occurrences, FNB
+replacements and explicit confirmations each once) and skipped to explicit
+skips, including exact rows explicitly reclassified as skipped. `categorised_count`
+is a separate projection of included rows with a non-null category selection;
+it is not a reconciliation bucket. Invalid rows are included in total and count
 as skipped for reconciliation, but commit still requires each invalid row to
 be explicitly skipped. A nonempty valid review may commit with zero new
-transactions when every valid row is an existing occurrence; that is an honest
-suppressed statement, not an empty file. Possible-duplicate and override counts
-are overlapping annotations, not extra buckets.
+transactions when every valid row is already represented; that is an honest
+suppressed statement, not an empty file, while an all-skip attempt still
+returns `no_included_rows`. Possible-duplicate, override, reconciliation
+candidate/pair/ambiguous/pending/exact/confirmed counts are overlapping
+annotations, not extra buckets. Statement summaries keep import-time counts
+separate from the current active decision count and paged evidence.
 
 ### Duplicate policy
 
@@ -541,6 +577,143 @@ are overlapping annotations, not extra buckets.
   Hiding does not release fingerprint protection.
 - Hidden transactions still own identity slots and still suppress duplicates.
   Deleting a statement releases only its own slots.
+- Cross-format CSV/PDF comparison is a separate review evidence layer described
+  below. It never widens the near-match warning, exact identity, fingerprint,
+  occurrence or FNB replacement rules.
+
+### Cross-format CSV and PDF reconciliation
+
+**Offers and defaults.** The review compares `generic_csv`, `fnb_csv` and
+`fnb_zip` against `standard_bank_pdf`, `fnb_credit_card_pdf` and
+`fnb_cheque_pdf` in either import order, using parsed source type rather than
+file extension. Offers consider valid incoming rows and owned transactions on
+the same account, including hidden ones, after exact occurrence, within-file,
+override and explicit skip reservations. Exact reservations are retained once
+even though the row is stored skipped; they are not released as ordinary skips.
+For non-exact rows on the opposite format the offer is:
+
+- the same actual calendar date and equal signed cents, regardless of text
+  overlap (F2 and T); or
+- exactly one calendar day apart in either direction, equal signed cents,
+  readable primary text on both sides, and either identical nonempty normalized
+  descriptions (F4) or the narrow date-clue comparison below (X).
+
+No other date window, amount tolerance, currency conversion, opposite-sign or
+cross-account pairing is added. Equivalent rows with contradictory trusted IDs
+in the same namespace, and a stable ID with changed financial fields, are not
+offered as duplicates; changed-field matches remain warnings only. Offers from
+the same graph are one edge per existing transaction ID; exact reservations
+cannot be reused. A single eligible offer is advisory and defaults to a new
+purchase. More than one eligible offer makes the row ambiguous and blocks
+commit until the customer explicitly chooses one match, keeps it separate or
+skips it.
+
+**Date-in-description clue (X).** The clue uses only the two already mapped
+normalized descriptions and structured row dates. A standalone unambiguous
+calendar date in one description is supported in `d/M` or `d/M/yyyy` slash form
+surrounded by whitespace. A yearless date uses the other row's year and must
+match its day and month, including across New Year. An explicit year must agree.
+Ambiguous day/month readings such as `03/04`, invalid dates such as `30/02`, a
+date matching only its own row, more than one date in either description,
+attached/partial numeric text such as `0031/03`, non-slash separators, a missing
+primary side or mismatching remaining words produce no date-derived offer. The
+matching span is omitted only for comparison after collapse of whitespace and
+ordinary case normalization; the remainder must be nonempty and equal to the
+entire other normalized description. No fuzzy fallback or placeholder
+comparison applies. The stored review reason identifies the side carrying the
+agreeing date (`incoming_date_clue` or `existing_date_clue`) and review copy
+explains the clue in plain language using the original descriptions and dates.
+It is not a verified purchase date. Neither structured date, stored description,
+identity key, fingerprint, coverage, reporting date nor correction-file
+verification changes. X negative controls produce no candidate offer,
+suppression or date change.
+
+**Choices and commit.** PATCH decisions accept
+`reconciliation_action` (`match`, `separate`, `skip`, `reset` or
+`acknowledge_exact` for a pending correction of a now-exact row) and
+`match_target` only for `match`. PATCH accepts at most 200 explicit decisions
+per request. A skip cannot be combined with a keep command for that row.
+Matching is one-to-one within the review:
+existing occurrences and incoming rows each participate at most once; a taken
+target remains visible as unavailable, and a row cannot be resolved by row
+order. Once one row confirms a shared target, every other undecided competitor
+for it must still resolve explicitly even if it was originally single. Clearing
+or resetting a claim does not silently resolve a competitor's pending decision.
+Explicit skip creates no transaction and no confirmation. Keep-separate creates
+the normal new transaction. Group keep is not a cross-format decision; group
+skip skips its members and clears claims. The older same-profile FNB ambiguity
+guard is preserved: skip resolves it, distinct requires both an override and an
+explicit cross-format separate choice when a comparison candidate exists, and a
+validated single-target description replacement remains a represented outcome
+that is never a cross-format confirmation. A match cannot bypass that guard.
+
+Conflicting duplicate commands, stale versions, missing/foreign/occupied
+targets, match plus skip/override/replacement combinations and forged targets
+are rejected without state change. Pending evidence returns fixed pending reasons
+(`ambiguous`, `claimed`, `description`, `previous`, `changed`, `correction_exact`); commit refuses
+the whole import with `400 duplicate_decision_required` while any pending
+decision exists, including decisions off the visible page. The review exposes a
+bounded pending-only query across all pages and a row-specific candidate page
+keyed to the expected review version (at most five candidates per page, pages
+1–4000). Filter combinations inconsistent with either mode are rejected.
+Reviews needing comparison decisions also fail closed when the account import
+version, saved evidence, summary hash or decision graph is stale.
+
+**Durability and correction.** Each review row binds a review slot from its
+position in the original sorted signature multiset before customer edits.
+Within an open review, an unchanged refresh, category-only edit and restart
+preserve explicit separate, skip and match choices, target and evidence.
+Changed evidence clears an old choice and requires reconsideration. A pending
+row without a comparison candidate or exact protection still offers explicit
+keep-separate and skip choices.
+Refresh re-reads earlier decisions from live scoped history; it does not
+restore deleted target or supporting-statement references. Equivalent
+later uploads may show an earlier decision with its supporting statement and
+previous target as context, but never copy a target or manufacture a
+confirmation; indistinguishable signature groups and conflicting prior
+decisions require fresh decisions. A newly exact copy remains exact. To correct
+a mistaken match the customer re-reviews the later supporting statement (for
+example the later CSV or PDF whose incoming row was matched), not the owner
+statement. Correction prepare options carry `{correction:{id,version}}`; the
+upload must match that support's customer, account, source profile, confirmed
+dates, fingerprint and version, and the account/profile/date fields stay fixed.
+Every prior active match or skip for the support is shown and must be affirmed
+or changed explicitly. If an occurrence is now exact, the customer can accept
+exact protection or explicitly skip it; accepting exact protection adds no row
+and records no match. Refresh and commit refuse a correction whose bound support
+or decisions are no longer current. Commit rechecks them under locks. A repeat
+of the same statement still needs the ordinary explicit statement-repeat
+acknowledgement, not a row override. Commit atomically
+creates a fresh statement/receipt, saves the new dispositions, retires the
+selected support's superseded decisions and advances that support's version;
+existing purchases keep their original owner, dates, descriptions, categories,
+tags and visibility. An all-skip correction with no represented/new row still
+returns `no_included_rows` and leaves prior decisions intact. Deleting the
+support never revives retired decisions; deleting the owner cascades its
+transactions and target evidence. Hiding or deleting a supporting statement
+changes only its own coverage/evidence, not the target transaction. Uploads are
+not retained: without the later file correction is unavailable and saved
+activity stays unchanged. An expired or deleted review cannot be resurrected by
+retry.
+
+**Counts and evidence.** `total_rows = new + represented + skipped` remains the
+row equation. Represented rows include exact occurrences, FNB replacements and
+explicit cross-format confirmations, each once; explicit skips are not
+confirmations. Review and statement summaries separately report candidate rows
+(single versus ambiguous), pairs, pending decisions, exact suppressions and
+confirmed matches; these counters are an overlapping projection, not extra
+buckets. A pending review shows the included count only as an explicitly
+conditional projection (`new if kept`) and never treat it as saved inclusion or
+permission to commit. Statement detail shows immutable import-time
+`reconciliation_counts` separately from `active_decisions` and separately paged
+active evidence (`evidence_page`, 20 per page) with slot/decision/target dates
+and owner context, independent of owned rows and delete counts. Evidence state
+stores compact transaction IDs, versions and reason codes; descriptions are
+fetched only through the authorized, version-bound candidate query. Logs,
+audit entries, error bodies, URLs, telemetry and browser storage do not contain
+reconciliation descriptions or amounts; stale reads clear old target ids and
+candidate details and mark the review for refresh. Existing report predicates
+and first-counted-date behaviour are unchanged.
 
 ## Commit recovery and uncertain responses
 
@@ -569,8 +742,13 @@ review version and summary hash to one result.
   transaction hide flag. Effective visibility is
   `statement.is_hidden OR transaction.is_hidden_by_user`.
 - **Delete** permanently removes the statement and exactly its owned
-  transactions and tag links. It does not adopt or delete another import's
-  suppressed rows.
+  transactions and tag links, plus its own active decision evidence and
+  decisions whose target transaction it owned. It does not adopt or delete
+  another import's suppressed rows or promote supporting evidence to an owner.
+  Deleting a supporting statement affects only its coverage and evidence; a
+  fresh review may admit the occurrence again subject to any other still-live
+  occurrence. Hiding a support changes only its visibility/coverage, not the
+  matched target.
 - Individual transaction deletion is not exposed. Hiding is the reversible
   transaction-level operation; permanent deletion is statement-level only.
 
@@ -629,8 +807,13 @@ Deployment requirements:
 ## Baseline and recovery
 
 The baseline creates reviews, receipts, identity and fingerprint constraints,
-statement/account consistency and tag-link ownership. Normal startup validates
-these without making schema changes. See [database maintenance](persistence-migration-runbook.md)
+statement/account consistency and tag-link ownership; the separate
+`StatementReconciliationEvidence` migration adds nullable review comparison
+state/counts and the customer-scoped `statement_reconciliations` table with
+forced RLS and least-privilege runtime grants. It infers no decisions from past
+imports. Normal startup validates the exact supported latest catalog without
+making schema changes; only explicit maintenance `migrate` may advance a
+verified first-only target. See [database maintenance](persistence-migration-runbook.md)
 for preparation and refusals. Keep incompatible databases unchanged. For an
 existing baseline, prefer a forward fix and preserve receipts and transactions;
 deleting data or restoring a backup needs separate authorization.

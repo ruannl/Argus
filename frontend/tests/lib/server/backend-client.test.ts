@@ -30,6 +30,7 @@ import {
   getOperationalHealth,
   getTransactionHealth,
   getImportReviewOwnership,
+  getImportStatement,
   getTransaction,
   getTransactionOperation,
   listCategories,
@@ -45,6 +46,7 @@ import {
   prepareImportReview,
   prepareTransactionOperation,
   queryBudget,
+  queryImportCandidates,
   queryImportReview,
   queryReport,
   queryTransactions,
@@ -1768,6 +1770,193 @@ describe("server import client", () => {
       kind: "unavailable",
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("posts pending-only queries and never places filter text in the URL", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(review), { status: 200 }));
+    const query = { page: 1, page_size: 50, pending_only: true };
+    await expect(queryImportReview("opaque-session-token", "review-id", query)).resolves.toEqual({
+      ok: true,
+      value: review,
+    });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://backend.test/v1/finance/imports/reviews/review-id/query");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual(query);
+  });
+
+  it("uploads correction support identity only in the prepare options body", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(review), { status: 201 }));
+    await expect(
+      prepareImportReview("opaque-session-token", new Uint8Array([1]), {
+        financial_account_id: "account",
+        source_kind: "standard_bank_pdf",
+        correction: { id: "support-id", version: 4 },
+      }),
+    ).resolves.toEqual({ ok: true, value: review });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://backend.test/v1/finance/imports/reviews");
+    const form = init?.body as FormData;
+    expect(JSON.parse(String(form.get("options")))).toMatchObject({
+      financial_account_id: "account",
+      source_kind: "standard_bank_pdf",
+      correction: { id: "support-id", version: 4 },
+    });
+  });
+
+  it("queries a bounded candidate page and validates its version, count and fields", async () => {
+    const rowId = "00000000-0000-0000-0000-000000000003";
+    const candidate = {
+      row_id: rowId,
+      version: 2,
+      page: 2,
+      total: 6,
+      items: [
+        {
+          id: "00000000-0000-0000-0000-000000000004",
+          statement_id: "00000000-0000-0000-0000-000000000005",
+          source: "standard_bank_pdf",
+          filename: "later.pdf",
+          start_date: "2026-03-01",
+          end_date: "2026-04-30",
+          row: 6,
+          page: 2,
+          date: "2026-03-31",
+          amount: "-39.00",
+          description: "SensitiveCandidate_7742",
+          missing_primary: true,
+          hidden: false,
+          occupied: false,
+          reason: "incoming_date_clue",
+        },
+      ],
+    };
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(candidate), { status: 200 }));
+    await expect(
+      queryImportCandidates("opaque-session-token", "review-id", rowId, 2, 2),
+    ).resolves.toEqual({ ok: true, value: candidate });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://backend.test/v1/finance/imports/reviews/review-id/query");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      candidate_row_id: rowId,
+      expected_review_version: 2,
+      page: 2,
+    });
+    expect(String(url)).not.toContain("SensitiveCandidate_7742");
+
+    for (const malformed of [
+      { ...candidate, version: 3 },
+      { ...candidate, page: 1 },
+      { ...candidate, total: 5 },
+      { ...candidate, items: [] },
+      { ...candidate, items: [{ ...candidate.items[0], reason: "raw_code" }] },
+      { ...candidate, items: [{ ...candidate.items[0], occupied: "yes" }] },
+    ]) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(malformed), { status: 200 }));
+      await expect(
+        queryImportCandidates("opaque-session-token", "review-id", rowId, 2, 2),
+      ).resolves.toEqual({ ok: false, kind: "unavailable" });
+    }
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "version_conflict" }), { status: 409 }),
+    );
+    await expect(
+      queryImportCandidates("opaque-session-token", "review-id", rowId, 1, 1),
+    ).resolves.toEqual({ ok: false, kind: "version_conflict" });
+  });
+
+  it("requests separately paged statement evidence and validates reconciliation counts", async () => {
+    const statement = {
+      statement: {
+        id: "statement-id",
+        financial_account_id: "financial-account-id",
+        source_type: "standard_bank_pdf",
+        statement_label: "Statement",
+        source_filename: "later.pdf",
+        start_date: "2026-03-01",
+        end_date: "2026-04-30",
+        total_rows: 1,
+        imported_count: 0,
+        suppressed_count: 1,
+        skipped_count: 0,
+        possible_duplicate_count: 0,
+        exact_override_count: 0,
+        statement_override_count: 0,
+        is_hidden: false,
+        version: 2,
+        live_hidden_count: 0,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: "2026-05-01T00:00:00Z",
+        reconciliation: {
+          candidates: 1,
+          singles: 1,
+          ambiguous: 0,
+          pairs: 1,
+          pending: 0,
+          exact: 0,
+          confirmed: 1,
+        },
+        active_decisions: 1,
+      },
+      rows: [],
+      page: 1,
+      page_size: 200,
+      expected_transaction_count: 0,
+      evidence_page: 2,
+      evidence: [],
+    };
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(statement), { status: 200 }));
+    await expect(
+      getImportStatement("opaque-session-token", "statement-id", 2, 200, 3),
+    ).resolves.toEqual({ ok: true, value: statement });
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "http://backend.test/v1/finance/imports/statement-id?page=2&page_size=200&evidence_page=3",
+    );
+
+    const completeSummary = {
+      ...review.summary,
+      invalid_unskipped_count: 0,
+      within_file_pending_count: 0,
+      categorised_count: 0,
+      summary_hash: "a".repeat(64),
+      reconciliation: {
+        candidates: 1,
+        singles: 1,
+        ambiguous: 0,
+        pairs: 1,
+        pending: 0,
+        exact: 0,
+        confirmed: 1,
+      },
+    };
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ...completeSummary, reconciliation: { candidates: -1 } }), {
+        status: 200,
+      }),
+    );
+    await expect(
+      patchImportReview("opaque-session-token", "review", 1, [
+        { row_id: "row-id", reconciliation_action: "match", match_target: "target" },
+      ]),
+    ).resolves.toEqual({ ok: false, kind: "unavailable" });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ...completeSummary,
+          reconciliation: { ...completeSummary.reconciliation, confirmed: 1 },
+          needs_refresh: false,
+        }),
+        { status: 200 },
+      ),
+    );
+    await expect(
+      patchImportReview("opaque-session-token", "review", 1, [
+        { row_id: "row-id", reconciliation_action: "match", match_target: "target" },
+      ]),
+    ).resolves.toMatchObject({ ok: true, value: { needs_refresh: false } });
   });
 });
 

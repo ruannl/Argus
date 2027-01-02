@@ -16,7 +16,8 @@ commands with the working directory inside the relevant tree.
 │   ├── Brand.cs              canonical brand/header/env constants
 │   ├── Configuration/        fail-closed prefixed configuration
 │   ├── Data/                 Npgsql connection, migrations, Store, FinanceStore,
-│   │                         BudgetStore, CategoryGroupStore, StatementImportStore,
+│   │                         BudgetStore, CategoryGroupStore, StatementImportStore
+│   │                         and StatementImportStore.Reconciliation,
 │   │                         TransactionStore, ReportStore, SalaryCycleStore,
 │   │                         CustomerDbScope, isolation contract/validators,
 │   │                         cleanup services
@@ -27,8 +28,8 @@ commands with the working directory inside the relevant tree.
 │   ├── Imports/              bounded FNB/generic CSV parsers, production
 │   │                         Standard Bank PDF, FNB Private Wealth credit-card
 │   │                         and FNB Fusion cheque PDF profiles/guards, identity
-│   │                         and fingerprint code, and the PDF parser/child
-│   │                         runner
+│   │                         and fingerprint code, StatementReconciliationPolicy,
+│   │                         and the PDF parser/child runner
 │   ├── Security/             argon2id, tokens, policy, rate limiter, HIBP
 │   ├── Budgets/              strict plan JSON, amounts, revisions and error codes
 │   ├── Http/                 error bodies, trust checks, account, finance, budget,
@@ -172,15 +173,16 @@ links and is never sent to Resend.
 | PATCH  | `/v1/finance/suggestion-exclusions/{id}`           | Update an ignored suggestion keyword                                             |
 | DELETE | `/v1/finance/suggestion-exclusions/{id}`           | Delete an ignored suggestion keyword                                             |
 | POST   | `/v1/finance/imports/inspect`                      | Inspect a statement file; stateless preview/mapping                              |
-| POST   | `/v1/finance/imports/reviews`                      | Prepare a durable, expiring review                                               |
+| POST   | `/v1/finance/imports/reviews`                      | Prepare a durable, expiring review; optional correction support id/version       |
 | GET    | `/v1/finance/imports/reviews`                      | List the customer's open reviews                                                 |
-| GET    | `/v1/finance/imports/reviews/{id}`                 | Read a paged review with decisions                                               |
-| PATCH  | `/v1/finance/imports/reviews/{id}`                 | Update skip, override, group, tag, or category decisions                         |
-| POST   | `/v1/finance/imports/reviews/{id}/refresh`         | Recompute duplicate state under the account lock                                 |
-| POST   | `/v1/finance/imports/reviews/{id}/commit`          | Atomically commit or replay the same receipt                                     |
+| GET    | `/v1/finance/imports/reviews/{id}`                 | Read a paged review with counts, evidence and decisions                          |
+| POST   | `/v1/finance/imports/reviews/{id}/query`           | Private filtered/pending-only review query or bounded row-specific candidate page |
+| PATCH  | `/v1/finance/imports/reviews/{id}`                 | Save up to 200 explicit row decisions, including reconciliation and acknowledgement of exact protection during correction |
+| POST   | `/v1/finance/imports/reviews/{id}/refresh`         | Recompute duplicate and comparison evidence under the account lock                |
+| POST   | `/v1/finance/imports/reviews/{id}/commit`          | Atomically commit or replay the same receipt, including reconciliation evidence   |
 | POST   | `/v1/finance/imports/reviews/{id}/abandon`         | Purge a review without importing                                                 |
-| GET    | `/v1/finance/imports`                              | Committed-only history, filterable and cursor-paged                              |
-| GET    | `/v1/finance/imports/{id}`                         | Statement summary and paged owned rows                                           |
+| GET    | `/v1/finance/imports`                              | Committed-only history with historical reconciliation counts and active decision count |
+| GET    | `/v1/finance/imports/{id}`                         | Statement summary, paged owned rows and separately paged active evidence          |
 | POST   | `/v1/finance/imports/{id}/hide`                    | Hide the parent statement layer                                                  |
 | POST   | `/v1/finance/imports/{id}/restore`                 | Restore the parent statement layer                                               |
 | DELETE | `/v1/finance/imports/{id}`                         | Delete the statement and exactly its owned transactions                          |
@@ -232,8 +234,15 @@ metadata, opening-balance value, postal/address or postamble slots may be
 omitted. No owner password is supplied or permission changed. Raw uploads and
 real bank preamble metadata are request-local and never persisted. The durable
 review stores only sanitized mapped rows and expires after 24 hours; committed
-receipts retain identifiers and counts for retry safety. See
-`docs/statement-import-runbook.md`.
+receipts retain identifiers and counts for retry safety. Cross-format CSV/PDF
+review adds compact per-row candidate evidence, pending-only and candidate
+queries, explicit match/separate/skip decisions, and a customer-scoped
+`statement_reconciliations` evidence table; the two-migration lineage and its
+runtime grants are described in
+[customer isolation](customer-isolation-runbook.md) and
+[database baseline and maintenance](persistence-migration-runbook.md). No
+reporting predicate changes: a confirmed event remains one transaction on its
+original first counted date. See `docs/statement-import-runbook.md`.
 
 Transaction queries and edits reuse the same caller/session/subscriber guard and
 owner scoping. Search text travels only in bounded request bodies; list URLs

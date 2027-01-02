@@ -1,8 +1,10 @@
 # Database baseline and maintenance
 
-The current Argus binary starts a new database lineage. Its first and only
-migration, `20261230150000_0001_initial_baseline`, creates the final application
-tables, indexes, constraints, functions, policies and grants directly. The
+The supported history is exactly `20261230150000_0001_initial_baseline`
+followed by `20270101124150_StatementReconciliationEvidence`. The first creates
+the original tables, indexes, constraints, functions, policies and grants.
+The second adds import decisions and nullable review state and count detail.
+It does not infer decisions from past imports or modify financial rows. The
 only migration authority is owner-controlled `__EFMigrationsHistory`, which
 the runtime role can read but cannot write. Migrate creates no accounts.
 
@@ -34,14 +36,24 @@ The migrator holds one advisory lock on a dedicated PostgreSQL session. It
 checks the actual catalog and EF history under that lock before applying SQL.
 It installs only into a pristine target, or one with exactly the empty,
 owner-created EF history table left by an interrupted attempt. The migration
-commits the objects, security policies and history row together. An already
-complete target is validated without replaying the migration.
+commits its objects, security policies and history row together. The second
+migration requires the exact validated first catalog, including grants and
+policies. Only explicit `migrate` can advance a database at that boundary.
+An already complete target is validated without replay.
+
+For an existing first-only installation, verify a backup and stop all writers.
+Confirm the target and maintenance role as above. Run `dotnet run -- migrate`,
+then `dotnet run -- validate-baseline`, then start only matching binaries.
+Bootstrap, seed and the web host cannot perform this upgrade.
 
 After interruption, fix the reported connection or provisioning problem and
-retry only the same verified new target. An empty target can install; a
+retry only the same verified target. An empty target can install; an intact
+first-only target can advance under the same checks; a
 complete one validates; an inconsistent target stops. Do not stamp, delete
 or edit history, repair ownership to force admission, disable RLS, run
-generated SQL against a database, or use `dotnet ef database update`. Offline
+generated SQL against a database, or use `dotnet ef database update`. Prefer
+a forward fix. Never downgrade over saved decisions or restore without separate
+authorization. Offline
 model and migration-script generation are separate from the supported apply
 path.
 

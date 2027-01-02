@@ -36,7 +36,10 @@ The bootstrap:
 5. runs `dotnet run -- migrate` and `dotnet run -- seed` in separate maintenance
    children that receive only the migrator URL.
 
-On an existing baseline it validates both saved connections and the catalog
+An installation with only the initial baseline needs explicit maintenance
+`dotnet run -- migrate` before bootstrap; follow the backup and writer shutdown
+steps in the [maintenance runbook](persistence-migration-runbook.md).
+On an existing current schema bootstrap validates both saved connections and the catalog
 before running seed. It does not reprovision roles, change grants or rewrite
 environment files. A foreign, conflicting, unverified, drifted or pre-baseline
 target is refused. Keep the database offline during provisioning. After an

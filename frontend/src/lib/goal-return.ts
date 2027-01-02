@@ -151,6 +151,7 @@ const REVIEW_ALLOWED_KEYS = new Set([
   "page_size",
   "sort_direction",
   "duplicates",
+  "comparison",
   "repeats",
   "untagged",
 ]);
@@ -213,6 +214,10 @@ export function parseReviewReturnPath(value: string | null | undefined): string 
   if (duplicates !== null && duplicates !== "possible" && duplicates !== "exclude") {
     return null;
   }
+  const comparison = url.searchParams.get("comparison");
+  if (comparison !== null && comparison !== "exclude") {
+    return null;
+  }
   const repeats = url.searchParams.get("repeats");
   if (repeats !== null && repeats !== "file") {
     return null;
@@ -234,6 +239,9 @@ export function parseReviewReturnPath(value: string | null | undefined): string 
   }
   if (duplicates !== null) {
     params.set("duplicates", duplicates);
+  }
+  if (comparison !== null) {
+    params.set("comparison", comparison);
   }
   if (repeats !== null) {
     params.set("repeats", repeats);

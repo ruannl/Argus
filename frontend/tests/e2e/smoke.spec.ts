@@ -72,10 +72,12 @@ test("security headers are present on every page response", async ({ page }) => 
     .toContain("max-age=63072000");
 });
 
-test("landing page presents the Argus finance story and tagline", async ({ page }) => {
+test("landing page presents the Zargus finance story and tagline", async ({ page }) => {
   await page.goto("/");
 
-  await expect(page.getByText(PRODUCT_NAME, { exact: true })).toBeVisible();
+  await expect(page).toHaveTitle(PRODUCT_NAME);
+  await expect(page.getByRole("img", { name: PRODUCT_NAME })).toBeVisible();
+  await expect(page.locator('link[rel="icon"][href="/favicon.svg"]')).toHaveCount(1);
   await expect(page.getByRole("heading", { level: 1, name: AUDIENCE_OUTCOME_LEAD })).toBeVisible();
   await expect(page.getByText(PRODUCT_TAGLINE, { exact: true })).toBeVisible();
   await expect(page.getByText(AUDIENCE_OUTCOME_DETAIL)).toBeVisible();
@@ -131,7 +133,7 @@ test("landing page presents the Argus finance story and tagline", async ({ page 
   for (const [index, amount] of categoryValues.entries()) {
     expect(visibleBarWidths[index]).toBeCloseTo((amount / largestCategory) * 100, 1);
   }
-  await expect(page.getByText(/Argus does not connect to your bank/)).toBeVisible();
+  await expect(page.getByText(/Zargus does not connect to your bank/)).toBeVisible();
 
   const cta = page.locator(".landing-copy").getByRole("link", { name: PRIMARY_CTA_LABEL });
   await expect(cta).toHaveAttribute("href", "/register");

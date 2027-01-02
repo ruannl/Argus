@@ -1262,7 +1262,8 @@ describe("home page", () => {
     const expected = { view: "overview", mode: "calendar", preset: "month_to_date" };
     expect(loadReportPage).toHaveBeenCalledWith("backend-token", account, expected);
     expect(loadBudgetForState).toHaveBeenCalledWith("backend-token", expected);
-    const steps = within(screen.getByRole("region", { name: "Set up your Argus workspace" }));
+    const steps = within(screen.getByRole("region", { name: "Set up your Zargus workspace" }));
+    expect(screen.getByRole("link", { name: "Zargus" })).toHaveAttribute("href", "/home");
     expect(steps.getAllByRole("heading", { level: 3 }).map((node) => node.textContent)).toEqual([
       "1. Add a financial account",
       "2. Review categories and tags",

@@ -16,6 +16,7 @@ vi.mock("@/lib/server/backend-client", () => ({
   getImportReviewOwnership: vi.fn(),
   patchImportReview: vi.fn(),
   queryImportReview: vi.fn(),
+  queryImportCandidates: vi.fn(),
   refreshImportReview: vi.fn(),
   setImportVisibility: vi.fn(),
 }));
@@ -28,6 +29,7 @@ import {
   deleteImportStatement,
   getImportReviewOwnership,
   patchImportReview,
+  queryImportCandidates,
   queryImportReview,
   refreshImportReview,
   setImportVisibility,
@@ -37,6 +39,7 @@ import {
   commitImportReviewAction,
   deleteImportStatementAction,
   patchImportReviewAction,
+  queryImportCandidatesAction,
   queryImportReviewAction,
   refreshImportReviewAction,
   setImportVisibilityAction,
@@ -93,6 +96,7 @@ describe("import server actions", () => {
     vi.mocked(revalidatePath).mockReset();
     vi.mocked(patchImportReview).mockReset();
     vi.mocked(queryImportReview).mockReset();
+    vi.mocked(queryImportCandidates).mockReset();
     vi.mocked(refreshImportReview).mockReset();
     vi.mocked(commitImportReview).mockReset();
     vi.mocked(getImportReviewOwnership).mockReset();
@@ -135,6 +139,127 @@ describe("import server actions", () => {
 
     expect(result).toMatchObject({ ok: false, errorKind: "invalid_request" });
     expect(queryImportReview).not.toHaveBeenCalled();
+  });
+
+  it("forwards the CSV/PDF comparison exclusion filter and rejects other values", async () => {
+    const detail = { summary, page: { rows: [], total: 0, page: 1, page_size: 50 } };
+    vi.mocked(queryImportReview).mockResolvedValue({ ok: true, value: detail });
+
+    await expect(
+      queryImportReviewAction("review-id", { page: 1, page_size: 50, comparison: "exclude" }),
+    ).resolves.toEqual({ ok: true, review: detail });
+    expect(queryImportReview).toHaveBeenCalledWith("backend-token", "review-id", {
+      page: 1,
+      page_size: 50,
+      comparison: "exclude",
+    });
+
+    const rejected = await queryImportReviewAction("review-id", {
+      comparison: "include",
+    } as never);
+    expect(rejected).toMatchObject({ ok: false, errorKind: "invalid_request" });
+    expect(queryImportReview).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards pending-only queries and rejects candidate arguments on the ordinary query action", async () => {
+    const detail = { summary, page: { rows: [], total: 0, page: 1, page_size: 50 } };
+    vi.mocked(queryImportReview).mockResolvedValue({ ok: true, value: detail });
+
+    await expect(
+      queryImportReviewAction("review-id", { page: 1, page_size: 50, pending_only: true }),
+    ).resolves.toEqual({ ok: true, review: detail });
+    expect(queryImportReview).toHaveBeenCalledWith("backend-token", "review-id", {
+      page: 1,
+      page_size: 50,
+      pending_only: true,
+    });
+
+    const rejected = await queryImportReviewAction("review-id", {
+      candidate_row_id: "row-id",
+    } as never);
+    expect(rejected).toMatchObject({ ok: false, errorKind: "invalid_request" });
+    expect(queryImportReview).toHaveBeenCalledTimes(1);
+  });
+
+  it("validates candidate queries before the backend and keeps descriptions out of observations", async () => {
+    const sink = observationSink();
+    try {
+      const invalidCalls: [string, string, number, number][] = [
+        ["review-id", "row-id", 1, 0],
+        ["review-id", "row-id", 1, 4001],
+        ["review-id", "row-id", 0, 1],
+        ["bad-id", "row-id", 1, 1],
+        ["review-id", "bad-row", 1, 1],
+      ];
+      for (const args of invalidCalls) {
+        const result = await queryImportCandidatesAction(...args);
+        expect(result).toMatchObject({ ok: false, errorKind: "invalid_request" });
+      }
+      expect(queryImportCandidates).not.toHaveBeenCalled();
+
+      const rowId = "11111111-1111-4111-8111-111111111111";
+      const reviewId = "22222222-2222-4222-8222-222222222222";
+      const candidate = {
+        row_id: rowId,
+        version: 3,
+        page: 2,
+        total: 6,
+        items: [
+          {
+            id: "33333333-3333-4333-8333-333333333333",
+            statement_id: "44444444-4444-4444-8444-444444444444",
+            source: "standard_bank_pdf",
+            filename: "later.pdf",
+            start_date: "2026-03-01",
+            end_date: "2026-04-30",
+            row: 6,
+            page: 2,
+            date: "2026-03-31",
+            amount: "-39.00",
+            description: "ActionCandidate_8831",
+            missing_primary: false,
+            hidden: false,
+            occupied: false,
+            reason: "incoming_date_clue",
+          },
+        ],
+      };
+      vi.mocked(queryImportCandidates).mockResolvedValue({ ok: true, value: candidate });
+      await expect(queryImportCandidatesAction(reviewId, rowId, 3, 2)).resolves.toEqual({
+        ok: true,
+        candidates: candidate,
+      });
+      expect(queryImportCandidates).toHaveBeenCalledWith("backend-token", reviewId, rowId, 3, 2);
+      expect(JSON.stringify(sink.events)).not.toContain("ActionCandidate_8831");
+      expect(sink.events).toContainEqual(
+        expect.objectContaining({
+          boundary: "frontend_operation",
+          operation: "action.imports.query_review",
+          outcome: "success",
+        }),
+      );
+
+      vi.mocked(queryImportCandidates).mockResolvedValue({
+        ok: false,
+        kind: "review_stale",
+      });
+      await expect(queryImportCandidatesAction(reviewId, rowId, 3, 2)).resolves.toMatchObject({
+        ok: false,
+        errorKind: "review_stale",
+      });
+      vi.mocked(auth).mockResolvedValue(null as never);
+      await expect(queryImportCandidatesAction(reviewId, rowId, 3, 2)).resolves.toMatchObject({
+        ok: false,
+        authRequired: true,
+      });
+      vi.mocked(auth).mockResolvedValue({
+        expires: "2030-01-01T00:00:00.000Z",
+        authenticated: true,
+        user: { backendToken: "backend-token" },
+      } as never);
+    } finally {
+      sink.restore();
+    }
   });
 
   it("patches a review without triggering a full route revalidation", async () => {

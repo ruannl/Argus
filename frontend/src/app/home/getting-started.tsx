@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { PRODUCT_NAME } from "@/lib/brand";
 
 import type {
   Category,
@@ -96,11 +97,11 @@ export default function GettingStarted({
         className="mt-3 text-2xl font-semibold tracking-[-0.02em] text-accent-soft-ink"
         id="getting-started-title"
       >
-        Set up your Argus workspace
+        Set up your {PRODUCT_NAME} workspace
       </h2>
       <p className="mt-2 max-w-2xl text-sm leading-7 text-accent-soft-ink">
-        Argus works from statements you export and import yourself. Add an account, review the
-        default categories if you like, then import your first statement.
+        {PRODUCT_NAME} works from statements you export and import yourself. Add an account, review
+        the default categories if you like, then import your first statement.
       </p>
 
       <ol className="mt-5 grid gap-3 lg:grid-cols-3">

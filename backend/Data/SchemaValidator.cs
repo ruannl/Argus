@@ -12,6 +12,7 @@ namespace argus.Server.Data;
 /// </summary>
 public static class SchemaValidator
 {
+    // Frozen migration-one input. Append a new definition for any future change.
     internal const string FilteredMerchantKeyFunctionDefinition = """
         CREATE FUNCTION argus_merchant_key(description TEXT) RETURNS TEXT
         LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
@@ -31,12 +32,21 @@ public static class SchemaValidator
         $$;
         """;
 
-    internal static async Task ValidateBaselineCatalogAsync(ArgusDbContext context, CancellationToken cancellationToken)
+    internal static IRelationalModel RelationalModel(ArgusDbContext context, bool initial)
+    {
+        IModel model = initial
+            ? context.GetService<IModelRuntimeInitializer>().Initialize(new Migrations.InitialBaseline().TargetModel, designTime: true)
+            : context.GetService<IDesignTimeModel>().Model;
+
+        return model.GetRelationalModel();
+    }
+
+    internal static async Task ValidateBaselineCatalogAsync(ArgusDbContext context, CancellationToken cancellationToken, bool initial = false)
     {
         try
         {
-            await ValidateSchemaAsync(context, cancellationToken);
-            await IsolationSchemaValidator.ValidateAsync(context, requireRuntimeLogin: false, cancellationToken);
+            await ValidateSchemaAsync(context, cancellationToken, initial);
+            await IsolationSchemaValidator.ValidateAsync(context, requireRuntimeLogin: false, cancellationToken, initial);
         }
         catch (InvalidOperationException)
         {
@@ -44,9 +54,9 @@ public static class SchemaValidator
         }
     }
 
-    private static async Task ValidateSchemaAsync(ArgusDbContext context, CancellationToken cancellationToken)
+    private static async Task ValidateSchemaAsync(ArgusDbContext context, CancellationToken cancellationToken, bool initial)
     {
-        IRelationalModel model = context.GetService<IDesignTimeModel>().Model.GetRelationalModel();
+        IRelationalModel model = RelationalModel(context, initial);
         Catalog catalog = await ReadCatalogAsync(context, cancellationToken);
         ExpectedSchema expected = BuildExpected(model, catalog.Schema);
 

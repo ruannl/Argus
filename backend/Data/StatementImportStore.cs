@@ -60,7 +60,8 @@ public sealed record ImportReviewRowRecord(Guid RowId,
                                            bool CategoryDecided,
                                            IReadOnlyDictionary<Guid, SuggestionEvidence>? SuggestedTagEvidence = null,
                                            SuggestionEvidence? SuggestedCategoryEvidence = null,
-                                           Guid? ReplaceTransactionId = null)
+                                           Guid? ReplaceTransactionId = null,
+                                           ReconciliationState? Reconciliation = null)
 {
     /// <summary>
     /// Returns the customer-entered description for an affected PDF row, or
@@ -133,7 +134,9 @@ public sealed record ImportReviewSummaryRecord(Guid Id,
                                                int StatementOverrideCount,
                                                long PayloadBytes,
                                                DateTime CreatedAt,
-                                               DateTime UpdatedAt);
+                                               DateTime UpdatedAt,
+                                               ReconciliationCounts? Reconciliation = null,
+                                               bool NeedsRefresh = false);
 
 public sealed record ImportReviewPage(IReadOnlyList<ImportReviewRowRecord> Rows,
                                       int Total,
@@ -173,7 +176,9 @@ public sealed record ImportStatementSummary(Guid Id,
                                             int Version,
                                             long LiveHiddenCount,
                                             DateTime CreatedAt,
-                                            DateTime UpdatedAt);
+                                            DateTime UpdatedAt,
+                                            ReconciliationCounts? Reconciliation = null,
+                                            int ActiveDecisions = 0);
 
 public sealed record ImportPreviousStatement(Guid Id,
                                              string SourceType,
@@ -198,7 +203,9 @@ public sealed record ImportStatementDetail(ImportStatementSummary Summary,
                                            IReadOnlyList<ImportStatementRowRecord> Rows,
                                            int Page,
                                            int PageSize,
-                                           long ExpectedTransactionCount);
+                                           long ExpectedTransactionCount,
+                                           ActiveEvidence[]? Evidence = null,
+                                           int EvidencePage = 1);
 
 public sealed record ImportHistoryPage(IReadOnlyList<ImportStatementSummary> Items, string? NextCursor);
 
@@ -221,7 +228,9 @@ public sealed record ImportDecision(Guid RowId,
                                     bool? KeepWithoutDescription = null,
                                     string? Description = null,
                                     bool? ReplaceExistingDescription = null,
-                                    Guid? ReplaceTransactionId = null);
+                                    Guid? ReplaceTransactionId = null,
+                                    string? ReconciliationAction = null,
+                                    Guid? MatchTarget = null);
 
 public sealed class ImportStoreException(string error) : Exception(error)
 {
@@ -260,7 +269,7 @@ public static class ImportErrorCodes
 /// snapshots, receipts, history, and the statement lifecycle. Every query is
 /// scoped by <c>customer_id</c>; financial source text never enters a log.
 /// </summary>
-public sealed class StatementImportStore
+public sealed partial class StatementImportStore
 {
     private static readonly JsonSerializerOptions _storageJson = new()
     {
@@ -289,6 +298,8 @@ public sealed class StatementImportStore
                s.possible_duplicate_count AS "PossibleDuplicateCount",
                s.exact_override_count AS "ExactOverrideCount",
                s.statement_override_count AS "StatementOverrideCount",
+               s.reconciliation_counts::text AS "ReconciliationCounts",
+               (SELECT COUNT(*) FROM statement_reconciliations d WHERE d.customer_id = s.customer_id AND d.supporting_import_id = s.id) AS "ActiveDecisions",
                s.is_hidden AS "IsHidden",
                s.version AS "Version",
                COALESCE((
@@ -317,6 +328,8 @@ public sealed class StatementImportStore
                s.possible_duplicate_count AS "PossibleDuplicateCount",
                s.exact_override_count AS "ExactOverrideCount",
                s.statement_override_count AS "StatementOverrideCount",
+               s.reconciliation_counts::text AS "ReconciliationCounts",
+               (SELECT COUNT(*) FROM statement_reconciliations d WHERE d.customer_id = s.customer_id AND d.supporting_import_id = s.id) AS "ActiveDecisions",
                s.is_hidden AS "IsHidden",
                s.version AS "Version",
                COALESCE(h.live_hidden_count, 0) AS "LiveHiddenCount",
@@ -331,8 +344,8 @@ public sealed class StatementImportStore
         WHERE s.customer_id = {0}
           AND (CAST({1} AS uuid) IS NULL OR s.financial_account_id = CAST({1} AS uuid))
           AND ({2} = 'all'
-               OR ({2} = 'hidden' AND COALESCE(h.live_hidden_count, 0) > 0)
-               OR ({2} = 'visible' AND COALESCE(h.live_hidden_count, 0) = 0))
+               OR ({2} = 'hidden' AND (s.is_hidden OR COALESCE(h.live_hidden_count, 0) > 0))
+               OR ({2} = 'visible' AND NOT s.is_hidden AND COALESCE(h.live_hidden_count, 0) = 0))
           AND (CAST({3} AS timestamptz) IS NULL OR (s.created_at, s.id) < (CAST({3} AS timestamptz), CAST({4} AS uuid)))
         ORDER BY s.created_at DESC, s.id DESC
         LIMIT {5}
@@ -368,7 +381,8 @@ public sealed class StatementImportStore
                                                             DateOnly endDate,
                                                             ParsedStatement parsed,
                                                             string? sourceFilename = null,
-                                                            CancellationToken cancellationToken = default)
+                                                            CancellationToken cancellationToken = default,
+                                                            CorrectionSource? correction = null)
     {
         Guid customerId = authority.CustomerId;
         if (parsed.Rows.Count == 0)
@@ -405,6 +419,8 @@ public sealed class StatementImportStore
 
         var snapshot = await ComputeDuplicateSnapshotAsync(context, customerId, accountId, parsed.SourceType, parsed.Rows, null, cancellationToken);
         var rows = snapshot.Rows.Select(WithReviewDefaults).ToArray();
+        string statementFingerprint = StatementIdentity.ComputeStatementFingerprint(parsed.Rows, startDate, endDate);
+        await BindDecisionsAsync(context, customerId, accountId, parsed, startDate, endDate, statementFingerprint, correction, rows, cancellationToken);
         long payloadBytes = EstimatePayload(parsed, config, rows);
         if (usedPayloadBytes + payloadBytes > ImportLimits.MaxOpenReviewPayloadBytes)
         {
@@ -412,7 +428,6 @@ public sealed class StatementImportStore
         }
         var counts = CountRows(rows);
         string summaryHash = ComputeSummaryHash(reviewId, 1, rows, counts, statementOverride: false);
-        string statementFingerprint = StatementIdentity.ComputeStatementFingerprint(parsed.Rows, startDate, endDate);
 
         await InsertReviewAsync(
             context,
@@ -464,7 +479,8 @@ public sealed class StatementImportStore
             0,
             payloadBytes,
             now,
-            now);
+            now,
+            Counts(rows));
         ImportReviewRowRecord[] ordered = rows
             .OrderBy(row => row.TransactionDate is null ? 1 : 0)
             .ThenBy(row => row.TransactionDate)
@@ -521,7 +537,9 @@ public sealed class StatementImportStore
                                                          bool repeatsInFileOnly = false,
                                                          bool excludePossibleDuplicates = false,
                                                          string? description = null,
-                                                         CancellationToken cancellationToken = default)
+                                                         CancellationToken cancellationToken = default,
+                                                         bool pendingOnly = false,
+                                                         bool excludeComparison = false)
     {
         Guid customerId = authority.CustomerId;
         page = Math.Max(1, page);
@@ -552,8 +570,26 @@ public sealed class StatementImportStore
         await _readObserver.AfterHeaderBeforeRowsAsync(reviewId, cancellationToken);
 
         bool descending = string.Equals(sortDirection, "desc", StringComparison.OrdinalIgnoreCase);
-        var rows = await ReadReviewRowsAsync(context, reviewId, page, pageSize, descending, possibleDuplicatesOnly, untaggedOnly, repeatsInFileOnly, excludePossibleDuplicates, normalizedDescription, cancellationToken);
-        int total = await CountReviewRowsAsync(context, reviewId, possibleDuplicatesOnly, untaggedOnly, repeatsInFileOnly, excludePossibleDuplicates, normalizedDescription, cancellationToken);
+        var rows = await ReadReviewRowsAsync(context, reviewId, page, pageSize, descending, possibleDuplicatesOnly, untaggedOnly, repeatsInFileOnly, excludePossibleDuplicates, normalizedDescription, cancellationToken, pendingOnly, excludeComparison);
+        int total = await CountReviewRowsAsync(context, reviewId, possibleDuplicatesOnly, untaggedOnly, repeatsInFileOnly, excludePossibleDuplicates, normalizedDescription, cancellationToken, pendingOnly, excludeComparison);
+        if (summary.Reconciliation == null ||
+            !await context.FinancialAccounts.AnyAsync(a => a.CustomerId == customerId && a.Id == summary.FinancialAccountId && a.ImportVersion == summary.AccountImportVersion, cancellationToken))
+        {
+            // Keep the review reachable for refresh, but never return old target
+            // identifiers or descriptions after ownership could have changed.
+            summary = summary with { NeedsRefresh = true };
+            rows = rows.Select(r => r with
+            {
+                DuplicateState = "none",
+                DuplicateReasons = [],
+                MatchingTransactionIds = [],
+                MatchingImportIds = [],
+                NearCandidates = [],
+                NearCandidateTotal = 0,
+                ReplaceTransactionId = null,
+                Reconciliation = null,
+            }).ToArray();
+        }
         await scope.CommitAsync(cancellationToken);
 
         return new ImportReviewDetail(summary, new ImportReviewPage(rows, total, page, pageSize));
@@ -585,13 +621,15 @@ public sealed class StatementImportStore
             throw new ImportStoreException(ImportErrorCodes.NotFound);
         }
         await LockQuotaAsync(context, customerId, cancellationToken);
-        await LockAccountAsync(context, customerId, accountId.Value, cancellationToken);
+        ImportAccountRecord locked = await LockAccountAsync(context, customerId, accountId.Value, cancellationToken);
         var summary = await ReadReviewHeaderAsync(context, customerId, reviewId, true, cancellationToken);
         if (summary is null)
         {
             throw new ImportStoreException(ImportErrorCodes.NotFound);
         }
         EnsureEditable(summary, expectedVersion);
+        if (summary.Reconciliation == null || locked.ImportVersion != summary.AccountImportVersion)
+            throw new ImportStoreException(ImportErrorCodes.ReviewStale);
 
         if (IsCategoryOnlyPatch(decisions, statementOverride))
         {
@@ -602,6 +640,7 @@ public sealed class StatementImportStore
 
         var rows = (await ReadReviewRowsAsync(context, reviewId, 1, int.MaxValue, descending: false, possibleDuplicatesOnly: false, untaggedOnly: false, repeatsInFileOnly: false, excludePossibleDuplicates: false, description: null, cancellationToken: cancellationToken)).ToList();
         var byId = rows.ToDictionary(row => row.RowId);
+        ValidateActions(decisions, byId);
         foreach (var decision in decisions)
         {
             if (!byId.TryGetValue(decision.RowId, out var row))
@@ -636,12 +675,13 @@ public sealed class StatementImportStore
                         WithinFileState = state,
                         Skip = skip,
                         Override = skip ? false : groupRow.Override,
+                        Reconciliation = ApplyAction(groupRow, decision, skip),
                     };
                 }
                 continue;
             }
 
-            bool skipValue = decision.Skip ?? row.Skip;
+            bool skipValue = decision.ReconciliationAction != null ? decision.ReconciliationAction is "skip" or "acknowledge_exact" : decision.Skip ?? row.Skip;
             bool overrideValue = decision.Override ?? row.Override;
             bool keepWithoutDescriptionValue = decision.KeepWithoutDescription ?? row.KeepWithoutDescription;
             string descriptionValue = row.Description;
@@ -714,10 +754,6 @@ public sealed class StatementImportStore
             {
                 replaceTransactionIdValue = null;
             }
-            if (skipValue && overrideValue)
-            {
-                throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
-            }
             if (overrideValue && row.DuplicateState is not ("suppressed" or "suppressed_within_file") && !row.HasAmbiguousDescriptionMatch)
             {
                 throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
@@ -732,6 +768,10 @@ public sealed class StatementImportStore
                 }
                 withinFileState = decision.WithinFileState;
                 skipValue = decision.WithinFileState == "skip";
+            }
+            if (skipValue && overrideValue)
+            {
+                throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
             }
             if (skipValue || overrideValue)
             {
@@ -794,6 +834,7 @@ public sealed class StatementImportStore
             {
                 Description = descriptionValue,
                 NormalizedDescription = normalizedDescriptionValue,
+                Reconciliation = ApplyAction(row, decision, skipValue),
                 Skip = skipValue,
                 Override = overrideValue,
                 ReplaceTransactionId = replaceTransactionIdValue,
@@ -806,7 +847,7 @@ public sealed class StatementImportStore
         }
 
         var decidedRows = byId.Values.OrderBy(row => row.SourceRowNumber).ThenBy(row => row.RowId).ToArray();
-        var decisionMap = decidedRows.ToDictionary(row => row.RowId, row => new RowDecision(row.Skip, row.Override));
+        var decisionMap = decidedRows.ToDictionary(row => row.RowId, Allocation);
         var snapshot = await ComputeDuplicateSnapshotAsync(context, customerId, accountId.Value, summary.SourceKind, decidedRows.Select(ToParsedRow).ToArray(), decisionMap, cancellationToken);
         var freshById = snapshot.Rows.ToDictionary(row => row.RowId);
         var updatedRows = new List<ImportReviewRowRecord>(decidedRows.Length);
@@ -869,8 +910,9 @@ public sealed class StatementImportStore
                 };
             }
             updatedRows.Add(merged);
-            await UpdateDuplicateSnapshotAsync(context, merged, cancellationToken);
         }
+        ResolveGraph(updatedRows, byId, freshById, false);
+        foreach (ImportReviewRowRecord merged in updatedRows) await UpdateDuplicateSnapshotAsync(context, merged, cancellationToken);
 
         bool overrideFlag = statementOverride ?? summary.StatementOverride;
         int oldRowsJson = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(rows, _storageJson));
@@ -902,6 +944,7 @@ public sealed class StatementImportStore
             PossibleDuplicateCount = counts.PossibleDuplicates,
             ExactOverrideCount = counts.ExactOverrides,
             CategorisedCount = CountCategorised(updatedRows),
+            Reconciliation = Counts(updatedRows),
             StatementOverride = overrideFlag,
             StatementOverrideCount = overrideFlag ? 1 : 0,
             PayloadBytes = payloadBytes,
@@ -917,7 +960,8 @@ public sealed class StatementImportStore
         }
         foreach (ImportDecision decision in decisions)
         {
-            if (decision.Skip is not null ||
+            if (decision.ReconciliationAction != null || decision.MatchTarget != null ||
+                decision.Skip is not null ||
                 decision.Override is not null ||
                 decision.KeepWithoutDescription is not null ||
                 decision.Description is not null ||
@@ -1097,7 +1141,8 @@ public sealed class StatementImportStore
         EnsureEditable(summary, expectedVersion);
 
         var existingRows = await ReadReviewRowsAsync(context, reviewId, 1, int.MaxValue, descending: false, possibleDuplicatesOnly: false, untaggedOnly: false, repeatsInFileOnly: false, excludePossibleDuplicates: false, description: null, cancellationToken: cancellationToken);
-        var decisionMap = existingRows.ToDictionary(row => row.RowId, row => new RowDecision(row.Skip, row.Override));
+        int oldRowsJson = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(existingRows, _storageJson));
+        var decisionMap = existingRows.ToDictionary(row => row.RowId, Allocation);
         var parsedRows = existingRows.Select(ToParsedRow).ToArray();
         var snapshot = await ComputeDuplicateSnapshotAsync(context, customerId, accountId.Value, summary.SourceKind, parsedRows, decisionMap, cancellationToken);
         var freshById = snapshot.Rows.ToDictionary(row => row.RowId);
@@ -1184,10 +1229,33 @@ public sealed class StatementImportStore
                 };
             }
             refreshed.Add(refreshedRow);
-            await UpdateDuplicateSnapshotAsync(context, refreshedRow, cancellationToken);
         }
+        if (existingRows.Any(r => r.Reconciliation == null))
+        {
+            if (summary.StartDate == null || summary.EndDate == null ||
+                StatementIdentity.ComputeStatementFingerprint(parsedRows, summary.StartDate.Value, summary.EndDate.Value) != summary.StatementFingerprint)
+                throw new ImportStoreException(ImportErrorCodes.ReviewStale);
 
-        int oldRowsJson = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(existingRows, _storageJson));
+            Dictionary<Guid, (int Slot, ReconciliationSlotRange? Range)> slots = [];
+            int slot = 1;
+            foreach (IGrouping<string, ParsedStatementRow> group in parsedRows.GroupBy(StatementIdentity.RowSignature).OrderBy(group => group.Key, StringComparer.Ordinal))
+            {
+                ReconciliationSlotRange? range = group.Count() > 1 ? new(slot, group.Count()) : null;
+                foreach (ParsedStatementRow row in group)
+                {
+                    slots.Add(row.RowId, (slot++, range));
+                }
+            }
+            existingRows = existingRows.Select(r => r with
+            {
+                Reconciliation = r.Reconciliation ?? new(slots[r.RowId].Slot, [], Action: r.Skip && !IsSuppressedRow(r) ? "skip" : null,
+                    ExactDefault: r.Skip && IsSuppressedRow(r), SlotRange: slots[r.RowId].Range),
+            }).ToArray();
+        }
+        (IReadOnlyList<ImportReviewRowRecord> rebound, HashSet<Guid> changedHistory) = await RebindHistoryAsync(context, customerId, summary, existingRows, cancellationToken);
+        ResolveGraph(refreshed, rebound.ToDictionary(r => r.RowId), freshById, true, changedHistory);
+        foreach (ImportReviewRowRecord refreshedRow in refreshed) await UpdateDuplicateSnapshotAsync(context, refreshedRow, cancellationToken);
+
         int newRowsJson = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(refreshed, _storageJson));
         long payloadBytes = Math.Max(0, summary.PayloadBytes + newRowsJson - oldRowsJson);
         var (openReviews, usedPayload) = await QuotaUsageExcludingAsync(context, customerId, reviewId, cancellationToken);
@@ -1217,6 +1285,8 @@ public sealed class StatementImportStore
             PossibleDuplicateCount = counts.PossibleDuplicates,
             ExactOverrideCount = counts.ExactOverrides,
             CategorisedCount = CountCategorised(refreshed),
+            Reconciliation = Counts(refreshed),
+            PayloadBytes = payloadBytes,
             AccountImportVersion = account.ImportVersion,
             UpdatedAt = DateTime.UtcNow,
         };
@@ -1360,6 +1430,7 @@ public sealed class StatementImportStore
         string[] ids = incoming.Where(row => row.Value is not null).Select(row => row.Value!).Distinct(StringComparer.Ordinal).ToArray();
         decimal[] amounts = incoming.Select(row => row.Cents / 100m).Distinct().ToArray();
         DateOnly[] dates = incoming.Select(row => row.Date).Distinct().ToArray();
+        dates = dates.SelectMany(StatementReconciliationPolicy.Neighbours).Distinct().ToArray();
 
         var existing = new Dictionary<Guid, ExistingRow>();
         if (identityKeys.Length > 0)
@@ -1397,7 +1468,8 @@ public sealed class StatementImportStore
             }
         }
 
-        var existingList = existing.Values.ToList();
+        if (existing.Count > 20_000) throw new ImportStoreException(ImportErrorCodes.ProcessingLimit);
+        var existingList = existing.Values.OrderBy(row => row.OccurrenceIndex).ThenBy(row => row.Id).ToList();
         foreach (var group in existingList.GroupBy(row => row.IdentityKey, StringComparer.Ordinal))
         {
             var first = group.First();
@@ -1439,7 +1511,7 @@ public sealed class StatementImportStore
         }
         var existingByIdentity = existingList.GroupBy(row => row.IdentityKey).ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
         var existingByStable = existingList.Where(row => row.Namespace is not null && row.Value is not null).GroupBy(row => (row.Namespace!, row.Value!)).ToDictionary(group => group.Key, group => group.ToList());
-        var existingByAmount = existingList.GroupBy(row => row.Cents).ToDictionary(group => group.Key, group => group.ToList());
+        var existingByAmount = existingList.ToLookup(row => (row.Cents, row.Date));
 
         var snapshots = parsedRows.Select(row => new MutableSnapshot(row)).ToArray();
         int comparisons = 0;
@@ -1501,6 +1573,7 @@ public sealed class StatementImportStore
 
                 foreach (var match in stableMatches)
                 {
+                    if (++comparisons > 250_000) throw new ImportStoreException(ImportErrorCodes.ProcessingLimit);
                     if (match.IdentityKey == incomingRow.IdentityKey)
                     {
                         continue;
@@ -1523,31 +1596,35 @@ public sealed class StatementImportStore
             }
         }
 
-        // Near-duplicate scan: exact transaction date and amount, excluding the
-        // exact identity. A date that differs suggests a separate transaction,
-        // even at the same merchant and amount. The comparison cap is a safe
-        // processing bound, never a silent policy truncation.
+        HashSet<Guid> reserved = snapshots.SelectMany(s => s.MatchingTransactionIds).ToHashSet();
         foreach (var incomingRow in incoming)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (existingByAmount.TryGetValue(incomingRow.Cents, out var sameAmount))
+            foreach (DateOnly day in StatementReconciliationPolicy.Neighbours(incomingRow.Date))
             {
-                foreach (var candidate in sameAmount)
+                foreach (ExistingRow candidate in existingByAmount[(incomingRow.Cents, day)])
                 {
-                    if (candidate.Date != incomingRow.Date || candidate.IdentityKey == incomingRow.IdentityKey)
+                    if (++comparisons > 250_000) throw new ImportStoreException(ImportErrorCodes.ProcessingLimit);
+                    if (candidate.IdentityKey == incomingRow.IdentityKey ||
+                        (candidate.Namespace != null && candidate.Namespace == incomingRow.Namespace))
                     {
                         continue;
                     }
 
-                    if (++comparisons > 250_000)
-                    {
-                        throw new ImportStoreException(ImportErrorCodes.ProcessingLimit);
-                    }
-                    double similarity = Jaccard(incomingRow.NormalizedDescription, candidate.NormalizedDescription);
                     bool incomingUnavailable = parsedRows[incomingRow.Index].Warnings.Contains(ValidationCodes.DescriptionUnavailable, StringComparer.Ordinal) ||
                                                incomingRow.NormalizedDescription.Length == 0;
                     bool existingUnavailable = candidate.DescriptionUnavailable || candidate.NormalizedDescription.Length == 0;
                     bool uncertainDescription = incomingUnavailable || existingUnavailable;
+                    MutableSnapshot current = snapshots[incomingRow.Index];
+                    if (current.Row.IsValid && current.MatchingTransactionIds.Count == 0 && !reserved.Contains(candidate.Id) &&
+                        StatementReconciliationPolicy.Opposite(sourceKind, candidate.SourceType) &&
+                        StatementReconciliationPolicy.Reason(incomingRow.Date, incomingRow.NormalizedDescription, candidate.Date, candidate.NormalizedDescription, uncertainDescription) is string reason)
+                    {
+                        current.Edges.Add(new(candidate.Id, candidate.Version, reason));
+                    }
+                    if (candidate.Date != incomingRow.Date) continue;
+
+                    double similarity = Jaccard(incomingRow.NormalizedDescription, candidate.NormalizedDescription);
                     if (similarity >= 0.5 || uncertainDescription)
                     {
                         bool ambiguous = SupportsAmbiguousDescriptionResolution(sourceKind) &&
@@ -1580,18 +1657,18 @@ public sealed class StatementImportStore
             }
         }
 
-        var incomingByAmount = incoming.GroupBy(row => row.Cents).ToDictionary(group => group.Key, group => group.ToList());
+        var incomingByAmount = incoming.GroupBy(row => (row.Cents, row.Date)).ToDictionary(group => group.Key, group => group.ToList());
         foreach (var first in incoming)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!incomingByAmount.TryGetValue(first.Cents, out var sameAmount))
+            if (!incomingByAmount.TryGetValue((first.Cents, first.Date), out var sameAmount))
             {
                 continue;
             }
 
             foreach (var second in sameAmount)
             {
-                if (second.Index <= first.Index || first.IdentityKey == second.IdentityKey || first.Date != second.Date)
+                if (second.Index <= first.Index)
                 {
                     continue;
                 }
@@ -1600,6 +1677,8 @@ public sealed class StatementImportStore
                 {
                     throw new ImportStoreException(ImportErrorCodes.ProcessingLimit);
                 }
+                if (first.IdentityKey == second.IdentityKey || (first.Namespace != null && first.Namespace == second.Namespace && first.Value != second.Value)) continue;
+
                 double similarity = Jaccard(first.NormalizedDescription, second.NormalizedDescription);
                 bool uncertainDescription = parsedRows[first.Index].Warnings.Contains(ValidationCodes.DescriptionUnavailable, StringComparer.Ordinal) ||
                                             parsedRows[second.Index].Warnings.Contains(ValidationCodes.DescriptionUnavailable, StringComparer.Ordinal) ||
@@ -1709,7 +1788,8 @@ public sealed class StatementImportStore
                 snapshot.SuggestedCategoryId,
                 false,
                 snapshot.SuggestedTagEvidence.Count == 0 ? null : snapshot.SuggestedTagEvidence,
-                snapshot.SuggestedCategoryEvidence));
+                snapshot.SuggestedCategoryEvidence,
+                Reconciliation: new(0, snapshot.Edges.OrderBy(edge => edge.Id).ToArray())));
         }
 
         return new DuplicateSnapshot(rows);
@@ -1987,7 +2067,20 @@ public sealed class StatementImportStore
                       AND r.skip = FALSE
                       AND r.transaction_date IS NOT NULL AND r.amount_cents IS NOT NULL
                       AND (r.duplicate_state NOT IN ('suppressed', 'suppressed_within_file') OR r.override)
+                      AND r.replace_transaction_id IS NULL AND (r.reconciliation_state->>'action') IS DISTINCT FROM 'match'
                       AND r.selected_category_id IS NOT NULL) AS "CategorisedCount",
+                   (SELECT CASE WHEN COUNT(reconciliation_state) = COUNT(*) AND COUNT(*) > 0 THEN jsonb_build_object(
+                        'candidates', COUNT(*) FILTER (WHERE edges > 0),
+                        'singles', COUNT(*) FILTER (WHERE edges = 1),
+                        'ambiguous', COUNT(*) FILTER (WHERE edges > 1),
+                        'pairs', SUM(edges),
+                        'pending', COUNT(*) FILTER (WHERE reconciliation_state->>'pending' IS NOT NULL),
+                        'exact', COUNT(*) FILTER (WHERE duplicate_state IN ('suppressed','suppressed_within_file') AND NOT override AND (reconciliation_state->>'action') IS DISTINCT FROM 'skip'),
+                        'confirmed', COUNT(*) FILTER (WHERE reconciliation_state->>'action' = 'match')
+                    )::text END FROM (
+                        SELECT reconciliation_state, duplicate_state, override, jsonb_array_length(reconciliation_state->'edges') AS edges
+                        FROM import_review_rows r WHERE r.review_id = import_reviews.id
+                    ) decisions) AS "ReconciliationCounts",
                    statement_override AS "StatementOverride",
                    statement_override_count AS "StatementOverrideCount",
                    payload_bytes AS "PayloadBytes",
@@ -2032,7 +2125,8 @@ public sealed class StatementImportStore
                 row.StatementOverrideCount,
                 row.PayloadBytes,
                 row.CreatedAt,
-                row.UpdatedAt);
+                row.UpdatedAt,
+                ReadCounts(row.ReconciliationCounts));
     }
 
     private static async Task<IReadOnlyList<ImportReviewRowRecord>> ReadReviewRowsAsync(ArgusDbContext context,
@@ -2045,7 +2139,9 @@ public sealed class StatementImportStore
                                                                                         bool repeatsInFileOnly,
                                                                                         bool excludePossibleDuplicates,
                                                                                         string? description,
-                                                                                        CancellationToken cancellationToken)
+                                                                                        CancellationToken cancellationToken,
+                                                                                        bool pendingOnly = false,
+                                                                                        bool excludeComparison = false)
     {
         string orderBy = descending
             ? "transaction_date DESC NULLS LAST, source_row_number DESC, row_id DESC"
@@ -2073,6 +2169,7 @@ public sealed class StatementImportStore
                    matching_transaction_ids::text AS "MatchingTransactionIds",
                    matching_import_ids::text AS "MatchingImportIds",
                    near_candidates::text AS "NearCandidates",
+                   reconciliation_state::text AS "ReconciliationState",
                    near_candidate_total AS "NearCandidateTotal",
                    within_file_group AS "WithinFileGroup",
                    within_file_state AS "WithinFileState",
@@ -2101,6 +2198,8 @@ public sealed class StatementImportStore
                     OR duplicate_reasons @> '["stable_id_changed"]'::jsonb
                   ))
               AND ({5} = '' OR normalized_description LIKE {6} ESCAPE '\')
+              AND (NOT {9} OR reconciliation_state->>'pending' IS NOT NULL)
+              AND ({10} = FALSE OR COALESCE(jsonb_array_length(reconciliation_state->'edges'), 0) = 0)
             ORDER BY
             """;
         string sql = string.Concat(rowSql, "\n", orderBy, "\nLIMIT {7} OFFSET {8}");
@@ -2114,7 +2213,7 @@ public sealed class StatementImportStore
             normalizedDescription,
             descriptionPattern,
             pageSize == int.MaxValue ? 100_000 : pageSize,
-            pageSize == int.MaxValue ? 0 : (page - 1) * pageSize).ToListAsync(cancellationToken);
+            pageSize == int.MaxValue ? 0 : (page - 1) * pageSize, pendingOnly, excludeComparison).ToListAsync(cancellationToken);
 
         return rows.Select(MapReviewRow).ToList();
     }
@@ -2152,7 +2251,8 @@ public sealed class StatementImportStore
         row.CategoryDecided,
         ReadTagEvidence(row.SuggestedTagEvidence),
         ReadCategoryEvidence(row.SuggestedCategoryEvidence),
-        row.ReplaceTransactionId);
+        row.ReplaceTransactionId,
+        row.ReconciliationState is null ? null : JsonSerializer.Deserialize<ReconciliationState>(row.ReconciliationState, _storageJson));
 
     private static Dictionary<Guid, SuggestionEvidence>? ReadTagEvidence(string? json)
     {
@@ -2179,7 +2279,9 @@ public sealed class StatementImportStore
                                                         bool repeatsInFileOnly,
                                                         bool excludePossibleDuplicates,
                                                         string? description,
-                                                        CancellationToken cancellationToken)
+                                                        CancellationToken cancellationToken,
+                                                        bool pendingOnly = false,
+                                                        bool excludeComparison = false)
     {
         string normalizedDescription = description ?? string.Empty;
         string descriptionPattern = normalizedDescription.Length == 0
@@ -2201,7 +2303,9 @@ public sealed class StatementImportStore
                     OR duplicate_reasons @> '["stable_id_changed"]'::jsonb
                   ))
               AND ({5} = '' OR normalized_description LIKE {6} ESCAPE '\')
-            """, reviewId, possibleDuplicatesOnly, untaggedOnly, repeatsInFileOnly, excludePossibleDuplicates, normalizedDescription, descriptionPattern).SingleAsync(cancellationToken);
+              AND (NOT {7} OR reconciliation_state->>'pending' IS NOT NULL)
+              AND ({8} = FALSE OR COALESCE(jsonb_array_length(reconciliation_state->'edges'), 0) = 0)
+            """, reviewId, possibleDuplicatesOnly, untaggedOnly, repeatsInFileOnly, excludePossibleDuplicates, normalizedDescription, descriptionPattern, pendingOnly, excludeComparison).SingleAsync(cancellationToken);
 
         return (int)count;
     }
@@ -2308,7 +2412,7 @@ public sealed class StatementImportStore
                 matching_transaction_ids, matching_import_ids, near_candidates, near_candidate_total,
                 within_file_group, within_file_state, skip, override, keep_without_description, suggested_tag_ids, selected_tag_ids,
                 suggested_tag_evidence, suggested_category_id, suggested_category_evidence,
-                selected_category_id, category_decided, created_at, updated_at)
+                selected_category_id, category_decided, created_at, updated_at, reconciliation_state)
             SELECT t.row_id, t.review_id, t.customer_id, t.source_line, t.source_page, t.source_row_number,
                    CAST(t.raw_values AS jsonb), t.transaction_date, t.description, t.normalized_description,
                    t.amount_cents, t.source_id_namespace, t.source_id_value,
@@ -2319,7 +2423,7 @@ public sealed class StatementImportStore
                    CAST(t.suggested_tag_ids AS jsonb), CAST(t.selected_tag_ids AS jsonb),
                    CAST(t.suggested_tag_evidence AS jsonb), t.suggested_category_id,
                    CAST(t.suggested_category_evidence AS jsonb), t.selected_category_id,
-                   t.category_decided, t.created_at, t.updated_at
+                   t.category_decided, t.created_at, t.updated_at, CAST(t.reconciliation_state AS jsonb)
             FROM unnest(
                 CAST({batch.Select(row => row.RowId).ToArray()} AS uuid[]),
                 CAST({Enumerable.Repeat(reviewId, count).ToArray()} AS uuid[]),
@@ -2355,7 +2459,8 @@ public sealed class StatementImportStore
                 CAST({batch.Select(row => row.SelectedCategoryId).ToArray()} AS uuid[]),
                 CAST({batch.Select(row => row.CategoryDecided).ToArray()} AS boolean[]),
                 CAST({Enumerable.Repeat(now, count).ToArray()} AS timestamptz[]),
-                CAST({Enumerable.Repeat(now, count).ToArray()} AS timestamptz[])
+                CAST({Enumerable.Repeat(now, count).ToArray()} AS timestamptz[]),
+                CAST({batch.Select(row => StateJson(row)).ToArray()} AS text[])
             ) AS t(
                 row_id, review_id, customer_id, source_line, source_page, source_row_number, raw_values,
                 transaction_date, description, normalized_description, amount_cents, source_id_namespace,
@@ -2363,7 +2468,7 @@ public sealed class StatementImportStore
                 matching_transaction_ids, matching_import_ids, near_candidates, near_candidate_total,
                 within_file_group, within_file_state, skip, override, keep_without_description, suggested_tag_ids, selected_tag_ids,
                 suggested_tag_evidence, suggested_category_id, suggested_category_evidence,
-                selected_category_id, category_decided, created_at, updated_at)
+                selected_category_id, category_decided, created_at, updated_at, reconciliation_state)
             """, cancellationToken);
     }
 
@@ -2389,6 +2494,7 @@ public sealed class StatementImportStore
         MatchingTransactionIds = ToJsonDocument(row.MatchingTransactionIds),
         MatchingImportIds = ToJsonDocument(row.MatchingImportIds),
         NearCandidates = ToJsonDocument(row.NearCandidates),
+        ReconciliationState = row.Reconciliation is null ? null : ToJsonDocument(row.Reconciliation),
         NearCandidateTotal = row.NearCandidateTotal,
         WithinFileGroup = row.WithinFileGroup,
         WithinFileState = row.WithinFileState,
@@ -2594,6 +2700,8 @@ public sealed class StatementImportStore
         await context.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE import_review_rows
             SET duplicate_state = {row.DuplicateState},
+                reconciliation_state = CAST({StateJson(row)} AS jsonb),
+                skip = {row.Skip},
                 duplicate_reasons = CAST({duplicateReasons} AS jsonb),
                 matching_transaction_ids = CAST({matchingTransactionIds} AS jsonb),
                 matching_import_ids = CAST({matchingImportIds} AS jsonb),
@@ -2695,7 +2803,8 @@ public sealed class StatementImportStore
                 transaction.SourceType,
                 transaction.DescriptionUnavailable,
                 transaction.DescriptionProvenance,
-                transaction.StatementImportId))
+                transaction.StatementImportId,
+                transaction.Version))
             .ToListAsync(cancellationToken);
         if (rows.Count > 20_000)
         {
@@ -2761,13 +2870,13 @@ public sealed class StatementImportStore
             bool isSuppressed = IsSuppressedRow(row);
             if (row.Skip)
             {
-                if (isSuppressed)
+                if (isSuppressed && row.Reconciliation?.Action != "skip")
                 {
                     suppressed++;
                 }
                 continue;
             }
-            if (row.ReplaceTransactionId is not null)
+            if (row.ReplaceTransactionId is not null || row.Reconciliation?.Action == "match")
             {
                 suppressed++;
                 continue;
@@ -2800,6 +2909,7 @@ public sealed class StatementImportStore
     private static int CountCategorised(IReadOnlyList<ImportReviewRowRecord> rows) =>
         rows.Count(row =>
             !row.Skip &&
+            row.Reconciliation?.Action != "match" &&
             row.ReplaceTransactionId is null &&
             row.TransactionDate is not null &&
             row.AmountCents is not null &&
@@ -2891,6 +3001,11 @@ public sealed class StatementImportStore
         foreach (var row in rows.OrderBy(row => row.RowId))
         {
             Add(row.RowId.ToString("N"));
+            if (row.Reconciliation is not null)
+            {
+                Add(StateJson(row)!);
+                Add(string.Join(',', row.MatchingTransactionIds));
+            }
             Add(row.Skip ? "1" : "0");
             Add(row.Override ? "1" : "0");
             Add(row.ReplaceTransactionId?.ToString("N") ?? string.Empty);
@@ -3051,13 +3166,15 @@ public sealed class StatementImportStore
         {
             throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
         }
+        await CheckGraphAsync(context, customerId, review, rows, cancellationToken);
         var validRows = rows.Where(row => row.TransactionDate is not null && row.AmountCents is not null).ToList();
-        if (validRows.Count == 0 || validRows.All(row => row.Skip && !IsSuppressedRow(row)))
+        if (validRows.Count == 0 || validRows.All(row => row.Skip && (!IsSuppressedRow(row) || row.Reconciliation?.Action == "skip")))
         {
             throw new ImportStoreException(ImportErrorCodes.NoIncludedRows);
         }
         var included = rows.Where(row =>
             !row.Skip &&
+            row.Reconciliation?.Action != "match" &&
             row.ReplaceTransactionId is null &&
             (row.DuplicateState is not ("suppressed" or "suppressed_within_file") || row.Override)).ToList();
         var replacementRows = rows.Where(row => !row.Skip && row.ReplaceTransactionId is not null).ToList();
@@ -3168,6 +3285,7 @@ public sealed class StatementImportStore
             ExactOverrideCount = counts.ExactOverrides,
             StatementOverrideCount = review.StatementOverride ? 1 : 0,
             OverrideSummary = JsonDocument.Parse(overrideSummary),
+            ReconciliationCounts = review.Reconciliation == null ? null : ToJsonDocument(review.Reconciliation),
             IsHidden = false,
             HiddenAt = null,
             CreatedAt = createdAt,
@@ -3193,6 +3311,8 @@ public sealed class StatementImportStore
             await InsertTagLinkBatchAsync(context, batch, customerId, createdAt, cancellationToken);
         }
         _faults.OnStep("tag_links_inserted");
+        await SaveDecisionsAsync(context, customerId, accountId.Value, statementId, rows, cancellationToken);
+        _faults.OnStep("reconciliation_saved");
 
         string resultJson = JsonSerializer.Serialize(new
         {
@@ -3385,7 +3505,8 @@ public sealed class StatementImportStore
                                                                Guid statementId,
                                                                int page,
                                                                int pageSize,
-                                                               CancellationToken cancellationToken = default)
+                                                               CancellationToken cancellationToken = default,
+                                                               int evidencePage = 1)
     {
         Guid customerId = authority.CustomerId;
         page = Math.Max(1, page);
@@ -3403,9 +3524,17 @@ public sealed class StatementImportStore
                 transaction => transaction.CustomerId == customerId && transaction.StatementImportId == statementId,
                 cancellationToken);
         var rows = await ReadStatementRowsAsync(context, customerId, statementId, page, pageSize, cancellationToken);
+        if (evidencePage is < 1 or > 1000) throw new ImportStoreException(ImportErrorCodes.InvalidRequest);
+        ActiveEvidence[] evidence = await (from d in context.StatementReconciliations.AsNoTracking()
+                                           join t in context.Transactions.AsNoTracking() on d.TargetTransactionId equals t.Id into matches
+                                           from target in matches.DefaultIfEmpty()
+                                           where d.CustomerId == customerId && d.SupportingImportId == statementId
+                                           orderby d.SourceSlot
+                                           select new ActiveEvidence(d.SourceSlot, d.Decision, d.SupportingDate, d.TargetTransactionId, (Guid?)target.StatementImportId, (DateOnly?)target.TransactionDate))
+            .Skip((evidencePage - 1) * 20).Take(20).ToArrayAsync(cancellationToken);
         await scope.CommitAsync(cancellationToken);
 
-        return new ImportStatementDetail(summary, rows, page, pageSize, expectedTransactionCount);
+        return new ImportStatementDetail(summary, rows, page, pageSize, expectedTransactionCount, evidence, evidencePage);
     }
 
     public async Task<ImportStatementSummary> SetStatementVisibilityAsync(FinanceAuthority authority,
@@ -3739,7 +3868,9 @@ public sealed class StatementImportStore
         row.Version,
         row.LiveHiddenCount,
         row.CreatedAt,
-        row.UpdatedAt);
+        row.UpdatedAt,
+        ReadCounts(row.ReconciliationCounts),
+        row.ActiveDecisions);
 
     private static async Task<IReadOnlyList<ImportStatementRowRecord>> ReadStatementRowsAsync(ArgusDbContext context,
                                                                                               Guid customerId,
@@ -4047,7 +4178,8 @@ public sealed class StatementImportStore
                                       string SourceType,
                                       bool DescriptionUnavailable,
                                       string DescriptionProvenance,
-                                      Guid StatementImportId);
+                                      Guid StatementImportId,
+                                      int Version);
 
     private sealed record Candidate(string CandidateId,
                                     string Source,
@@ -4068,6 +4200,7 @@ public sealed class StatementImportStore
         public List<Guid> MatchingTransactionIds { get; } = [];
         public List<Guid> MatchingImportIds { get; } = [];
         public List<Candidate> NearCandidates { get; } = [];
+        public List<ReconciliationEdge> Edges { get; } = [];
         public List<Guid> SuggestedTagIds { get; } = [];
         public Dictionary<Guid, SuggestionEvidence> SuggestedTagEvidence { get; } = [];
         public Guid? SuggestedCategoryId { get; set; }
@@ -4104,6 +4237,7 @@ public sealed class StatementImportStore
 
     private sealed class ReviewHeaderRow
     {
+        public string? ReconciliationCounts { get; set; }
         public Guid Id { get; set; }
         public Guid FinancialAccountId { get; set; }
         public string SourceKind { get; set; } = string.Empty;
@@ -4136,6 +4270,7 @@ public sealed class StatementImportStore
 
     private sealed class ReviewRowText
     {
+        public string? ReconciliationState { get; set; }
         public Guid RowId { get; set; }
         public int SourceLine { get; set; }
         public int? SourcePage { get; set; }
@@ -4186,6 +4321,8 @@ public sealed class StatementImportStore
 
     private sealed class StatementSummaryRow
     {
+        public string? ReconciliationCounts { get; set; }
+        public int ActiveDecisions { get; set; }
         public Guid Id { get; set; }
         public Guid FinancialAccountId { get; set; }
         public string SourceType { get; set; } = string.Empty;

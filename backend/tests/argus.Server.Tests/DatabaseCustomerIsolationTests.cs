@@ -19,6 +19,7 @@ public sealed class DatabaseCustomerIsolationTests
         "merchant_tags",
         "merchant_aliases",
         "statement_imports",
+        "statement_reconciliations",
         "transactions",
         "transaction_merchant_tags",
         "import_quota_locks",
@@ -37,6 +38,59 @@ public sealed class DatabaseCustomerIsolationTests
         "category_group_memberships",
         "category_group_state",
     ];
+
+    [Fact]
+    public async Task ReconciliationRequiresOwnedEndpointsAndUniqueConsistentDecisions()
+    {
+        await using IsolationFixture fixture = await IsolationFixture.CreateAsync();
+        Guid customer = fixture.CustomerA;
+        Guid account = fixture.AccountA;
+        Guid first = Guid.NewGuid();
+        Guid second = Guid.NewGuid();
+        Task<int> Write(string sql) => fixture.RawMutationAsync(fixture.AuthorityA, sql);
+        async Task Reject(string sql, string state) => Assert.Equal(state, (await fixture.RawExecuteAsync(fixture.AuthorityA, sql)).SqlState);
+        string Link(Guid support, int slot, Guid target) => $"""
+            INSERT INTO statement_reconciliations (customer_id, financial_account_id, supporting_import_id, source_slot, decision, target_transaction_id, supporting_date)
+            VALUES ('{customer}', '{account}', '{support}', {slot}, 'match', '{target}', DATE '2025-01-06')
+            """;
+        foreach (Guid support in new[] { first, second })
+        {
+            Assert.Equal(1, await Write($"""
+                INSERT INTO statement_imports (id, customer_id, financial_account_id, source_type, statement_label, statement_fingerprint, start_date, end_date, created_at, updated_at)
+                VALUES ('{support}', '{customer}', '{account}', 'standard_bank_pdf', 'Evidence', '{support}', DATE '2025-01-01', DATE '2025-01-31', NOW(), NOW())
+                """));
+            Assert.Equal(1, await Write(Link(support, 1, fixture.TransactionA)));
+        }
+        await Reject(Link(first, 2, fixture.TransactionA), PostgresErrorCodes.UniqueViolation);
+        await Reject(Link(first, 2, fixture.TransactionB), PostgresErrorCodes.ForeignKeyViolation);
+        await Reject(Link(fixture.StatementB, 1, fixture.TransactionA), PostgresErrorCodes.ForeignKeyViolation);
+        Guid otherAccount = Guid.NewGuid();
+        Guid otherSupport = Guid.NewGuid();
+        Assert.Equal(2, await Write($"""
+            INSERT INTO financial_accounts (id, customer_id, display_name, created_at, updated_at)
+            VALUES ('{otherAccount}', '{customer}', 'Second account', NOW(), NOW());
+            INSERT INTO statement_imports (id, customer_id, financial_account_id, source_type, statement_label, statement_fingerprint, start_date, end_date, created_at, updated_at)
+            VALUES ('{otherSupport}', '{customer}', '{otherAccount}', 'standard_bank_pdf', 'Other account', 'other', DATE '2025-01-01', DATE '2025-01-31', NOW(), NOW())
+            """));
+        await Reject(Link(otherSupport, 1, fixture.TransactionA), PostgresErrorCodes.ForeignKeyViolation);
+        await Reject(Link(otherSupport, 1, fixture.TransactionA).Replace(account.ToString(), otherAccount.ToString()), PostgresErrorCodes.ForeignKeyViolation);
+        await Reject(Link(first, 3, fixture.TransactionA).Replace(customer.ToString(), fixture.CustomerB.ToString()), PostgresErrorCodes.InsufficientPrivilege);
+        await Reject(Link(first, 0, fixture.TransactionA), PostgresErrorCodes.CheckViolation);
+        await Reject(Link(first, 2, fixture.TransactionA).Replace("'match'", "'separate'"), PostgresErrorCodes.CheckViolation);
+        string noTarget = $"INSERT INTO statement_reconciliations (customer_id, financial_account_id, supporting_import_id, source_slot, decision) VALUES ('{customer}', '{account}', '{first}', 2, 'match')";
+        await Reject(noTarget, PostgresErrorCodes.CheckViolation);
+        await Reject(noTarget.Replace("'match'", "'other'"), PostgresErrorCodes.CheckViolation);
+        Assert.Equal(1, await Write(noTarget.Replace("'match'", "'separate'")));
+        await Reject(noTarget.Replace("'match'", "'skip'"), PostgresErrorCodes.UniqueViolation);
+        await Reject("UPDATE statement_reconciliations SET source_slot = 4", PostgresErrorCodes.InsufficientPrivilege);
+        await Reject("UPDATE statement_imports SET reconciliation_counts = NULL", PostgresErrorCodes.InsufficientPrivilege);
+        Assert.Equal(1, await Write($"DELETE FROM statement_imports WHERE id = '{first}'"));
+        Assert.Equal(1, await fixture.ScopeCountAsync(fixture.AuthorityA, "transactions"));
+        Assert.Equal(2, await fixture.ScopeCountAsync(fixture.AuthorityA, "statement_reconciliations"));
+        Assert.Equal(1, await Write($"DELETE FROM statement_imports WHERE id = '{fixture.StatementA}'"));
+        Assert.Equal(0, await fixture.ScopeCountAsync(fixture.AuthorityA, "statement_reconciliations"));
+        Assert.Equal(2, await fixture.ScopeCountAsync(fixture.AuthorityA, "statement_imports"));
+    }
 
     [Fact]
     public async Task UnfilteredSelectsSeeOnlyTheAuthenticatedCustomer()
@@ -72,6 +126,7 @@ public sealed class DatabaseCustomerIsolationTests
             ["merchant_tags"] = "UPDATE merchant_tags SET display_name = 'isolation-probe'",
             ["merchant_aliases"] = "UPDATE merchant_aliases SET display_alias = 'isolation-probe'",
             ["statement_imports"] = "UPDATE statement_imports SET is_hidden = NOT is_hidden",
+            ["statement_reconciliations"] = "DELETE FROM statement_reconciliations",
             ["transactions"] = "UPDATE transactions SET is_hidden_by_user = NOT is_hidden_by_user",
             ["transaction_merchant_tags"] = "DELETE FROM transaction_merchant_tags",
             ["import_quota_locks"] = "UPDATE import_quota_locks SET locked_at = clock_timestamp()",
@@ -624,6 +679,9 @@ public sealed class DatabaseCustomerIsolationTests
                 VALUES
                     ('{transactionA}', '{customerA}', '{accountA}', '{statementA}', DATE '2025-01-05', 'A row', 'a row', -10.00, '{categoryA}', 'generic_csv', 1, 'key-a', NOW(), NOW()),
                     ('{transactionB}', '{customerB}', '{accountB}', '{statementB}', DATE '2025-01-05', 'B row', 'b row', -20.00, '{categoryB}', 'generic_csv', 1, 'key-b', NOW(), NOW());
+
+                INSERT INTO statement_reconciliations (customer_id, financial_account_id, supporting_import_id, source_slot, decision)
+                VALUES ('{customerA}', '{accountA}', '{statementA}', 1, 'skip'), ('{customerB}', '{accountB}', '{statementB}', 1, 'skip');
 
                 INSERT INTO transaction_merchant_tags (transaction_id, merchant_tag_id, customer_id)
                 VALUES

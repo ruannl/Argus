@@ -25,10 +25,10 @@ function displayedRand(value: string | null): number {
 }
 
 describe("landing page", () => {
-  it("presents the Argus finance story and tagline", () => {
+  it("presents the Zargus finance story and tagline", () => {
     render(<Home />);
 
-    expect(screen.getByText(PRODUCT_NAME, { exact: true })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: PRODUCT_NAME })).toBeInTheDocument();
     expect(
       screen.getByRole("heading", { level: 1, name: AUDIENCE_OUTCOME_LEAD }),
     ).toBeInTheDocument();
@@ -46,7 +46,7 @@ describe("landing page", () => {
     expect(screen.getByText(STATUS_EXAMPLE)).toBeInTheDocument();
     expect(screen.getByText("Example: November 2026")).toBeInTheDocument();
     expect(screen.getByText("Spending by category · complete")).toBeInTheDocument();
-    expect(screen.getByText(/Argus does not connect to your bank/)).toBeInTheDocument();
+    expect(screen.getByText(/Zargus does not connect to your bank/)).toBeInTheDocument();
     expect(
       screen.getByText(/grocery transactions shown sum to the Groceries category total/),
     ).toBeInTheDocument();

@@ -443,7 +443,7 @@ function bootstrap(options, acquire) {
       if (skipSeed) return { ok: true };
       if (!run("migrate")) return fail("error: dotnet run -- migrate failed");
     } else if (state !== "complete") {
-      return fail("error: existing database state was not verified");
+      return fail("error: existing database state was not verified; an initial-only baseline requires explicit maintenance migrate (see docs/persistence-migration-runbook.md)");
     }
     if (!run("validate-runtime-database", { ARGUS_DATABASE_URL: runtimeUrl })) {
       return fail("error: existing database failed restricted-runtime validation");

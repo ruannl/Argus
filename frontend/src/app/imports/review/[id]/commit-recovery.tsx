@@ -47,7 +47,7 @@ const DEFINITIVE_MESSAGES: Partial<Record<ImportErrorKind, string>> = {
     "A selected category is no longer available, so no import was created by this attempt.",
   invalid_rows: "Invalid rows still block the import, so no import was created by this attempt.",
   duplicate_decision_required:
-    "A repeated-row group or uncertain description match still needs a decision, so no import was created by this attempt.",
+    "A repeated-row group, uncertain description match or CSV/PDF comparison decision still needs a decision, so no import was created by this attempt.",
   no_included_rows: "Nothing was included, so no import was created by this attempt.",
 };
 

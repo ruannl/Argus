@@ -7,7 +7,7 @@ namespace argus.Server;
 /// </summary>
 public static class Brand
 {
-    public const string ProductName = "Argus";
+    public const string ProductName = "Zargus";
     public const string ProductToken = "81e1a205-ec1c-4e03-b785-9748db1e7677";
     public const string ProductSlug = "argus";
     public const string EnvPrefix = "ARGUS_";

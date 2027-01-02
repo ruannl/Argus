@@ -792,6 +792,14 @@ body:has(.finance-workspace) [data-theme-toggle]:focus-visible {
 .finance-workspace .finance-record-table td {
   vertical-align: top;
 }
+/* Skipped review rows use a muted surface and dimmed content so they stand out
+   from active rows while their Skip checkbox and Classify action remain usable. */
+.finance-workspace .finance-review-record-table tr.finance-review-row-skipped {
+  background-color: var(--surface-elevated);
+}
+.finance-workspace .finance-review-record-table tr.finance-review-row-skipped > td {
+  opacity: 0.65;
+}
 .finance-workspace .finance-review-record-table :is(td, th) {
   padding-left: 0.5rem;
   padding-right: 0.5rem;

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { CSSProperties } from "react";
 
+import ProductLogo from "@/components/product-logo";
 import { PRODUCT_NAME } from "@/lib/brand";
 import {
   AUDIENCE_OUTCOME_DETAIL,
@@ -34,7 +35,7 @@ export default function Home() {
     <main className="landing-page min-h-screen">
       <div className="landing-shell">
         <header className="landing-header">
-          <p className="landing-brand">{PRODUCT_NAME}</p>
+          <ProductLogo width={144} />
           <nav aria-label="Account" className="landing-account-nav">
             <Link className="landing-text-link" href="/login">
               Log in
@@ -53,7 +54,8 @@ export default function Home() {
             </h1>
             <p className="landing-description">{AUDIENCE_OUTCOME_DETAIL}</p>
             <p className="landing-manual-note">
-              You export and import the statement yourself. Argus does not connect to your bank.
+              You export and import the statement yourself. {PRODUCT_NAME} does not connect to your
+              bank.
             </p>
             <Link className="argus-primary-action landing-hero-action" href="/register">
               {PRIMARY_CTA_LABEL}

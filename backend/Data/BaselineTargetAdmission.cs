@@ -17,7 +17,8 @@ internal static class BaselineTargetAdmission
                                                    IReadOnlyList<string> expectedIds,
                                                    DatabaseIdentity identity,
                                                    bool allowInstall,
-                                                   CancellationToken cancellationToken)
+                                                   CancellationToken cancellationToken,
+                                                   bool allowUpgrade = false)
     {
         // Use a system-only search path before inspecting a database that may
         // provide arbitrary relations or routines under the application names.
@@ -38,6 +39,7 @@ internal static class BaselineTargetAdmission
         }
 
         List<HistoryRow> rows = [];
+        bool initial = false;
         if (target.HasHistory)
         {
             bool exactShape = await context.Database.SqlQueryRaw<bool>(HistoryShapeSql, schema, DatabaseIsolationContract.OwnerRole).SingleAsync(cancellationToken);
@@ -59,14 +61,15 @@ internal static class BaselineTargetAdmission
 
         if (rows.Count != 0)
         {
-            if (!rows.Select(row => row.Id).SequenceEqual(expectedIds, StringComparer.Ordinal) ||
+            initial = rows is [{ Id: MigrationCatalog.InitialBaselineId }];
+            if ((!initial && !rows.Select(row => row.Id).SequenceEqual(expectedIds, StringComparer.Ordinal)) ||
                 rows.Any(row => !Version.TryParse(row.Version, out _)))
             {
                 throw new BaselineAdmissionException(InvalidHistory);
             }
 
             if (target.HasUnsafeCatalog || target.HasUnsafeBusinessObjects ||
-                !await HasExpectedBusinessRelationsAsync(context, schema, cancellationToken) ||
+                !await HasExpectedBusinessRelationsAsync(context, schema, initial, cancellationToken) ||
                 !await context.Database.SqlQueryRaw<bool>(HistoryGrantsSql, schema, DatabaseIsolationContract.RuntimeRole, true).SingleAsync(cancellationToken) ||
                 !await HasExpectedProvisioningAsync(context, schema, cancellationToken))
             {
@@ -92,6 +95,17 @@ internal static class BaselineTargetAdmission
         await context.Database.ExecuteSqlRawAsync(
             "SELECT pg_catalog.set_config('search_path', pg_catalog.format('%I, pg_catalog, pg_temp', {0}), false)",
             [schema], cancellationToken);
+
+        if (initial)
+        {
+            await SchemaValidator.ValidateBaselineCatalogAsync(context, cancellationToken, initial: true);
+            if (!allowUpgrade || identity != DatabaseIdentity.Maintenance)
+            {
+                throw new BaselineAdmissionException("database requires explicit maintenance migrate before startup");
+            }
+
+            return false;
+        }
 
         return rows.Count != 0;
     }
@@ -123,7 +137,10 @@ internal static class BaselineTargetAdmission
     private static Task<TargetShape> ReadTargetShapeAsync(ArgusDbContext context, string schema, CancellationToken cancellationToken) =>
         context.Database.SqlQueryRaw<TargetShape>(ShapeSql, schema, OperationalHealthNames.Schema).SingleAsync(cancellationToken);
 
-    private static async Task<bool> HasExpectedBusinessRelationsAsync(ArgusDbContext context, string schema, CancellationToken cancellationToken)
+    private static async Task<bool> HasExpectedBusinessRelationsAsync(ArgusDbContext context,
+                                                                    string schema,
+                                                                    bool initial,
+                                                                    CancellationToken cancellationToken)
     {
         List<string> tables = await context.Database.SqlQueryRaw<string>("""
             SELECT c.relname AS "Value"
@@ -132,7 +149,7 @@ internal static class BaselineTargetAdmission
             """, schema).ToListAsync(cancellationToken);
 
         return tables.ToHashSet(StringComparer.Ordinal).SetEquals(
-            context.Model.GetRelationalModel().Tables.Select(table => table.Name).Append("__EFMigrationsHistory"));
+            SchemaValidator.RelationalModel(context, initial).Tables.Select(table => table.Name).Append("__EFMigrationsHistory"));
     }
 
     private static Task<bool> HasExpectedProvisioningAsync(ArgusDbContext context, string schema, CancellationToken cancellationToken) =>

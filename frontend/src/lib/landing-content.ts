@@ -1,5 +1,5 @@
 /**
- * Static landing-page copy and invented illustration values for Argus.
+ * Static landing-page copy and invented illustration values for Zargus.
  * The example is deliberately independent of customer data.
  */
 

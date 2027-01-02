@@ -43,7 +43,7 @@ public static class StatementIdentity
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
-    private static string RowSignature(ParsedStatementRow row)
+    internal static string RowSignature(ParsedStatementRow row)
     {
         var builder = new StringBuilder();
         AppendField(builder, "date_raw", row.RawValues.GetValueOrDefault("date"));

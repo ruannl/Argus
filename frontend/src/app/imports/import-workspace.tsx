@@ -22,10 +22,12 @@ import type {
   ImportOpenReview,
   ImportStatementSummary,
 } from "@/lib/server/backend-client";
+import { importSourceKindLabel } from "@/lib/import-review-view";
 import { accountBank, statementBank } from "./import-institution";
 import { buildUploadOptions, type SourceKind } from "./import-options";
 
 type ImportWorkspaceProps = {
+  correction?: ImportStatementSummary;
   accounts: FinancialAccount[];
   reviews: ImportOpenReview[];
   history: ImportStatementSummary[];
@@ -62,7 +64,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   account_archived: "That financial account is archived. Restore it in Settings.",
   invalid_rows: "Invalid rows must be skipped before committing.",
   duplicate_decision_required:
-    "Resolve every repeated-row group or uncertain description match before committing.",
+    "Resolve every repeated-row group, uncertain description match or CSV/PDF comparison decision before committing.",
   description_decision_required:
     "Rows without a readable description need a keep-without-description decision or must be skipped before committing.",
   no_included_rows: "Include at least one valid row before committing.",
@@ -95,15 +97,10 @@ function isPdfFile(file: File): boolean {
   return extension === "pdf" || file.type === "application/pdf";
 }
 
-function sourceKindLabel(kind: string): string {
-  if (kind === "standard_bank_pdf") return "Standard Bank PDF";
-  if (kind === "fnb_credit_card_pdf") return "FNB Private Wealth Credit Card PDF";
-  if (kind === "fnb_cheque_pdf") return "FNB Fusion Private Wealth Cheque PDF";
-  if (kind === "generic_csv") return "Generic CSV";
-  return "FNB CSV or ZIP";
-}
+const sourceKindLabel = importSourceKindLabel;
 
 export default function ImportWorkspace({
+  correction,
   accounts,
   reviews,
   history,
@@ -118,14 +115,22 @@ export default function ImportWorkspace({
   const activeAccounts = accounts.filter((account) => !account.is_archived);
   const archivedAccounts = accounts.filter((account) => account.is_archived);
 
-  const [accountId, setAccountId] = useState(activeAccounts[0]?.id ?? "");
-  const [sourceKind, setSourceKind] = useState<SourceKind>("generic_csv");
+  const [accountId, setAccountId] = useState(
+    correction?.financial_account_id ?? activeAccounts[0]?.id ?? "",
+  );
+  const [sourceKind, setSourceKind] = useState<SourceKind>(
+    correction
+      ? ["fnb_csv", "fnb_zip"].includes(correction.source_type)
+        ? "fnb"
+        : (correction.source_type as SourceKind)
+      : "generic_csv",
+  );
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [inspect, setInspect] = useState<ImportInspectResult | null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [mappingDirty, setMappingDirty] = useState(false);
-  const [startDate, setStartDate] = useState("");
-  const [endDate, setEndDate] = useState("");
+  const [startDate, setStartDate] = useState(correction?.start_date ?? "");
+  const [endDate, setEndDate] = useState(correction?.end_date ?? "");
   const [century, setCentury] = useState("2000");
   const [busy, setBusy] = useState<"idle" | "inspecting" | "preparing">("idle");
   const [message, setMessage] = useState<Message | null>(null);
@@ -141,13 +146,14 @@ export default function ImportWorkspace({
   function resetInspection() {
     setInspect(null);
     setMapping({});
-    setStartDate("");
-    setEndDate("");
+    setStartDate(correction?.start_date ?? "");
+    setEndDate(correction?.end_date ?? "");
     setMismatchAcknowledged(false);
   }
 
   function chooseFile(file: File | null) {
     if (
+      !correction &&
       file &&
       isPdfFile(file) &&
       sourceKind !== "standard_bank_pdf" &&
@@ -176,6 +182,8 @@ export default function ImportWorkspace({
       selectedFile.name,
     );
 
+    if (correction && mode === "prepare")
+      options.correction = { id: correction.id, version: correction.version };
     const form = new FormData();
     form.append("file", selectedFile, "statement.bin");
     form.append("options", JSON.stringify(options));
@@ -193,7 +201,13 @@ export default function ImportWorkspace({
         typeof body === "object" && body !== null && "error" in body
           ? String((body as { error: unknown }).error)
           : "unavailable";
-      setMessage({ tone: "error", text: messageFor(error) });
+      setMessage({
+        tone: "error",
+        text:
+          correction && error === "review_stale"
+            ? "The supporting statement or the uploaded file no longer matches its saved account, format, coverage and content. Re-open correction from the statement detail and upload the later file again. No activity was changed."
+            : messageFor(error),
+      });
       return null;
     }
     return body;
@@ -213,8 +227,8 @@ export default function ImportWorkspace({
       setInspect(body);
       setMapping(body.mapping);
       setMappingDirty(false);
-      setStartDate(body.proposed_start_date ?? "");
-      setEndDate(body.proposed_end_date ?? "");
+      setStartDate(correction?.start_date ?? body.proposed_start_date ?? "");
+      setEndDate(correction?.end_date ?? body.proposed_end_date ?? "");
       setMessage({
         tone: "status",
         text: "Inspection complete. Confirm the mapping and statement dates.",
@@ -249,7 +263,8 @@ export default function ImportWorkspace({
     setMessage(null);
     try {
       const body = (await sendUpload("prepare")) as { summary?: { id?: string } } | null;
-      const reviewId = body?.summary?.id;
+      if (!body) return;
+      const reviewId = body.summary?.id;
       if (!reviewId) {
         setMessage({ tone: "error", text: messageFor("unavailable") });
         return;
@@ -326,8 +341,25 @@ export default function ImportWorkspace({
         </p>
       ) : null}
 
+      {correction && (
+        <section className="rounded-xl border border-warning-line bg-warning-soft p-4">
+          <h2 className="font-bold">Correct previous decisions</h2>
+          <p>
+            Upload the later {sourceKindLabel(correction.source_type)} statement{" "}
+            {correction.source_filename} for {correction.start_date} to {correction.end_date}, not
+            the first file. We do not retain uploads. Confirming replaces the{" "}
+            {correction.active_decisions ?? 0} active decision
+            {correction.active_decisions === 1 ? "" : "s"} on that supporting statement without
+            moving or editing existing purchases. You will choose each earlier decision again
+            explicitly.
+          </p>
+          <Link href={`/imports/${correction.id}`} className="underline">
+            I don’t have the file — leave activity unchanged
+          </Link>
+        </section>
+      )}
       <SectionTabs
-        clearParams={["cursor"]}
+        clearParams={["cursor", "correct"]}
         defaultKey="new"
         initialTab={initialTab}
         key={initialTab}
@@ -415,6 +447,7 @@ export default function ImportWorkspace({
                             setAccountId(event.target.value);
                             resetInspection();
                           }}
+                          disabled={!!correction}
                           value={accountId}
                         >
                           {activeAccounts.map((account) => (
@@ -435,6 +468,7 @@ export default function ImportWorkspace({
                             setCentury(next === "standard_bank_pdf" ? "2000" : "");
                             resetInspection();
                           }}
+                          disabled={!!correction}
                           value={sourceKind}
                         >
                           <option value="fnb">FNB CSV or ZIP</option>
@@ -634,6 +668,7 @@ export default function ImportWorkspace({
                               className="rounded-xl border border-line bg-page px-3 py-2 text-base font-normal text-ink"
                               onChange={(event) => setStartDate(event.target.value)}
                               type="date"
+                              readOnly={!!correction}
                               value={startDate}
                             />
                           </label>
@@ -643,6 +678,7 @@ export default function ImportWorkspace({
                               className="rounded-xl border border-line bg-page px-3 py-2 text-base font-normal text-ink"
                               onChange={(event) => setEndDate(event.target.value)}
                               type="date"
+                              readOnly={!!correction}
                               value={endDate}
                             />
                           </label>
@@ -950,8 +986,27 @@ export default function ImportWorkspace({
                                 data-label="Rows"
                                 className={`${TD_CLASS} text-muted tabular-nums`}
                               >
-                                {item.imported_count} imported · {item.suppressed_count} suppressed
+                                {item.reconciliation ? (
+                                  <>
+                                    {item.imported_count} new · {item.suppressed_count} represented
+                                    ({item.reconciliation.exact} exact ·{" "}
+                                    {item.reconciliation.confirmed} confirmed)
+                                  </>
+                                ) : (
+                                  <>
+                                    {item.imported_count} imported · {item.suppressed_count}{" "}
+                                    suppressed
+                                  </>
+                                )}{" "}
                                 · {item.skipped_count} skipped
+                                {!!item.active_decisions && (
+                                  <p>
+                                    {item.active_decisions} active decision
+                                    {item.active_decisions === 1 ? "" : "s"}. Correct from details
+                                    using this later {sourceKindLabel(item.source_type)} file for{" "}
+                                    {item.start_date} to {item.end_date}. Uploads are not retained.
+                                  </p>
+                                )}
                               </td>
                               <td data-label="Status" className={TD_CLASS}>
                                 {item.is_hidden ? (

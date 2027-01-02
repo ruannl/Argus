@@ -27,6 +27,8 @@ export const ids = {
   transaction: "44444444-4444-4444-8444-444444444444",
   statement: "55555555-5555-4555-8555-555555555555",
   review: "66666666-6666-4666-8666-666666666666",
+  ownerStatement: "55555555-5555-4555-8555-555555555556",
+  correctedStatement: "88888888-8888-4888-8888-888888888889",
 };
 const date = "2026-11-01T00:00:00Z";
 const future = "2099-11-22T00:00:00Z";
@@ -905,6 +907,9 @@ function budgetReport(): BudgetReportResponse {
 
 if (process.argv[1]?.endsWith("fixture-backend.ts")) {
   let scenario = "ready";
+  let matched = false;
+  let correction = { matched: false, separate: false, repeat: false, committed: false, version: 1 };
+  const correctionPeriod = { start_date: "2026-05-01", end_date: "2026-05-31" };
   let operation: Record<string, unknown> | null = null;
   const goals = new Map<string, Goal>();
   const ledger = new Map<string, GoalEntry[]>();
@@ -982,9 +987,13 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
     if (url.pathname === "/health") return send({ status: "fixture" });
     let raw = "";
     for await (const chunk of req) raw += chunk;
-    const body = raw ? JSON.parse(raw) : {};
+    const contentType = String(req.headers["content-type"] ?? "");
+    const isMultipart = contentType.startsWith("multipart/form-data");
+    const body = raw && !isMultipart ? JSON.parse(raw) : {};
     if (url.pathname === "/__scenario" && req.method === "POST") {
       scenario = body.scenario;
+      matched = false;
+      correction = { matched: false, separate: false, repeat: false, committed: false, version: 1 };
       operation = null;
       goals.clear();
       ledger.clear();
@@ -1015,6 +1024,110 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
     )
       return send({ error: "unauthorized" }, 401);
     const path = url.pathname;
+    const correcting = scenario === "comparison-correct";
+    const sampleDate = correcting ? "2026-05-05" : "2026-04-01";
+    const sampleText = correcting ? "TIDE SNACK POS AB" : "ARROW CAFE 31/03";
+    const sampleAmount = correcting ? "-9.00" : "-39.00";
+    if (isMultipart && path === "/v1/finance/imports/inspect" && req.method === "POST")
+      return send({
+        detected_source_kind: "standard_bank_pdf",
+        limits: {
+          max_file_bytes: 10_000_000,
+          max_data_rows: 20_000,
+          max_pdf_pages: 200,
+          max_description_scalars: 4096,
+        },
+        proposed_start_date: correcting ? correctionPeriod.start_date : "2026-03-01",
+        proposed_end_date: correcting ? correctionPeriod.end_date : "2026-04-30",
+        mapping: {},
+        required_confirmations: [],
+        warnings: [],
+        preview: [
+          {
+            row_id: "77777777-7777-4777-8777-777777777771",
+            source_line: 2,
+            source_page: 1,
+            source_row_number: 1,
+            raw_values: {
+              date: sampleDate,
+              description: sampleText,
+              amount: sampleAmount,
+            },
+            transaction_date: sampleDate,
+            description: sampleText,
+            amount: sampleAmount,
+            validation_codes: [],
+            warnings: [],
+          },
+        ],
+        preview_truncated: false,
+        can_prepare: true,
+        previous_imports: [],
+      });
+    if (isMultipart && path === "/v1/finance/imports/reviews" && req.method === "POST") {
+      if (
+        scenario !== "comparison-correct" ||
+        !raw.includes(`"correction":{"id":"${ids.statement}","version":1}`)
+      )
+        return send({ error: "review_stale" }, 409);
+      correction = { matched: false, separate: false, repeat: false, committed: false, version: 1 };
+      return send(
+        {
+          summary: {
+            ...review.summary,
+            source_kind: "standard_bank_pdf",
+            source_filename: "later.pdf",
+            ...correctionPeriod,
+            version: 1,
+            summary_hash: "a".repeat(64),
+            invalid_unskipped_count: 0,
+            total_rows: 2,
+            imported_count: 2,
+            suppressed_count: 0,
+            skipped_count: 0,
+            reconciliation: {
+              candidates: 2,
+              singles: 2,
+              ambiguous: 0,
+              pairs: 2,
+              pending: 2,
+              exact: 0,
+              confirmed: 0,
+            },
+          },
+          page: {
+            page: 1,
+            page_size: 25,
+            total: 1,
+            rows: [
+              {
+                ...review.page.rows[0],
+                row_id: "77777777-7777-4777-8777-777777777771",
+                source_row_number: 1,
+                raw_values: {},
+                description: "ARROW CAFE 31/03",
+                transaction_date: "2026-04-01",
+                amount: "-39.00",
+                validation_codes: [],
+                warnings: [],
+                reconciliation: {
+                  total: 1,
+                  action: null,
+                  target: null,
+                  previous: "match",
+                  previous_target: ids.transaction,
+                  previous_support: ids.statement,
+                  correction: { id: ids.statement, version: 1 },
+                  pending: "previous",
+                  reasons: ["incoming_date_clue"],
+                },
+              },
+            ],
+          },
+        },
+        201,
+      );
+    }
     if (path === "/v1/logout" && req.method === "POST") {
       res.writeHead(204);
       res.end();
@@ -1641,29 +1754,566 @@ if (process.argv[1]?.endsWith("fixture-backend.ts")) {
         has_more_suggestions: false,
       });
     }
+    if (
+      scenario.startsWith("comparison-") &&
+      path.startsWith(`/v1/finance/imports/reviews/${ids.review}`)
+    ) {
+      type FixtureRow = ImportReviewDetail["page"]["rows"][number];
+      type FixtureChoice = NonNullable<FixtureRow["reconciliation"]>;
+      const reverse = scenario === "comparison-pdf" || scenario === "comparison-p-pdf";
+      const control = scenario.startsWith("comparison-control");
+      const ambiguous = scenario === "comparison-ambiguous";
+      const shared = scenario === "comparison-shared";
+      const offpage = scenario === "comparison-offpage";
+      const pDefault = scenario.startsWith("comparison-p-");
+      const labels = scenario === "comparison-labels";
+      const changed = scenario === "comparison-changed";
+      const row1Id = "77777777-7777-4777-8777-777777777771";
+      const row2Id = "77777777-7777-4777-8777-777777777772";
+      const row3Id = "77777777-7777-4777-8777-777777777773";
+      const row4Id = "77777777-7777-4777-8777-777777777774";
+      const row5Id = "77777777-7777-4777-8777-777777777775";
+      if (req.method === "PATCH") {
+        const decision = body.decisions?.[0];
+        if (correcting) {
+          if (body.expected_review_version !== correction.version)
+            return send({ error: "version_conflict" }, 409);
+          if (
+            decision?.row_id === row1Id &&
+            decision.reconciliation_action === "match" &&
+            decision.match_target === ids.transaction
+          ) {
+            correction.matched = true;
+          } else if (decision?.row_id === row2Id && decision.reconciliation_action === "separate") {
+            correction.separate = true;
+          } else if (
+            body.statement_override === true &&
+            correction.matched &&
+            correction.separate &&
+            body.decisions?.length === 0
+          ) {
+            correction.repeat = true;
+          } else {
+            return send({ error: "invalid_request" }, 400);
+          }
+          correction.version += 1;
+        } else if (
+          decision?.reconciliation_action === "match" &&
+          decision.match_target === ids.transaction
+        ) {
+          matched = true;
+        }
+      }
+      const reason = changed
+        ? "adjacent_text"
+        : reverse
+          ? "existing_date_clue"
+          : "incoming_date_clue";
+      const cluedDescription = reverse ? "ARROW CAFE" : "ARROW CAFE 31/03";
+      const cluedDate = reverse ? "2026-03-31" : "2026-04-01";
+      const baseRow = review.page.rows[0];
+      const choice = (overrides: Partial<FixtureChoice> = {}): FixtureChoice => ({
+        total: control ? 0 : 1,
+        action: null,
+        target: null,
+        previous: null,
+        previous_target: null,
+        previous_support: null,
+        correction: null,
+        pending: null,
+        reasons: control ? [] : [reason],
+        ...overrides,
+      });
+      const makeRow = (
+        rowId: string,
+        rowNumber: number,
+        description: string,
+        transactionDate: string,
+        amount: string,
+        overrides: Partial<FixtureRow> & { reconciliation?: FixtureChoice } = {},
+      ): FixtureRow => ({
+        ...baseRow,
+        row_id: rowId,
+        source_row_number: rowNumber,
+        raw_values: {},
+        description,
+        transaction_date: transactionDate,
+        amount,
+        validation_codes: [],
+        warnings: [],
+        duplicate_state: "none",
+        duplicate_reasons: [],
+        matching_import_ids: [],
+        near_candidates: [],
+        near_candidate_total: 0,
+        within_file_group: null,
+        within_file_state: "none",
+        skip: false,
+        override: false,
+        suggested_tag_ids: [],
+        selected_tag_ids: [],
+        suggested_category_id: null,
+        selected_category_id: null,
+        category_decided: false,
+        ...overrides,
+      });
+
+      let rows: FixtureRow[];
+      if (labels) {
+        rows = [
+          makeRow(row1Id, 1, "ALPHA ONE", "2026-04-02", "-5.00", {
+            reconciliation: choice({ reasons: ["same_day"] }),
+          }),
+          makeRow(row2Id, 2, "ALPHA TWO", "2026-04-02", "-6.00", {
+            reconciliation: choice({
+              action: "match",
+              target: ids.transaction,
+              reasons: ["same_day"],
+            }),
+          }),
+          makeRow(row3Id, 3, "ALPHA THREE", "2026-04-03", "-7.00", {
+            reconciliation: choice({ action: "separate", reasons: ["same_day"] }),
+          }),
+          makeRow(row4Id, 4, "ALPHA FOUR", "2026-04-03", "-8.00", {
+            skip: true,
+            reconciliation: choice({ action: "skip", reasons: ["same_day"] }),
+          }),
+          makeRow(row5Id, 5, "ALPHA FIVE", "2026-04-04", "-9.00", {
+            skip: true,
+            duplicate_state: "suppressed",
+            duplicate_reasons: ["existing_occurrence"],
+            reconciliation: choice({ total: 0, reasons: [] }),
+          }),
+        ];
+      } else if (pDefault) {
+        const exact = makeRow(row1Id, reverse ? 2 : 1, "NORTH ORCHARD", "2026-03-31", "-12.00", {
+          skip: true,
+          duplicate_state: "suppressed",
+          duplicate_reasons: ["existing_occurrence"],
+          reconciliation: choice({ total: 0, reasons: [] }),
+        });
+        const sourceExclusive = makeRow(
+          row5Id,
+          reverse ? 1 : 5,
+          reverse ? "P1" : "P2",
+          reverse ? "2026-03-10" : "2026-04-20",
+          reverse ? "-10.00" : "-17.00",
+          {
+            reconciliation: choice({ total: 0, reasons: [] }),
+          },
+        );
+        rows = [
+          ...(reverse ? [sourceExclusive] : []),
+          exact,
+          makeRow(
+            row2Id,
+            reverse ? 3 : 2,
+            reverse ? "POS KJ17" : "MINT MARKET",
+            "2026-03-31",
+            "-23.50",
+            {
+              reconciliation: choice({ reasons: ["same_day"] }),
+            },
+          ),
+          makeRow(row3Id, reverse ? 4 : 3, reverse ? "LAMP KIOSK" : "", "2026-03-31", "-8.00", {
+            warnings: reverse ? [] : ["description_unavailable"],
+            keep_without_description: !reverse,
+            reconciliation: choice({ reasons: ["same_day"] }),
+          }),
+          makeRow(row4Id, reverse ? 5 : 4, "ARROW CAFE", cluedDate, "-39.00", {
+            reconciliation: choice({ reasons: ["adjacent_text"] }),
+          }),
+          ...(reverse ? [] : [sourceExclusive]),
+        ];
+      } else if (ambiguous) {
+        rows = [
+          makeRow(row1Id, 1, cluedDescription, cluedDate, "-39.00", {
+            reconciliation: choice({
+              total: 2,
+              action: matched ? "match" : null,
+              target: matched ? ids.transaction : null,
+              pending: matched ? null : "ambiguous",
+            }),
+          }),
+          makeRow(row2Id, 2, "CUP CAFE WEST", cluedDate, "-39.00", {
+            reconciliation: choice({
+              total: 2,
+              pending: matched ? "claimed" : "ambiguous",
+            }),
+          }),
+        ];
+      } else if (shared) {
+        rows = [
+          makeRow(row1Id, 1, cluedDescription, cluedDate, "-39.00", {
+            reconciliation: choice({
+              action: matched ? "match" : null,
+              target: matched ? ids.transaction : null,
+            }),
+          }),
+          makeRow(row2Id, 2, "TIDE SNACK POS AB", cluedDate, "-39.00", {
+            reconciliation: choice({ pending: matched ? "claimed" : null }),
+          }),
+        ];
+      } else if (offpage) {
+        rows = [
+          makeRow(row1Id, 1, cluedDescription, cluedDate, "-39.00", {
+            reconciliation: choice(),
+          }),
+          makeRow(row2Id, 2, "CUP CAFE WEST", cluedDate, "-39.00", {
+            reconciliation: choice({
+              total: 2,
+              action: matched ? "match" : null,
+              target: matched ? ids.transaction : null,
+              pending: matched ? null : "ambiguous",
+            }),
+          }),
+        ];
+      } else if (changed) {
+        rows = [
+          makeRow(row1Id, 1, cluedDescription, cluedDate, "-39.00", {
+            reconciliation: choice({
+              previous: "match",
+              previous_target: ids.transaction,
+              previous_support: ids.statement,
+              pending: "changed",
+            }),
+          }),
+        ];
+      } else if (correcting) {
+        const source = { id: ids.statement, version: 1 };
+        rows = [
+          makeRow(row1Id, 1, "TIDE SNACK POS AB", "2026-05-05", "-9.00", {
+            reconciliation: choice({
+              previous: "skip",
+              previous_support: ids.statement,
+              correction: source,
+              action: correction.matched ? "match" : null,
+              target: correction.matched ? ids.transaction : null,
+              pending: correction.matched ? null : "previous",
+              reasons: ["same_day"],
+            }),
+          }),
+          makeRow(row2Id, 2, "TIDE SNACK POS CD", "2026-05-05", "-9.00", {
+            reconciliation: choice({
+              previous: "match",
+              previous_target: ids.transaction,
+              previous_support: ids.statement,
+              correction: source,
+              action: correction.separate ? "separate" : null,
+              pending: correction.separate ? null : correction.matched ? "claimed" : "previous",
+              reasons: ["same_day"],
+            }),
+          }),
+        ];
+      } else {
+        rows = [
+          makeRow(
+            row1Id,
+            1,
+            control ? `ARROW CAFE ${scenario.slice(19)}` : cluedDescription,
+            cluedDate,
+            "-39.00",
+            {
+              reconciliation: choice({
+                action: matched ? "match" : null,
+                target: matched ? ids.transaction : null,
+              }),
+            },
+          ),
+        ];
+      }
+
+      if (body.candidate_row_id) {
+        const row = rows.find((candidate) => candidate.row_id === body.candidate_row_id) ?? rows[0];
+        const total = row.reconciliation?.total ?? 0;
+        const idsForRow =
+          total > 1 ? [ids.transaction, ids.tag] : total === 1 ? [ids.transaction] : [];
+        return send({
+          row_id: body.candidate_row_id,
+          version: correcting ? correction.version : matched ? 2 : 1,
+          page: 1,
+          total,
+          items: idsForRow.map((id, index) => ({
+            id,
+            statement_id: correcting ? ids.ownerStatement : ids.statement,
+            source: reverse ? (pDefault ? "fnb_cheque_pdf" : "standard_bank_pdf") : "generic_csv",
+            filename: null,
+            ...(correcting
+              ? correctionPeriod
+              : { start_date: "2026-03-01", end_date: "2026-04-30" }),
+            row: index + 1,
+            page: null,
+            date: correcting
+              ? "2026-05-05"
+              : pDefault && row.row_id !== row4Id
+                ? row.transaction_date
+                : reverse
+                  ? "2026-04-01"
+                  : "2026-03-31",
+            amount: correcting ? "-9.00" : pDefault ? row.amount : "-39.00",
+            description: correcting
+              ? "TIDE SNACK"
+              : pDefault
+                ? row.row_id === row2Id
+                  ? reverse
+                    ? "MINT MARKET"
+                    : "POS KJ17"
+                  : row.row_id === row3Id
+                    ? reverse
+                      ? ""
+                      : "LAMP KIOSK"
+                    : "ARROW CAFE"
+                : reverse || changed
+                  ? "ARROW CAFE 31/03"
+                  : "ARROW CAFE",
+            missing_primary: pDefault && reverse && row.row_id === row3Id,
+            hidden: false,
+            occupied:
+              row.row_id === row2Id &&
+              index === 0 &&
+              id === ids.transaction &&
+              (correcting ? correction.matched : matched && (ambiguous || shared)),
+            reason: row.reconciliation?.reasons[0] ?? reason,
+          })),
+        });
+      }
+
+      const candidates = rows.filter((row) => (row.reconciliation?.total ?? 0) > 0).length;
+      const singles = rows.filter((row) => row.reconciliation?.total === 1).length;
+      const ambiguousRows = rows.filter((row) => (row.reconciliation?.total ?? 0) > 1).length;
+      const pairs = rows.reduce((sum, row) => sum + (row.reconciliation?.total ?? 0), 0);
+      const pending = rows.filter((row) => row.reconciliation?.pending).length;
+      const exact = rows.filter(
+        (row) =>
+          row.duplicate_state === "suppressed" &&
+          !row.override &&
+          row.reconciliation?.action !== "skip",
+      ).length;
+      const confirmed = rows.filter((row) => row.reconciliation?.action === "match").length;
+      const imported = rows.filter(
+        (row) =>
+          !row.skip &&
+          row.reconciliation?.action !== "match" &&
+          row.duplicate_state !== "suppressed",
+      ).length;
+      const suppressed = rows.filter(
+        (row) =>
+          (row.skip &&
+            row.duplicate_state === "suppressed" &&
+            row.reconciliation?.action !== "skip") ||
+          row.reconciliation?.action === "match",
+      ).length;
+      const skipped = rows.length - imported - suppressed;
+      const summary = {
+        ...review.summary,
+        source_kind: reverse ? "generic_csv" : pDefault ? "fnb_cheque_pdf" : "standard_bank_pdf",
+        source_filename: correcting ? "later.pdf" : null,
+        start_date: correcting
+          ? correctionPeriod.start_date
+          : pDefault && !reverse
+            ? "2026-03-31"
+            : "2026-03-01",
+        end_date: correcting
+          ? correctionPeriod.end_date
+          : pDefault && reverse
+            ? "2026-04-01"
+            : "2026-04-30",
+        version: correcting ? correction.version : matched ? 2 : 1,
+        summary_hash: (correcting ? correction.version.toString(16) : matched ? "b" : "a").repeat(
+          64,
+        ),
+        statement_override: correcting && correction.repeat,
+        invalid_unskipped_count: 0,
+        within_file_pending_count: 0,
+        categorised_count: 0,
+        total_rows: rows.length,
+        imported_count: imported,
+        suppressed_count: suppressed,
+        skipped_count: skipped,
+        reconciliation: {
+          candidates,
+          singles,
+          ambiguous: ambiguousRows,
+          pairs,
+          pending,
+          exact,
+          confirmed,
+        },
+      };
+      if (correcting && req.method === "POST" && path.endsWith("/commit")) {
+        if (pending) return send({ error: "duplicate_decision_required" }, 400);
+        if (
+          body.expected_review_version !== summary.version ||
+          body.confirmed_summary_hash !== summary.summary_hash
+        )
+          return send({ error: "review_stale" }, 409);
+        if (!correction.repeat)
+          return send({ error: "statement_repeat", existing_import_ids: [ids.statement] }, 409);
+        correction.committed = true;
+        return send(
+          {
+            replayed: false,
+            statement: {
+              ...statement,
+              ...correctionPeriod,
+              id: ids.correctedStatement,
+              source_type: "standard_bank_pdf",
+              total_rows: 2,
+              imported_count: 1,
+              suppressed_count: 1,
+              skipped_count: 0,
+            },
+          },
+          201,
+        );
+      }
+      if (req.method === "PATCH") return send(summary);
+      const pendingOnly = body.pending_only === true;
+      const visibleRows = pendingOnly
+        ? rows.filter((row) => row.reconciliation?.pending)
+        : offpage && !matched
+          ? rows.slice(0, 1)
+          : rows;
+      return send({
+        summary,
+        page: {
+          page: 1,
+          page_size: pendingOnly || (offpage && !matched) ? 1 : Math.max(visibleRows.length, 1),
+          total: pendingOnly ? visibleRows.length : rows.length,
+          rows: visibleRows,
+        },
+      });
+    }
     if (path === "/v1/finance/imports/reviews")
       return send({ reviews: [{ ...review.summary, created_at: date }] });
     if (path.startsWith("/v1/finance/imports/reviews/")) return send(review);
     if (path === "/v1/finance/imports") return send({ items: [statement], next_cursor: null });
-    if (path.startsWith("/v1/finance/imports/"))
+    if (correcting && path === `/v1/finance/imports/${ids.correctedStatement}`) {
+      if (!correction.committed) return send({ error: "not_found" }, 404);
       return send({
-        statement,
+        statement: {
+          ...statement,
+          ...correctionPeriod,
+          id: ids.correctedStatement,
+          source_type: "standard_bank_pdf",
+          source_filename: "later.pdf",
+          total_rows: 2,
+          imported_count: 1,
+          suppressed_count: 1,
+          skipped_count: 0,
+          active_decisions: 2,
+          reconciliation: {
+            candidates: 2,
+            singles: 2,
+            pairs: 2,
+            ambiguous: 0,
+            pending: 0,
+            exact: 0,
+            confirmed: 1,
+          },
+        },
+        evidence_page: 1,
+        evidence: [
+          {
+            slot: 1,
+            decision: "match",
+            supporting_date: "2026-05-05",
+            target: ids.transaction,
+            owner: ids.ownerStatement,
+            counted_date: "2026-05-05",
+          },
+          {
+            slot: 2,
+            decision: "separate",
+            supporting_date: null,
+            target: null,
+            owner: null,
+            counted_date: null,
+          },
+        ],
         rows: [
           {
-            id: ids.transaction,
-            source_row_number: 1,
-            source_page: null,
-            transaction_date: transaction.transaction_date,
-            description: transaction.description,
-            amount: transaction.amount,
+            id: ids.tag,
+            source_row_number: 2,
+            source_page: 1,
+            transaction_date: "2026-05-05",
+            description: "TIDE SNACK POS CD",
+            amount: "-9.00",
             is_hidden_by_user: false,
             effective_hidden: false,
-            tags: [tag],
+            tags: [],
           },
         ],
         page: 1,
         page_size: 25,
-        expected_transaction_count: 2,
+        expected_transaction_count: 1,
+      });
+    }
+    if (path.startsWith("/v1/finance/imports/"))
+      return send({
+        statement: correcting
+          ? {
+              ...statement,
+              source_type: "standard_bank_pdf",
+              source_filename: "later.pdf",
+              ...correctionPeriod,
+              version: correction.committed ? 2 : 1,
+              total_rows: 2,
+              imported_count: 0,
+              suppressed_count: 1,
+              skipped_count: 1,
+              active_decisions: correction.committed ? 0 : 2,
+              reconciliation: {
+                candidates: 2,
+                singles: 2,
+                ambiguous: 0,
+                pairs: 2,
+                pending: 0,
+                exact: 0,
+                confirmed: 1,
+              },
+            }
+          : statement,
+        evidence_page: 1,
+        evidence:
+          correcting && !correction.committed
+            ? [
+                {
+                  slot: 2,
+                  decision: "match",
+                  supporting_date: "2026-05-05",
+                  target: ids.transaction,
+                  owner: ids.ownerStatement,
+                  counted_date: "2026-05-05",
+                },
+                {
+                  slot: 1,
+                  decision: "skip",
+                  supporting_date: null,
+                  target: null,
+                  owner: null,
+                  counted_date: null,
+                },
+              ]
+            : [],
+        rows: correcting
+          ? []
+          : [
+              {
+                id: ids.transaction,
+                source_row_number: 1,
+                source_page: null,
+                transaction_date: transaction.transaction_date,
+                description: transaction.description,
+                amount: transaction.amount,
+                is_hidden_by_user: false,
+                effective_hidden: false,
+                tags: [tag],
+              },
+            ],
+        page: 1,
+        page_size: 25,
+        expected_transaction_count: correcting ? 0 : 2,
       });
     return send({ error: "fixture_route_not_implemented" }, 404);
   });

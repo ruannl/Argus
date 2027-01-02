@@ -8,6 +8,69 @@ public sealed class BaselineAdmissionTests
 {
     private const string CandidateDatabase = "argus_baseline_admission";
 
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public Task InterruptedInstallationRequiresExactCatalogAndPreservesReceipts(int boundary, bool drift) =>
+        InCandidateAsync(async (admin, ownerUrl) =>
+        {
+            // Each targeted EF call commits CREATE TABLE IF NOT EXISTS for history
+            // before the transaction containing the actual DDL and history insert.
+            BarrierInitializationFaultInjector barrier = new(BarrierInitializationFaultInjector.BarrierPoint.AfterMigrationCommit, boundary * 2);
+            using CancellationTokenSource cancel = new();
+            Task applying = new InitializationCoordinator(ownerUrl, barrier).InitializeAsync(cancel.Token);
+            await barrier.Reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => applying);
+            const string history = """SELECT string_agg("MigrationId", ',' ORDER BY "MigrationId") FROM public."__EFMigrationsHistory" """;
+            Assert.Equal(string.Join(',', MigrationCatalog.EfIds.Take(boundary)), await PersistenceTestSupport.ScalarAsync(admin, history));
+            await PersistenceTestSupport.ExecuteAsync(admin, """
+                WITH c AS (
+                    INSERT INTO customers (id, canonical_email, password_hash, created_at, updated_at)
+                    VALUES (gen_random_uuid(), 'receipt@example.test', 'synthetic', now(), now()) RETURNING id
+                ), a AS (
+                    INSERT INTO financial_accounts (id, customer_id, display_name, created_at, updated_at)
+                    SELECT gen_random_uuid(), id, 'Account', now(), now() FROM c RETURNING id, customer_id
+                ), s AS (
+                    INSERT INTO statement_imports (id, customer_id, financial_account_id, source_type, statement_label, statement_fingerprint, start_date, end_date, created_at, updated_at)
+                    SELECT gen_random_uuid(), customer_id, id, 'generic_csv', 'Previous', 'before', current_date, current_date, now(), now() FROM a RETURNING *
+                )
+                INSERT INTO import_commit_receipts (id, customer_id, operation_id, financial_account_id, request_digest, state, statement_import_id, result, created_at, updated_at)
+                SELECT gen_random_uuid(), customer_id, gen_random_uuid(), financial_account_id, 'old', 'Committed', id, '{"prior":true}', now(), now() FROM s
+                """);
+            if (drift)
+            {
+                await PersistenceTestSupport.ExecuteAsync(admin, "GRANT UPDATE ON statement_imports TO argus_runtime");
+            }
+            string runtime = DatabaseRoleFixture.RuntimeUrl(DatabaseRoleFixture.DatabaseFromSchemaUrl(ownerUrl));
+            string before = await FingerprintAsync(admin);
+            if (boundary == 1)
+            {
+                await Assert.ThrowsAsync<BaselineAdmissionException>(() => RuntimeDatabaseValidator.ValidateAsync(runtime));
+                await Assert.ThrowsAsync<BaselineAdmissionException>(() => RuntimeDatabaseValidator.InspectBootstrapAsync(ownerUrl, CancellationToken.None));
+                Assert.Equal(before, await FingerprintAsync(admin));
+            }
+            InitializationCoordinator coordinator = new(ownerUrl, NoopInitializationFaultInjector.Instance);
+            if (drift)
+            {
+                await Assert.ThrowsAsync<BaselineAdmissionException>(() => coordinator.InitializeAsync());
+                Assert.Equal(before, await FingerprintAsync(admin));
+
+                return;
+            }
+            await coordinator.InitializeAsync();
+            Assert.Equal(string.Join(',', MigrationCatalog.EfIds), await PersistenceTestSupport.ScalarAsync(admin, history));
+            Assert.Equal(1L, await PersistenceTestSupport.ScalarAsync(admin, """
+                SELECT count(*) FROM import_commit_receipts r JOIN statement_imports s ON r.statement_import_id = s.id
+                WHERE s.statement_fingerprint = 'before' AND s.reconciliation_counts IS NULL AND r.result = '{"prior":true}'::jsonb AND r.request_digest = 'old'
+                """));
+            await RuntimeDatabaseValidator.ValidateAsync(runtime);
+            string latest = await FingerprintAsync(admin);
+            await coordinator.InitializeAsync();
+            Assert.Equal(latest, await FingerprintAsync(admin));
+        });
+
     [Fact]
     public Task PristineDatabaseAndExactOwnerHistorySkeletonCanEnterTheInstaller() =>
         InCandidateAsync(async (admin, ownerUrl) =>
@@ -19,8 +82,8 @@ public sealed class BaselineAdmissionTests
             await CreateHistoryAsync(admin);
             Assert.False(await ClassifyAsync(ownerUrl, allowInstall: true));
             await new InitializationCoordinator(ownerUrl, NoopInitializationFaultInjector.Instance).InitializeAsync();
-            Assert.Equal(MigrationCatalog.InitialBaselineId, await PersistenceTestSupport.ScalarAsync(
-                admin, """SELECT "MigrationId" FROM public."__EFMigrationsHistory" """));
+            Assert.Equal(string.Join(',', MigrationCatalog.EfIds), await PersistenceTestSupport.ScalarAsync(
+                admin, """SELECT string_agg("MigrationId", ',' ORDER BY "MigrationId") FROM public."__EFMigrationsHistory" """));
         });
 
     [Fact]

@@ -23,13 +23,14 @@ public static class IsolationSchemaValidator
 
     public static async Task ValidateAsync(ArgusDbContext context,
                                            bool requireRuntimeLogin,
-                                           CancellationToken cancellationToken)
+                                           CancellationToken cancellationToken,
+                                           bool initial = false)
     {
-        IReadOnlyList<string> protectedTables = DatabaseIsolationContract.ProtectedTables;
+        IReadOnlyList<string> protectedTables = initial ? DatabaseIsolationContract.InitialProtectedTables : DatabaseIsolationContract.ProtectedTables;
         string schema = await RequireCurrentSchemaAsync(context, cancellationToken);
         await ValidateRolesAsync(context, requireRuntimeLogin ? DatabaseIdentity.Runtime : DatabaseIdentity.Unspecified, cancellationToken);
 
-        await ValidateBusinessObjectsAsync(context, protectedTables, schema, cancellationToken);
+        await ValidateBusinessObjectsAsync(context, protectedTables, schema, initial, cancellationToken);
     }
 
     internal static async Task ValidateRolesAsync(ArgusDbContext context,
@@ -83,6 +84,7 @@ public static class IsolationSchemaValidator
     private static async Task ValidateBusinessObjectsAsync(ArgusDbContext context,
                                                            IReadOnlyList<string> protectedTables,
                                                            string schema,
+                                                           bool initial,
                                                            CancellationToken cancellationToken)
     {
         RelationRow[] relations = await ReadRelationsAsync(context, cancellationToken);
@@ -167,7 +169,7 @@ public static class IsolationSchemaValidator
         GrantRow[] grants = await ReadGrantsAsync(context, schema, cancellationToken);
         Require(grants.All(row => row.IsExpectedGranteeAndGrantor) &&
                 grants.Select(row => (row.Table, row.Column, row.Privilege)).ToHashSet()
-                    .SetEquals(DatabaseIsolationContract.RuntimeGrants()),
+                    .SetEquals(DatabaseIsolationContract.RuntimeGrants(initial)),
             "isolation drift: table or column grants differ from the explicit owner/runtime contract");
         Require(await HasDefaultOwnerTablePrivilegesAsync(context, schema, "", cancellationToken),
             "isolation drift: owner table grants differ from the expected owner privileges");

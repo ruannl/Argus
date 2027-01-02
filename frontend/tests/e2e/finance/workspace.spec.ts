@@ -55,6 +55,252 @@ async function showBulkEdit(page: Page) {
   }
 }
 
+test("CSV and PDF comparisons retain the first month and block outstanding decisions", async ({
+  page,
+}) => {
+  await login(page, "light");
+  async function open(name: string) {
+    await scenario(page, `comparison-${name}`);
+    await page.goto(`/imports/review/${ids.review}`);
+  }
+  async function expand(row: number) {
+    await page
+      .getByRole("button", { name: new RegExp(`Show classification and details for row ${row}`) })
+      .click();
+  }
+  async function expectNoBrowserStorage(text: string) {
+    expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(
+      text,
+    );
+  }
+
+  for (const name of ["csv", "pdf"]) {
+    await open(name);
+    await expand(1);
+    const commit = page.getByRole("button", { name: "Commit import" });
+    await expect(commit).toBeEnabled();
+    await page.getByRole("button", { name: "Compare saved purchases" }).press("Enter");
+    const panel = page.getByRole("region", { name: "Compare row 1" });
+    await expect(panel).toContainText("ARROW CAFE 31/03");
+    await expect(panel).toContainText("not a verified purchase date");
+    await expect(panel).toContainText(
+      name === "pdf" ? "Matching keeps 2026-04-01" : "Matching keeps 2026-03-31",
+    );
+    await expect(panel).toContainText(
+      name === "pdf" ? "reporting month 2026-04" : "reporting month 2026-03",
+    );
+    await expect(panel).toContainText(name === "pdf" ? "2026-03-31" : "2026-04-01");
+    await panel.getByRole("button", { name: /Match saved row 1/ }).press("Enter");
+    await expect(page.getByText(/1 confirmed match/)).toBeVisible();
+    await expectNoBrowserStorage("ARROW CAFE");
+  }
+
+  for (const control of ["30/02", "30/03", "31/03 30/03"]) {
+    await open(`control-${control}`);
+    await expand(1);
+    await expect(page.getByRole("button", { name: "Compare saved purchases" })).toHaveCount(0);
+    await expect(page.getByText(/not a verified purchase date/)).toHaveCount(0);
+  }
+
+  await open("ambiguous");
+  await expect(page.getByRole("button", { name: "Commit import" })).toBeDisabled();
+  await expect(page.getByText(/2 decisions outstanding/)).toBeVisible();
+  await expand(1);
+  await page.getByRole("button", { name: "Compare saved purchases" }).press("Enter");
+  let panel = page.getByRole("region", { name: "Compare row 1" });
+  await expect(panel).toContainText("2 possible previous import matches");
+  await panel.getByRole("button", { name: /Match saved row 1/ }).press("Enter");
+  await expect(page.getByText(/1 confirmed match/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Commit import" })).toBeDisabled();
+  await page.getByRole("button", { name: "Show outstanding decisions across all pages" }).click();
+  await expect(page.getByText("CUP CAFE WEST")).toBeVisible();
+  await expand(1);
+  await expect(page.getByText(/claimed by or released from another row/)).toBeVisible();
+  await page.getByRole("button", { name: "Compare saved purchases" }).press("Enter");
+  panel = page.getByRole("region", { name: "Compare row 2" });
+  await expect(panel.getByRole("button", { name: "Already claimed" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Commit import" })).toBeDisabled();
+  await expectNoBrowserStorage("CUP CAFE");
+
+  await open("offpage");
+  await expect(page.getByRole("button", { name: "Commit import" })).toBeDisabled();
+  await expect(page.getByText(/1 purchase still needs a comparison decision/)).toBeVisible();
+  await expect(page.getByText("CUP CAFE WEST")).toHaveCount(0);
+  await page.getByRole("button", { name: "Show outstanding decisions across all pages" }).click();
+  await expect(page.getByText("CUP CAFE WEST")).toBeVisible();
+  await expand(1);
+  await page.getByRole("button", { name: "Compare saved purchases" }).press("Enter");
+  panel = page.getByRole("region", { name: "Compare row 2" });
+  await panel.getByRole("button", { name: /Match saved row 1/ }).press("Enter");
+  await expect(page.getByText(/1 confirmed match/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Commit import" })).toBeEnabled();
+
+  await open("shared");
+  await expect(page.getByRole("button", { name: "Commit import" })).toBeEnabled();
+  await expand(1);
+  await page.getByRole("button", { name: "Compare saved purchases" }).press("Enter");
+  panel = page.getByRole("region", { name: "Compare row 1" });
+  await panel.getByRole("button", { name: /Match saved row 1/ }).press("Enter");
+  await expect(page.getByText(/1 confirmed match/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Commit import" })).toBeDisabled();
+  await page.getByRole("button", { name: "Show outstanding decisions across all pages" }).click();
+  await expect(page.getByText("TIDE SNACK POS AB")).toBeVisible();
+  await expand(1);
+  await page.getByRole("button", { name: "Compare saved purchases" }).press("Enter");
+  panel = page.getByRole("region", { name: "Compare row 2" });
+  await expect(panel.getByRole("button", { name: "Already claimed" })).toBeDisabled();
+
+  await open("labels");
+  await expect(page.getByRole("button", { name: "Commit import" })).toBeEnabled();
+  await expect(page.getByText(/1 exact repeat · 1 confirmed match/)).toBeVisible();
+  for (const label of [
+    "1 possible previous import match",
+    "Confirmed match",
+    "Kept separate",
+    "Skipped",
+    "Suppressed duplicate",
+  ]) {
+    await expect(page.getByText(label, { exact: true }).first()).toBeVisible();
+  }
+
+  await open("changed");
+  await expect(page.getByRole("button", { name: "Commit import" })).toBeDisabled();
+  await expand(1);
+  await expect(
+    page.getByText(/The available saved purchases or their details changed/),
+  ).toBeVisible();
+  await expect(page.getByRole("link", { name: "Earlier supporting statement" })).toHaveAttribute(
+    "href",
+    `/imports/${ids.statement}`,
+  );
+  await page.getByRole("button", { name: "Compare saved purchases" }).press("Enter");
+  panel = page.getByRole("region", { name: "Compare row 1" });
+  await expect(panel).toContainText("Previously matched to this saved purchase.");
+  await expect(panel).toContainText("Same text and amount, one day apart.");
+  await expectNoBrowserStorage("ARROW CAFE");
+});
+
+test("partly overlapping statements offer three advisory matches without changing default inclusion", async ({
+  page,
+}) => {
+  await login(page, "light");
+  for (const first of ["csv", "pdf"]) {
+    await scenario(page, `comparison-p-${first}`);
+    await page.goto(`/imports/review/${ids.review}`);
+    await expect(page.getByText(/3 candidate rows · 3 single choices/)).toBeVisible();
+    await expect(page.getByText(/0 decisions outstanding/)).toContainText(
+      "1 exact repeat · 0 confirmed matches",
+    );
+    await expect(page.getByText("4 included · 0 skipped · 1 already represented")).toBeVisible();
+    await expect(page.getByText(first === "csv" ? "P2" : "P1", { exact: true })).toBeVisible();
+    const commit = page.getByRole("button", { name: "Commit import" });
+    await expect(commit).toBeEnabled();
+    const row = first === "csv" ? 2 : 3;
+    await page
+      .getByRole("button", { name: `Show classification and details for row ${row}` })
+      .click();
+    await page.getByRole("button", { name: "Compare saved purchases" }).press("Enter");
+    await expect(
+      page
+        .getByRole("region", { name: `Compare row ${row}` })
+        .getByRole("button", { name: /Match saved row 1/ }),
+    ).toBeEnabled();
+    await expect(commit).toBeEnabled();
+  }
+});
+
+test("correction needs the later PDF and can swap a wrong match for the true copy", async ({
+  page,
+}) => {
+  await login(page, "light");
+  const oldSupport = `/imports/${ids.statement}`;
+  await scenario(page, "comparison-correct");
+  await page.goto(oldSupport);
+  await expect(
+    page.getByRole("heading", { name: "Import-time counts (historical)" }),
+  ).toBeVisible();
+  const matchEvidence = page.locator("p").filter({ hasText: "evidence 2" });
+  await expect(matchEvidence).toContainText("Confirmed match");
+  await expect(matchEvidence).toContainText("counted on 2026-05-05 in the original statement");
+  await expect(page.locator("p").filter({ hasText: "evidence 1" })).toContainText("Skipped");
+  await page.getByRole("link", { name: "Correct decisions" }).click();
+  await expect(page.getByText(/Upload the later Standard Bank PDF/)).toBeVisible();
+  await expect(page.getByText(/2 active decisions on that supporting statement/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Inspect statement" })).toBeDisabled();
+  await page.getByRole("link", { name: /leave activity unchanged/ }).click();
+  await expect(page).toHaveURL(new RegExp(`${oldSupport}$`));
+  await expect(
+    page.getByRole("heading", { name: "Current active evidence: 2 decisions" }),
+  ).toBeVisible();
+  await expect(matchEvidence).toContainText("Confirmed match");
+
+  await page.getByRole("link", { name: "Correct decisions" }).click();
+  await expect(page.getByRole("heading", { name: "Correct previous decisions" })).toBeVisible();
+  const accountSelect = page.getByLabel("Financial account");
+  const formatSelect = page.getByLabel("Statement format");
+  await expect(accountSelect).toBeDisabled();
+  await expect(formatSelect).toBeDisabled();
+  await expect(page.getByLabel("Statement format")).toHaveValue("standard_bank_pdf");
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "later.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.4 synthetic later file"),
+  });
+  await page.getByRole("button", { name: "Inspect statement" }).click();
+  await expect(page.getByText("Inspection complete.")).toBeVisible();
+  const mismatch = page.getByRole("checkbox", {
+    name: /Import this statement into this account anyway/,
+  });
+  if (await mismatch.isVisible()) await mismatch.check();
+  await expect(page.getByLabel("Statement start date")).toHaveValue("2026-05-01");
+  await expect(page.getByLabel("Statement end date")).toHaveValue("2026-05-31");
+  await expect(page.getByLabel("Statement start date")).toHaveAttribute("readonly", "");
+  await expect(page.getByLabel("Statement end date")).toHaveAttribute("readonly", "");
+  await expect(page.getByRole("button", { name: "Prepare review" })).toBeEnabled();
+  await page.getByRole("button", { name: "Prepare review" }).click();
+  await expect(page).toHaveURL(new RegExp(`/imports/review/${ids.review}$`));
+  await expect(page.getByText(/Correction review/)).toBeVisible();
+  const commit = page.getByRole("button", { name: "Commit import" });
+  await expect(commit).toBeDisabled();
+  await expect(page.getByText(/2 decisions outstanding/)).toBeVisible();
+  await page.getByRole("button", { name: "Show classification and details for row 1" }).click();
+  let panel = page.getByRole("region", { name: "Compare row 1" });
+  await expect(panel).toContainText("An earlier upload skipped this row.");
+  await expect(page.getByRole("link", { name: "Earlier supporting statement" })).toHaveAttribute(
+    "href",
+    `/imports/${ids.statement}`,
+  );
+  await page.getByRole("button", { name: "Compare saved purchases" }).press("Enter");
+  await expect(panel).toContainText("TIDE SNACK POS AB");
+  await expect(panel).toContainText("Matching keeps 2026-05-05");
+  await panel.getByRole("button", { name: /Match saved row 1/ }).press("Enter");
+  await expect(page.getByText(/1 decision outstanding/)).toContainText("1 confirmed match");
+  await expect(commit).toBeDisabled();
+  await page.getByRole("button", { name: "Show classification and details for row 2" }).click();
+  panel = page.getByRole("region", { name: "Compare row 2" });
+  await expect(panel).toContainText("An earlier upload confirmed this row as a match");
+  await panel.getByRole("button", { name: "Compare saved purchases" }).press("Enter");
+  await expect(panel).toContainText("TIDE SNACK POS CD");
+  await expect(panel.getByRole("button", { name: "Already claimed" })).toBeDisabled();
+  await panel.getByRole("button", { name: "Keep separate" }).press("Enter");
+  await expect(page.getByText("1 included · 0 skipped · 1 already represented")).toBeVisible();
+  await expect(commit).toBeEnabled();
+  await commit.click();
+  await page.getByRole("button", { name: "Confirm repeat and import" }).click();
+  await expect(page).toHaveURL(new RegExp(`/imports/${ids.correctedStatement}$`));
+  await expect(page.getByText("TIDE SNACK POS CD", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(/1 confirmed match · 2 comparison pairs recorded at import/),
+  ).toBeVisible();
+  await page.goto(oldSupport);
+  await expect(
+    page.getByRole("heading", { name: "Current active evidence: 0 decisions" }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(
+    "TIDE SNACK",
+  );
+});
+
 test("finance workspace loads the bundled Inter variable font", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await login(page, "dark");
