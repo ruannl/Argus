@@ -397,6 +397,8 @@ describe("settings page", () => {
     render(await SettingsPage());
 
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Zargus" })).toHaveAttribute("href", "/home");
+    expect(screen.queryByText(/\bZAR\s+workspace\b/i)).not.toBeInTheDocument();
     const tablist = screen.getByRole("tablist", { name: "Settings sections" });
     expect(
       within(tablist)
@@ -416,6 +418,9 @@ describe("settings page", () => {
     const accountsPanel = activePanel();
     expect(
       within(accountsPanel).getByRole("heading", { level: 2, name: "Accounts" }),
+    ).toBeInTheDocument();
+    expect(
+      within(accountsPanel).getByText(/Every account uses South African rand \(ZAR\)/),
     ).toBeInTheDocument();
     expect(within(accountsPanel).getByText("Cheque")).toBeInTheDocument();
     expect(within(accountsPanel).getByText("Old card")).toBeInTheDocument();

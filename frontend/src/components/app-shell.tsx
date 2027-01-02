@@ -79,7 +79,6 @@ export default function AppShell({
           <Link href="/home">
             <ProductLogo width={96} />
           </Link>
-          <span className="finance-workspace-marker text-muted">ZAR workspace</span>
 
           <nav
             aria-label="Workspace"

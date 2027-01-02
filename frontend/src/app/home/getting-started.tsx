@@ -112,7 +112,7 @@ export default function GettingStarted({
           </div>
           <p className="mt-2 text-sm leading-6 text-muted">
             Create the bank or credit-card account you import statements from. Every account uses
-            the fixed ZAR workspace currency.
+            South African rand (ZAR).
           </p>
           <Link
             className="mt-3 inline-flex text-xs font-bold text-accent-text underline underline-offset-4"
