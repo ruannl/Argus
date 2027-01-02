@@ -2405,6 +2405,7 @@ export type ImportParserConfig = {
 };
 
 export type ImportParseOptions = {
+  correction?: { id: string; version: number };
   financial_account_id: string;
   source_kind:
     "fnb" | "generic_csv" | "standard_bank_pdf" | "fnb_credit_card_pdf" | "fnb_cheque_pdf";
@@ -2475,7 +2476,51 @@ export type ImportNearCandidate = {
   existing_description_replaceable?: boolean;
 };
 
+export type ReconciliationCounts = {
+  candidates: number;
+  singles: number;
+  ambiguous: number;
+  pairs: number;
+  pending: number;
+  exact: number;
+  confirmed: number;
+};
+export type ImportCandidatePage = {
+  row_id: string;
+  version: number;
+  total: number;
+  page: number;
+  items: {
+    id: string;
+    statement_id: string;
+    source: string;
+    filename: string | null;
+    start_date: string;
+    end_date: string;
+    row: number;
+    page: number | null;
+    date: string;
+    amount: string;
+    description: string;
+    missing_primary: boolean;
+    hidden: boolean;
+    occupied: boolean;
+    reason: string;
+  }[];
+};
 export type ImportReviewRow = {
+  reconciliation?: {
+    total: number;
+    pending: string | null;
+    previous: string | null;
+    previous_target?: string | null;
+    previous_support?: string | null;
+    acknowledged_exact?: boolean;
+    action: "match" | "separate" | "skip" | null;
+    target: string | null;
+    reasons: string[];
+    correction: ImportParseOptions["correction"] | null;
+  } | null;
   row_id: string;
   source_line: number;
   source_page: number | null;
@@ -2508,6 +2553,8 @@ export type ImportReviewRow = {
 };
 
 export type ImportReviewSummary = {
+  reconciliation?: ReconciliationCounts | null;
+  needs_refresh?: boolean;
   id: string;
   financial_account_id: string;
   source_kind: string;
@@ -2546,10 +2593,12 @@ export type ImportReviewDetail = {
 };
 
 export type ImportReviewQuery = {
+  pending_only?: boolean;
   page?: number;
   page_size?: number;
   sort_direction?: "asc" | "desc";
   duplicates?: "possible" | "exclude";
+  comparison?: "exclude";
   untagged?: boolean;
   repeats?: "file";
   description?: string;
@@ -2571,6 +2620,8 @@ export type ImportOpenReview = {
 };
 
 export type ImportReviewDecision = {
+  reconciliation_action?: "match" | "separate" | "skip" | "reset" | "acknowledge_exact";
+  match_target?: string;
   row_id: string;
   skip?: boolean;
   override?: boolean;
@@ -2587,6 +2638,8 @@ export type ImportReviewDecision = {
 };
 
 export type ImportStatementSummary = {
+  reconciliation?: ReconciliationCounts | null;
+  active_decisions?: number;
   id: string;
   financial_account_id: string;
   source_type: string;
@@ -2621,6 +2674,15 @@ export type ImportStatementRow = {
 };
 
 export type ImportStatementDetail = {
+  evidence_page?: number;
+  evidence?: {
+    slot: number;
+    decision: string;
+    supporting_date: string | null;
+    target: string | null;
+    owner: string | null;
+    counted_date: string | null;
+  }[];
   statement: ImportStatementSummary;
   rows: ImportStatementRow[];
   page: number;
@@ -2699,6 +2761,17 @@ function importHeaders(sessionToken: string, hasJsonBody: boolean): Record<strin
 
 function isImportReviewSummary(value: unknown): value is ImportReviewSummary {
   if (!isRecord(value)) return false;
+  if (value.needs_refresh !== undefined && typeof value.needs_refresh !== "boolean") return false;
+  const counts = value.reconciliation;
+  if (
+    counts !== undefined &&
+    counts !== null &&
+    (!isRecord(counts) ||
+      !["candidates", "singles", "pairs", "ambiguous", "pending", "exact", "confirmed"].every(
+        (key) => Number.isSafeInteger(counts[key]) && Number(counts[key]) >= 0,
+      ))
+  )
+    return false;
   return (
     typeof value.id === "string" &&
     IMPORT_UUID_PATTERN.test(value.id) &&
@@ -3013,10 +3086,12 @@ export async function getImportReview(
   untaggedOnly = false,
   repeatsInFileOnly = false,
   excludePossibleDuplicates = false,
+  excludeComparison = false,
 ): Promise<ImportRequestResult<ImportReviewDetail>> {
   const filters = [
     possibleDuplicatesOnly ? "&duplicates=possible" : "",
     excludePossibleDuplicates ? "&duplicates=exclude" : "",
+    excludeComparison ? "&comparison=exclude" : "",
     repeatsInFileOnly ? "&repeats=file" : "",
     untaggedOnly ? "&untagged=true" : "",
   ].join("");
@@ -3084,6 +3159,57 @@ export async function queryImportReview(
     "POST",
     `/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}/query`,
     query as Record<string, unknown>,
+  );
+}
+
+export async function queryImportCandidates(
+  token: string,
+  reviewId: string,
+  rowId: string,
+  version: number,
+  page: number,
+) {
+  return importRequest<ImportCandidatePage>(
+    "imports.query_review",
+    token,
+    "POST",
+    `/v1/finance/imports/reviews/${encodeURIComponent(reviewId)}/query`,
+    { candidate_row_id: rowId, expected_review_version: version, page },
+    {
+      validate: (v): v is ImportCandidatePage =>
+        isRecord(v) &&
+        v.row_id === rowId &&
+        v.version === version &&
+        v.page === page &&
+        Number.isSafeInteger(v.total) &&
+        Number(v.total) >= 0 &&
+        Number(v.total) <= 20000 &&
+        Array.isArray(v.items) &&
+        v.items.length === Math.min(5, Math.max(0, Number(v.total) - (page - 1) * 5)) &&
+        v.items.every(
+          (x: unknown) =>
+            isRecord(x) &&
+            typeof x.id === "string" &&
+            IMPORT_UUID_PATTERN.test(x.id) &&
+            typeof x.statement_id === "string" &&
+            IMPORT_UUID_PATTERN.test(x.statement_id) &&
+            typeof x.description === "string" &&
+            typeof x.source === "string" &&
+            typeof x.amount === "string" &&
+            typeof x.date === "string" &&
+            typeof x.start_date === "string" &&
+            typeof x.end_date === "string" &&
+            typeof x.hidden === "boolean" &&
+            typeof x.occupied === "boolean" &&
+            typeof x.missing_primary === "boolean" &&
+            Number.isSafeInteger(x.row) &&
+            (x.page == null || Number.isSafeInteger(x.page)) &&
+            (x.filename == null || typeof x.filename === "string") &&
+            ["same_day", "adjacent_text", "incoming_date_clue", "existing_date_clue"].includes(
+              String(x.reason),
+            ),
+        ),
+    },
   );
 }
 
@@ -3187,12 +3313,13 @@ export async function getImportStatement(
   statementId: string,
   page = 1,
   pageSize = 200,
+  evidencePage = 1,
 ): Promise<ImportRequestResult<ImportStatementDetail>> {
   return importRequest<ImportStatementDetail>(
     "imports.current",
     sessionToken,
     "GET",
-    `/v1/finance/imports/${encodeURIComponent(statementId)}?page=${page}&page_size=${pageSize}`,
+    `/v1/finance/imports/${encodeURIComponent(statementId)}?page=${page}&page_size=${pageSize}${evidencePage === 1 ? "" : `&evidence_page=${evidencePage}`}`,
   );
 }
 

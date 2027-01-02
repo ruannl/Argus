@@ -22,7 +22,7 @@ public sealed class InitializationCoordinator(string databaseUrl, IInitializatio
             await RequireLockAsync(lease, cancellationToken);
             string schema = PersistenceOptions.ApplicationSchema(databaseUrl);
             bool complete = await BaselineTargetAdmission.ClassifyAsync(
-                lease.Context, schema, MigrationCatalog.EfIds, DatabaseIdentity.Maintenance, allowInstall: true, cancellationToken);
+                lease.Context, schema, MigrationCatalog.EfIds, DatabaseIdentity.Maintenance, allowInstall: true, cancellationToken, allowUpgrade: true);
             if (!lease.Context.Database.GetMigrations().SequenceEqual(MigrationCatalog.EfIds, StringComparer.Ordinal))
             {
                 throw new BaselineAdmissionException(BaselineTargetAdmission.InvalidHistory);
@@ -34,6 +34,13 @@ public sealed class InitializationCoordinator(string databaseUrl, IInitializatio
                 lease.TransactionInterceptor.Enabled = true;
                 try
                 {
+                    if (!(await lease.Context.Database.GetAppliedMigrationsAsync(cancellationToken)).Any())
+                    {
+                        await lease.Context.Database.MigrateAsync(MigrationCatalog.InitialBaselineId, cancellationToken);
+                        await RequireLockAsync(lease, cancellationToken);
+                        await BaselineTargetAdmission.ClassifyAsync(lease.Context, schema, MigrationCatalog.EfIds, DatabaseIdentity.Maintenance, allowInstall: false, cancellationToken, allowUpgrade: true);
+                        await RequireLockAsync(lease, cancellationToken);
+                    }
                     await lease.Context.Database.MigrateAsync(cancellationToken);
                 }
                 finally

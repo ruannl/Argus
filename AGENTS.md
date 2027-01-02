@@ -203,8 +203,9 @@ authentication.
   PostgreSQL cluster on a temporary loopback port; the test harness verifies
   the server's cluster identifier and per-run name. It ignores existing test
   URLs and does not load `.env.test`. Unit tests never need a database.
-- `dotnet run -- migrate` installs the baseline on a verified empty target or
-  validates an existing baseline without replay. `dotnet run -- seed` validates
+- `dotnet run -- migrate` installs both migrations on a verified empty target,
+  advances an exact first baseline, or validates latest without replay.
+  `dotnet run -- seed` validates
   the baseline and creates missing local dev accounts and defaults. Both require
   the separate migrator login acting as owner and exit without serving. Old
   database lineages are refused; seed never resets passwords.

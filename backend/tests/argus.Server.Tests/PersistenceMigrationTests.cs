@@ -51,7 +51,7 @@ public sealed class PersistenceMigrationTests
             Assert.Equal(true, await PersistenceTestSupport.ScalarAsync(observer, _lockProbeSql));
             Assert.Equal(true, await PersistenceTestSupport.ScalarAsync(observer, _unlockProbeSql));
             await PersistenceTestSupport.RunCoordinatorAsync(schemaUrl);
-            Assert.Equal(MigrationCatalog.InitialBaselineId, await PersistenceTestSupport.ScalarAsync(observer, """SELECT "MigrationId" FROM "__EFMigrationsHistory" """));
+            Assert.Equal(string.Join(',', MigrationCatalog.EfIds), await PersistenceTestSupport.ScalarAsync(observer, """SELECT string_agg("MigrationId", ',' ORDER BY "MigrationId") FROM "__EFMigrationsHistory" """));
         }
         finally
         {

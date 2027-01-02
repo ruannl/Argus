@@ -1801,8 +1801,12 @@ public sealed class StatementImportContractTests(KitFactory factory) : ApiTestBa
         Assert.Equal(HttpStatusCode.OK, skipped.StatusCode);
         var patched = await BodyAsync(skipped);
         Assert.Equal(0, patched.GetProperty("imported_count").GetInt32());
-        Assert.Equal(2, patched.GetProperty("suppressed_count").GetInt32());
-        Assert.Equal(0, patched.GetProperty("skipped_count").GetInt32());
+        // The first row was explicitly skipped, not represented by a second
+        // occurrence. Only the re-paired row owns the one exact reservation.
+        Assert.Equal(1, patched.GetProperty("suppressed_count").GetInt32());
+        Assert.Equal(1, patched.GetProperty("skipped_count").GetInt32());
+        Assert.Equal(1, patched.GetProperty("reconciliation").GetProperty("exact").GetInt32());
+        Assert.Equal(0, patched.GetProperty("reconciliation").GetProperty("confirmed").GetInt32());
 
         var reread = await BodyAsync(await SendAsync(Get($"{ReviewsPath}/{reviewId}", session: session)));
         var rereadRows = Rows(reread);

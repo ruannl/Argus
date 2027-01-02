@@ -66,6 +66,8 @@ public sealed class StatementImportCleanupTests(KitFactory factory) : ApiTestBas
         var oldAbandoned = await store.CreateReviewAsync(authority, accountId, StatementSourceKind.GenericCsv, config, new DateOnly(2025, 1, 1), new DateOnly(2025, 1, 31), Statement("Old abandoned coffee"));
         var recentAbandoned = await store.CreateReviewAsync(authority, accountId, StatementSourceKind.GenericCsv, config, new DateOnly(2025, 1, 1), new DateOnly(2025, 1, 31), Statement("Recent abandoned coffee"));
 
+        await ExecuteSqlAsync($"UPDATE import_review_rows SET reconciliation_state = jsonb_build_object('version', 1) WHERE review_id = '{expired.Summary.Id}'");
+        Assert.Equal(1, await CountWhereAsync("import_review_rows", $"review_id = '{expired.Summary.Id}' AND reconciliation_state IS NOT NULL"));
         await ExecuteSqlAsync($"UPDATE import_reviews SET expires_at = NOW() - INTERVAL '1 hour' WHERE id = '{expired.Summary.Id}'");
         await ExecuteSqlAsync($"UPDATE import_reviews SET status = 'Abandoned', updated_at = NOW() - INTERVAL '40 days' WHERE id = '{oldAbandoned.Summary.Id}'");
         await ExecuteSqlAsync($"UPDATE import_reviews SET status = 'Abandoned' WHERE id = '{recentAbandoned.Summary.Id}'");

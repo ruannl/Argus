@@ -18,6 +18,7 @@ import {
   getImportReviewOwnership,
   patchImportReview,
   queryImportReview,
+  queryImportCandidates,
   refreshImportReview,
   setImportVisibility,
 } from "@/lib/server/backend-client";
@@ -103,7 +104,7 @@ const ERROR_MESSAGES: Record<ImportErrorKind, string> = {
     "Nothing is included. Skip invalid rows only after including at least one valid row.",
   invalid_rows: "Invalid rows must be marked as skipped before committing.",
   duplicate_decision_required:
-    "Resolve every repeated-row group or uncertain description match before committing.",
+    "Resolve every repeated-row group, uncertain description match or CSV/PDF comparison decision before committing.",
   description_decision_required:
     "Rows without a readable description need a keep-without-description decision or must be skipped before committing.",
   rate_limited: "Too many import requests. Try again in a few minutes.",
@@ -150,6 +151,8 @@ async function sessionToken(): Promise<string | null> {
 }
 
 function validReviewQuery(query: ImportReviewQuery): boolean {
+  if (query.pending_only !== undefined && typeof query.pending_only !== "boolean") return false;
+  if ("candidate_row_id" in query || "expected_review_version" in query) return false;
   if (query.page !== undefined && (!Number.isSafeInteger(query.page) || query.page < 1)) {
     return false;
   }
@@ -173,6 +176,9 @@ function validReviewQuery(query: ImportReviewQuery): boolean {
   ) {
     return false;
   }
+  if (query.comparison !== undefined && query.comparison !== "exclude") {
+    return false;
+  }
   if (query.repeats !== undefined && query.repeats !== "file") {
     return false;
   }
@@ -188,6 +194,34 @@ function validReviewQuery(query: ImportReviewQuery): boolean {
     return false;
   }
   return true;
+}
+
+export async function queryImportCandidatesAction(
+  reviewId: string,
+  rowId: string,
+  version: number,
+  page: number,
+) {
+  return observeOperation("action.imports.query_review", async () => {
+    if (
+      !Number.isSafeInteger(page) ||
+      page < 1 ||
+      page > 4000 ||
+      !Number.isSafeInteger(version) ||
+      version < 1 ||
+      ![reviewId, rowId].every((id) => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id))
+    )
+      return failure("invalid_request");
+    const token = await sessionToken();
+    if (!token) return sessionExpired();
+    try {
+      const result = await queryImportCandidates(token, reviewId, rowId, version, page);
+      if (!result.ok) return failureFrom(result);
+      return { ok: true as const, candidates: result.value };
+    } catch {
+      return failure("unavailable");
+    }
+  });
 }
 
 export async function queryImportReviewAction(

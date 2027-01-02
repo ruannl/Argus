@@ -122,10 +122,10 @@ describe("import review return links", () => {
     );
     expect(
       parseReviewReturnPath(
-        `/imports/review/${reviewId.toUpperCase()}?untagged=true&repeats=file&duplicates=possible&sort_direction=desc&page_size=100&page=2`,
+        `/imports/review/${reviewId.toUpperCase()}?untagged=true&repeats=file&comparison=exclude&duplicates=possible&sort_direction=desc&page_size=100&page=2`,
       ),
     ).toBe(
-      `/imports/review/${reviewId}?page=2&page_size=100&sort_direction=desc&duplicates=possible&repeats=file&untagged=true`,
+      `/imports/review/${reviewId}?page=2&page_size=100&sort_direction=desc&duplicates=possible&comparison=exclude&repeats=file&untagged=true`,
     );
     expect(loginPath(`/imports/review/${reviewId}`, "?page=2&page_size=50")).toBe(
       `/login?returnTo=${encodeURIComponent(`/imports/review/${reviewId}?page=2&page_size=50`)}`,
@@ -152,6 +152,7 @@ describe("import review return links", () => {
       `/imports/review/${reviewId}?page_size=1000`,
       `/imports/review/${reviewId}?sort_direction=sideways`,
       `/imports/review/${reviewId}?duplicates=all`,
+      `/imports/review/${reviewId}?comparison=include`,
       `/imports/review/${reviewId}?repeats=true`,
       `/imports/review/${reviewId}?untagged=false`,
       `/imports/review/${reviewId}?name=private`,

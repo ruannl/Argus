@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import {
   markAccountReadFailure,
@@ -10,6 +11,7 @@ import AppShell from "@/components/app-shell";
 import WorkspaceExpired from "@/components/workspace-expired";
 import {
   getCurrentAccount,
+  getImportStatement,
   listFinancialAccounts,
   listImportHistory,
   listOpenImportReviews,
@@ -37,6 +39,7 @@ function parseTab(value: string | string[] | undefined, hasCursor: boolean): Imp
 }
 
 type ImportsData = {
+  correction?: ImportStatementSummary;
   accounts: FinancialAccount[];
   reviews: ImportOpenReview[];
   history: ImportStatementSummary[];
@@ -91,7 +94,7 @@ function ImportsWorkspace({
       title="Imports"
     >
       <ImportWorkspace
-        key={data.accounts.map((account) => account.id).join(",")}
+        key={`${data.correction?.id ?? ""}:${data.accounts.map((account) => account.id).join(",")}`}
         initialTab={initialTab}
         {...data}
       />
@@ -102,7 +105,7 @@ function ImportsWorkspace({
 export default async function ImportsPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ cursor?: string; tab?: string | string[] }>;
+  searchParams?: Promise<{ cursor?: string; tab?: string | string[]; correct?: string }>;
 } = {}) {
   return observeOperation("page.imports.data", async () => {
     const params = await searchParams;
@@ -127,6 +130,32 @@ export default async function ImportsPage({
     }
 
     const data = await loadImportsData(backendToken, cursor);
+    if (params?.correct !== undefined) {
+      const source =
+        typeof params.correct === "string" &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(params.correct)
+          ? await getImportStatement(backendToken, params.correct, 1, 1)
+          : null;
+      if (
+        !source?.ok ||
+        !source.value.statement.active_decisions ||
+        !data.accounts.some(
+          (a) => a.id === source.value.statement.financial_account_id && !a.is_archived,
+        )
+      ) {
+        return (
+          <AppShell
+            account={account}
+            activeNav="imports"
+            title="Correction unavailable"
+            description="The supporting statement or its account is unavailable. No activity was changed."
+          >
+            <Link href="/imports?tab=history">Return to history</Link>
+          </AppShell>
+        );
+      }
+      data.correction = source.value.statement;
+    }
     return <ImportsWorkspace account={account} data={data} initialTab={initialTab} />;
   });
 }

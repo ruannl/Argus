@@ -1,7 +1,9 @@
 namespace argus.Server.Data;
 
 /// <summary>
-/// The forward customer-isolation schema: alias ownership foreign keys,
+/// Frozen function bodies for the initial baseline and reconciliation schema.
+/// New versions must use separate constants so the original migration keeps
+/// emitting the exact same SQL. The customer-isolation schema includes
 /// transaction/session authority helper, owner-only cleanup gateways, RLS on
 /// all protected relations and the runtime grant allowlist. The SQL is kept
 /// out of the EF migration body so tests and validators can compare the same

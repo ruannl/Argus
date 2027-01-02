@@ -52,7 +52,7 @@ public static class DatabaseIsolationContract
         "category_group_state",
     ];
 
-    public static readonly IReadOnlyList<string> ProtectedTables =
+    internal static IReadOnlyList<string> InitialProtectedTables { get; } =
     [
         "financial_accounts",
         "categories",
@@ -74,6 +74,8 @@ public static class DatabaseIsolationContract
         .. CategoryGroupTables,
     ];
 
+    public static readonly IReadOnlyList<string> ProtectedTables = [.. InitialProtectedTables, "statement_reconciliations"];
+
     public static readonly IReadOnlyList<string> ControlPlaneTables =
     [
         "customers",
@@ -84,16 +86,16 @@ public static class DatabaseIsolationContract
 
     public static readonly IReadOnlyList<string> LedgerTables = ["__EFMigrationsHistory"];
 
-    internal static IEnumerable<(string Table, string? Column, string Privilege)> RuntimeGrants()
+    internal static IEnumerable<(string Table, string? Column, string Privilege)> RuntimeGrants(bool initial = false)
     {
-        foreach (string table in ControlPlaneTables.Concat(LedgerTables).Concat(ProtectedTables))
+        foreach (string table in ControlPlaneTables.Concat(LedgerTables).Concat(initial ? InitialProtectedTables : ProtectedTables))
         {
             yield return (table, null, "SELECT");
             if (table != "customers" && !LedgerTables.Contains(table, StringComparer.Ordinal))
             {
                 yield return (table, null, "INSERT");
             }
-            if (RuntimeDeleteTables.Contains(table, StringComparer.Ordinal))
+            if ((initial ? _initialDeleteTables : RuntimeDeleteTables).Contains(table, StringComparer.Ordinal))
             {
                 yield return (table, null, "DELETE");
             }
@@ -111,7 +113,7 @@ public static class DatabaseIsolationContract
                 "customers" => CustomerUpdateColumns,
                 "sessions" => ["last_seen_at", "revoked_at"],
                 "email_verification_tokens" or "password_reset_tokens" => ["consumed_at"],
-                _ => RuntimeUpdateColumns.GetValueOrDefault(table, []),
+                _ => (initial ? _initialUpdateColumns : RuntimeUpdateColumns).GetValueOrDefault(table, []),
             };
             foreach (string column in updates)
             {
@@ -124,7 +126,7 @@ public static class DatabaseIsolationContract
     /// Columns runtime may update. customer_id, primary keys, creation
     /// timestamps and financial identity columns are deliberately absent.
     /// </summary>
-    public static readonly IReadOnlyDictionary<string, string[]> RuntimeUpdateColumns =
+    private static readonly IReadOnlyDictionary<string, string[]> _initialUpdateColumns =
         new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
             ["financial_accounts"] = ["display_name", "institution", "is_archived", "archived_at", "import_version", "updated_at"],
@@ -170,11 +172,17 @@ public static class DatabaseIsolationContract
             ["category_group_state"] = ["revision", "updated_at"],
         };
 
+    public static readonly IReadOnlyDictionary<string, string[]> RuntimeUpdateColumns =
+        new Dictionary<string, string[]>(_initialUpdateColumns, StringComparer.Ordinal)
+        {
+            ["import_review_rows"] = [.. _initialUpdateColumns["import_review_rows"], "reconciliation_state"],
+        };
+
     /// <summary>
     /// Tables runtime may delete from. Retained receipts and audit ledgers are
     /// intentionally absent.
     /// </summary>
-    public static readonly IReadOnlyList<string> RuntimeDeleteTables =
+    private static readonly IReadOnlyList<string> _initialDeleteTables =
     [
         "financial_accounts",
         "categories",
@@ -193,8 +201,11 @@ public static class DatabaseIsolationContract
         "category_group_memberships",
     ];
 
+    public static readonly IReadOnlyList<string> RuntimeDeleteTables = [.. _initialDeleteTables, "statement_reconciliations"];
+
     public static readonly IReadOnlyList<string> RuntimeInsertTables =
     [
+        "statement_reconciliations",
         "financial_accounts",
         "categories",
         "merchant_tags",

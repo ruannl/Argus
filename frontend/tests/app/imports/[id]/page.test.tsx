@@ -129,4 +129,147 @@ describe("statement detail page", () => {
     expect(screen.getByRole("heading", { name: "Statement unavailable" })).toBeInTheDocument();
     expect(screen.getByText("That statement no longer exists.")).toBeInTheDocument();
   });
+
+  it("shows historical counts, paged active evidence and correction guidance", async () => {
+    const reconciliationDetail = {
+      ...detail,
+      page: 2,
+      statement: {
+        ...detail.statement,
+        source_type: "standard_bank_pdf",
+        source_filename: "later.pdf",
+        suppressed_count: 1,
+        reconciliation: {
+          candidates: 2,
+          singles: 2,
+          ambiguous: 0,
+          pairs: 2,
+          pending: 0,
+          exact: 1,
+          confirmed: 1,
+        },
+        active_decisions: 45,
+      },
+      evidence_page: 2,
+      evidence: [
+        {
+          slot: 21,
+          decision: "match",
+          supporting_date: "2026-04-01",
+          target: "target-id",
+          owner: "owner-id",
+          counted_date: "2026-03-31",
+        },
+        {
+          slot: 22,
+          decision: "separate",
+          supporting_date: "2026-04-02",
+          target: null,
+          owner: null,
+          counted_date: null,
+        },
+        {
+          slot: 23,
+          decision: "skip",
+          supporting_date: "2026-04-03",
+          target: null,
+          owner: null,
+          counted_date: null,
+        },
+      ],
+    };
+    vi.mocked(getImportStatement).mockResolvedValue({ ok: true, value: reconciliationDetail });
+
+    render(
+      await StatementPage({
+        params: Promise.resolve({ id: "statement-id" }),
+        searchParams: Promise.resolve({ page: "2", evidence_page: "2" }),
+      }),
+    );
+
+    expect(getImportStatement).toHaveBeenCalledWith("backend-token", "statement-id", 2, 200, 2);
+    expect(screen.getByText(/Standard Bank PDF · version 1/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Import-time counts (historical)" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /1 exact repeat · 1 confirmed match · 2 comparison pairs recorded at import/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Current active evidence: 45 decisions" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/evidence 21/)).toHaveTextContent(
+      "Confirmed match · evidence 21 · incoming date 2026-04-01 · counted on 2026-03-31 in the original statement",
+    );
+    expect(screen.getByText(/evidence 21/)).toHaveTextContent(
+      "incoming date 2026-04-01 · counted on 2026-03-31 in the original statement",
+    );
+    expect(
+      screen.getByRole("link", { name: "counted on 2026-03-31 in the original statement" }),
+    ).toHaveAttribute("href", "/imports/owner-id");
+    expect(screen.getByText(/evidence 22/)).toHaveTextContent(
+      "Kept separate as a new purchase · evidence 22",
+    );
+    expect(screen.getByText(/evidence 23/)).toHaveTextContent("Skipped · evidence 23");
+    expect(screen.getByRole("link", { name: "Previous decisions" })).toHaveAttribute(
+      "href",
+      "/imports/statement-id?page=2&evidence_page=1",
+    );
+    expect(screen.getByRole("link", { name: "Next decisions" })).toHaveAttribute(
+      "href",
+      "/imports/statement-id?page=2&evidence_page=3",
+    );
+    expect(screen.getByText(/We do not retain uploads/)).toHaveTextContent(
+      "without that later file existing activity stays unchanged",
+    );
+    expect(
+      screen.getByText(/leaves existing purchases with their original statement/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Correct decisions" })).toHaveAttribute(
+      "href",
+      "/imports?correct=statement-id",
+    );
+  });
+
+  it("hides correction guidance and active evidence when the support has no active decisions", async () => {
+    vi.mocked(getImportStatement).mockResolvedValue({
+      ok: true,
+      value: {
+        ...detail,
+        statement: {
+          ...detail.statement,
+          suppressed_count: 0,
+          reconciliation: {
+            candidates: 1,
+            singles: 1,
+            ambiguous: 0,
+            pairs: 1,
+            pending: 0,
+            exact: 0,
+            confirmed: 1,
+          },
+          active_decisions: 0,
+        },
+        evidence_page: 1,
+        evidence: [],
+        rows: [],
+        expected_transaction_count: 0,
+      },
+    });
+
+    render(
+      await StatementPage({
+        params: Promise.resolve({ id: "statement-id" }),
+        searchParams: Promise.resolve({}),
+      }),
+    );
+
+    expect(screen.getByText("Current active evidence: 0 decisions")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Correct decisions" })).toBeNull();
+    expect(
+      screen.getByText(/already represented by earlier purchases or explicitly skipped/),
+    ).toBeInTheDocument();
+  });
 });

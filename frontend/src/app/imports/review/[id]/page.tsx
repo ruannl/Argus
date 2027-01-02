@@ -73,6 +73,7 @@ export default async function ReviewPage({
     page_size?: string;
     sort_direction?: string;
     duplicates?: string;
+    comparison?: string;
     repeats?: string;
     untagged?: string;
   }>;
@@ -84,6 +85,7 @@ export default async function ReviewPage({
       page_size: pageSizeParam,
       sort_direction: sortParam,
       duplicates: duplicatesParam,
+      comparison: comparisonParam,
       repeats: repeatsParam,
       untagged: untaggedParam,
     } = await searchParams;
@@ -92,6 +94,7 @@ export default async function ReviewPage({
     const sortDirection = sortParam === "desc" ? "desc" : "asc";
     const possibleOnly = duplicatesParam === "possible";
     const excludePossible = duplicatesParam === "exclude";
+    const excludeComparison = comparisonParam === "exclude";
     const repeatsInFile = repeatsParam === "file";
     const untaggedOnly = untaggedParam === "true";
 
@@ -104,6 +107,9 @@ export default async function ReviewPage({
       returnQuery.set("duplicates", "possible");
     } else if (excludePossible) {
       returnQuery.set("duplicates", "exclude");
+    }
+    if (excludeComparison) {
+      returnQuery.set("comparison", "exclude");
     }
     if (repeatsInFile) {
       returnQuery.set("repeats", "file");
@@ -146,6 +152,7 @@ export default async function ReviewPage({
         untaggedOnly,
         repeatsInFile,
         excludePossible,
+        excludeComparison,
       ),
       listMerchantTags(token),
       listCategories(token),
@@ -176,13 +183,14 @@ export default async function ReviewPage({
       <AppShell
         account={account}
         activeNav="imports"
-        description="Every row is read-only. Decisions are limited to skip, duplicate override, category, and tag selection."
+        description="Every source row is read-only. Decide comparison matches, skip, duplicate override, category and tags before committing."
         title="Import review"
       >
         <ReviewWorkspace
           pageSize={pageSize}
           possibleOnly={possibleOnly}
           excludePossible={excludePossible}
+          excludeComparison={excludeComparison}
           repeatsInFile={repeatsInFile}
           review={review.value}
           untaggedOnly={untaggedOnly}

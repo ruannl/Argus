@@ -16,6 +16,7 @@ public sealed class ArgusDbContext(DbContextOptions<ArgusDbContext> options) : D
     public DbSet<MerchantTag> MerchantTags => Set<MerchantTag>();
     public DbSet<MerchantAlias> MerchantAliases => Set<MerchantAlias>();
     public DbSet<StatementImport> StatementImports => Set<StatementImport>();
+    public DbSet<StatementReconciliation> StatementReconciliations => Set<StatementReconciliation>();
     public DbSet<Transaction> Transactions => Set<Transaction>();
     public DbSet<TransactionMerchantTag> TransactionMerchantTags => Set<TransactionMerchantTag>();
     public DbSet<ImportQuotaLock> ImportQuotaLocks => Set<ImportQuotaLock>();

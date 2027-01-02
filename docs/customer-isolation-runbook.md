@@ -7,11 +7,11 @@ ownership filters.
 
 ## Protected tables
 
-Row-level security is enabled and forced on these twenty-two relations:
+Row-level security is enabled and forced on these twenty-three relations:
 
 - finance reference data: `financial_accounts`, `categories`, `merchant_tags`,
   `merchant_aliases`;
-- committed finance: `statement_imports`, `transactions`,
+- committed finance: `statement_imports`, `statement_reconciliations`, `transactions`,
   `transaction_merchant_tags`;
 - import lifecycle: `import_quota_locks`, `import_reviews`,
   `import_review_rows`, `import_commit_receipts`;
@@ -31,6 +31,11 @@ The authoritative owner is each row's `customer_id`. No request field supplies
 database authority. Customers, sessions and verification/reset tokens are the
 authentication control plane and do not carry a customer-GUC policy;
 `__EFMigrationsHistory` is global operational metadata.
+
+Runtime can select, insert and delete reconciliation decisions, not update
+them. Both endpoints must have the same customer and account. Deleting either
+endpoint removes the link, not the other endpoint. Runtime can change the
+temporary review state but not the saved statement's reconciliation counts.
 
 ## Roles
 
@@ -203,8 +208,9 @@ A fresh installation:
 4. applies table/function grants in the same baseline transaction;
 5. prepares a runtime URL and runs the normal-start validation.
 
-The current binary validates the exact existing baseline and refuses all older
-Argus lineages. The standalone ownership-transfer tool is not an upgrade
+Only explicit maintenance migration advances the validated first baseline to
+the reconciliation schema. Runtime requires both migrations. Older lineages
+are refused. The standalone ownership-transfer tool is not an upgrade
 route or part of bootstrap. See [database maintenance](persistence-migration-runbook.md)
 for retries and the separate authorization required to move any existing data.
 

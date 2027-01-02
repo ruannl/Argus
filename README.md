@@ -121,9 +121,9 @@ The frontend serves on `http://127.0.0.1:3000`.
 
 ## Configuration
 
-The current backend requires the new database baseline. It refuses databases
-created by older Argus versions without changing them. Use a separate fresh
-database and follow the [database maintenance runbook](docs/persistence-migration-runbook.md).
+The backend requires the baseline and statement reconciliation migration.
+An initial-baseline database needs explicit maintenance migration. Pre-baseline
+databases remain incompatible. Follow the [database maintenance runbook](docs/persistence-migration-runbook.md).
 
 `backend/.env` is loaded for local development, and real environment
 variables win. Only `ARGUS_`-prefixed names are read. A non-local database URL

@@ -39,7 +39,7 @@ export default async function StatementPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ page?: string }>;
+  searchParams: Promise<{ page?: string; evidence_page?: string }>;
 }) {
   return observeOperation("page.statement.data", async () => {
     const token = (await auth())?.user?.backendToken;
@@ -60,9 +60,17 @@ export default async function StatementPage({
     }
 
     const { id } = await params;
-    const { page: pageParam } = await searchParams;
+    const { page: pageParam, evidence_page } = await searchParams;
     const page = Math.max(1, Number.parseInt(pageParam ?? "1", 10) || 1);
-    const result = await getImportStatement(token, id, page, 200);
+    const result = evidence_page
+      ? await getImportStatement(
+          token,
+          id,
+          page,
+          200,
+          Math.max(1, Number.parseInt(evidence_page, 10) || 1),
+        )
+      : await getImportStatement(token, id, page, 200);
     if (!result.ok) markOperationFailure(result.authRequired ? "unauthorized" : result.kind);
 
     return (

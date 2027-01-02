@@ -13,8 +13,8 @@ corrected.
    status codes, JSON field names, error kinds, and header names are the
    frozen product contract and are unchanged.
 2. **Data access.** Entity Framework Core through Npgsql instead of sqlx.
-   The new C# lineage installs one baseline on a verified empty database and
-   records it in `__EFMigrationsHistory`. It preserves the current C# table
+   The C# lineage installs a baseline and a reconciliation migration and
+   records both in `__EFMigrationsHistory`. It preserves the current C# table
    shapes and transaction boundaries and does not adopt a Rust or older C#
    database.
 3. **Password hash encoding.** Argon2id (m=64 MiB, t=3, p=1) through

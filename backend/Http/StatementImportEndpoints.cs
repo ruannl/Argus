@@ -221,7 +221,8 @@ public sealed class StatementImportApi(FinanceGuard guard,
                 Format = sourceKind == StatementSourceKind.GenericCsv ? "generic" : null,
             };
             var parsed = await StatementParser.PrepareAsync(multipart.FileBytes, sourceKind, config, start, end, pdfRunner, parserAdmission, cancellationToken);
-            var detail = await store.CreateReviewAsync(authority!, options.FinancialAccountId.Value, sourceKind, config, start, end, parsed, sourceFilename, cancellationToken);
+            if (options.Correction is { } source && (source.Id == Guid.Empty || source.Version < 1)) return Errors.InvalidRequest();
+            var detail = await store.CreateReviewAsync(authority!, options.FinancialAccountId.Value, sourceKind, config, start, end, parsed, sourceFilename, cancellationToken, options.Correction);
             context.Features.Get<BackendObservation>()?.Import(ImportMilestone.Prepared);
 
             _audit.LogInformation("audit.import_review_created customer_id={CustomerId} review_id={ReviewId} rows={Rows}", authority!.CustomerId, detail.Summary.Id, detail.Summary.TotalRows);
@@ -257,9 +258,15 @@ public sealed class StatementImportApi(FinanceGuard guard,
             {
                 return Errors.InvalidRequest();
             }
+            string comparison = context.Request.Query["comparison"].ToString();
+            bool excludeComparison = string.Equals(comparison, "exclude", StringComparison.OrdinalIgnoreCase);
+            if (comparison.Length > 0 && !excludeComparison)
+            {
+                return Errors.InvalidRequest();
+            }
             bool untaggedOnly = string.Equals(context.Request.Query["untagged"].ToString(), "true", StringComparison.OrdinalIgnoreCase);
             bool repeatsInFileOnly = string.Equals(context.Request.Query["repeats"].ToString(), "file", StringComparison.OrdinalIgnoreCase);
-            var detail = await store.GetReviewAsync(authority!, id.Value, page, pageSize, sortDirection, possibleDuplicatesOnly, untaggedOnly, repeatsInFileOnly, excludePossibleDuplicates, null, cancellationToken);
+            var detail = await store.GetReviewAsync(authority!, id.Value, page, pageSize, sortDirection, possibleDuplicatesOnly, untaggedOnly, repeatsInFileOnly, excludePossibleDuplicates, null, cancellationToken, excludeComparison: excludeComparison);
             return Results.Json(ReviewResponse.From(detail));
         }, "imports_review_get");
 
@@ -280,6 +287,14 @@ public sealed class StatementImportApi(FinanceGuard guard,
             }
 
             var request = parsed.Value;
+            if (request.CandidateRowId != null || request.ExpectedReviewVersion != null)
+            {
+                if (request.CandidateRowId is not Guid row || row == Guid.Empty || request.ExpectedReviewVersion is not int version || version < 1 ||
+                    request.PendingOnly != null || request.PageSize != null || request.Description != null || request.Duplicates != null ||
+                    request.Repeats != null || request.SortDirection != null || request.Untagged != null || request.Comparison != null) return Errors.InvalidRequest();
+
+                return Results.Json(await store.CandidatesAsync(authority!, id.Value, row, version, request.Page ?? 1, cancellationToken));
+            }
             int page = request.Page ?? 1;
             int pageSize = request.PageSize ?? ImportLimits.DefaultPageSize;
             if (page < 1 || pageSize < 1 || pageSize > ImportLimits.MaxPageSize)
@@ -297,6 +312,12 @@ public sealed class StatementImportApi(FinanceGuard guard,
             bool possibleDuplicatesOnly = string.Equals(duplicates, "possible", StringComparison.OrdinalIgnoreCase);
             bool excludePossibleDuplicates = string.Equals(duplicates, "exclude", StringComparison.OrdinalIgnoreCase);
             if (duplicates.Length > 0 && !possibleDuplicatesOnly && !excludePossibleDuplicates)
+            {
+                return Errors.InvalidRequest();
+            }
+            string comparison = request.Comparison ?? string.Empty;
+            bool excludeComparison = string.Equals(comparison, "exclude", StringComparison.OrdinalIgnoreCase);
+            if (comparison.Length > 0 && !excludeComparison)
             {
                 return Errors.InvalidRequest();
             }
@@ -340,7 +361,9 @@ public sealed class StatementImportApi(FinanceGuard guard,
                 string.Equals(repeats, "file", StringComparison.OrdinalIgnoreCase),
                 excludePossibleDuplicates,
                 description,
-                cancellationToken);
+                cancellationToken,
+                request.PendingOnly == true,
+                excludeComparison);
             return Results.Json(ReviewResponse.From(detail));
         }, "imports_review_query");
 
@@ -360,10 +383,11 @@ public sealed class StatementImportApi(FinanceGuard guard,
                 return Errors.InvalidRequest();
             }
 
-            var decisions = new List<ImportDecision>(parsed.Value.Decisions.Length);
-            foreach (var decision in parsed.Value.Decisions)
+            var requestDecisions = parsed.Value.Decisions;
+            var decisions = new List<ImportDecision>(requestDecisions.Length);
+            foreach (var decision in requestDecisions)
             {
-                if (decision.RowId is null)
+                if (decision?.RowId is null)
                 {
                     return Errors.InvalidRequest();
                 }
@@ -409,7 +433,9 @@ public sealed class StatementImportApi(FinanceGuard guard,
                     decision.KeepWithoutDescription,
                     decision.Description,
                     decision.ReplaceExistingDescription,
-                    decision.ReplaceTransactionId));
+                    decision.ReplaceTransactionId,
+                    decision.ReconciliationAction,
+                    decision.MatchTarget));
             }
 
             var summary = await store.PatchReviewAsync(authority!, id.Value, parsed.Value.ExpectedReviewVersion.Value, decisions, parsed.Value.StatementOverride, cancellationToken);
@@ -505,7 +531,7 @@ public sealed class StatementImportApi(FinanceGuard guard,
 
             int page = QueryInt(context, "page", 1);
             int pageSize = QueryInt(context, "page_size", ImportLimits.DefaultPageSize);
-            var detail = await store.GetStatementAsync(authority!, id.Value, page, pageSize, cancellationToken);
+            var detail = await store.GetStatementAsync(authority!, id.Value, page, pageSize, cancellationToken, QueryInt(context, "evidence_page", 1));
             return Results.Json(new
             {
                 statement = StatementSummaryResponse.From(detail.Summary),
@@ -513,6 +539,8 @@ public sealed class StatementImportApi(FinanceGuard guard,
                 page = detail.Page,
                 page_size = detail.PageSize,
                 expected_transaction_count = detail.ExpectedTransactionCount,
+                evidence = detail.Evidence,
+                evidence_page = detail.EvidencePage,
             });
         }, "imports_statement_get");
 
@@ -649,7 +677,8 @@ public sealed record ImportOptionsRequest(Guid? FinancialAccountId,
                                           string? EndDate,
                                           string? Currency,
                                           bool? ConfirmZar,
-                                          bool? StatementOverride);
+                                          bool? StatementOverride,
+                                          CorrectionSource? Correction);
 
 public sealed record ImportReviewQueryRequest(int? Page,
                                               int? PageSize,
@@ -657,7 +686,11 @@ public sealed record ImportReviewQueryRequest(int? Page,
                                               string? Duplicates,
                                               bool? Untagged,
                                               string? Repeats,
-                                              string? Description);
+                                              string? Description,
+                                              bool? PendingOnly,
+                                              Guid? CandidateRowId,
+                                              int? ExpectedReviewVersion,
+                                              string? Comparison);
 
 public sealed record ImportReviewPatchRequest(int? ExpectedReviewVersion, ReviewDecisionRequest[]? Decisions, bool? StatementOverride);
 
@@ -673,7 +706,9 @@ public sealed record ReviewDecisionRequest(Guid? RowId,
                                            string? WithinFileAction,
                                            Guid[]? SelectedTagIds,
                                            JsonElement SelectedCategoryId,
-                                           bool? ResetCategoryToSuggestion);
+                                           bool? ResetCategoryToSuggestion,
+                                           string? ReconciliationAction,
+                                           Guid? MatchTarget);
 
 public sealed record ReviewVersionRequest(int? ExpectedReviewVersion);
 
@@ -750,7 +785,9 @@ public sealed record ReviewSummaryResponse(Guid Id,
                                            int CategorisedCount,
                                            bool StatementOverride,
                                            int StatementOverrideCount,
-                                           string SummaryHash)
+                                           string SummaryHash,
+                                           ReconciliationCounts? Reconciliation,
+                                           bool NeedsRefresh)
 {
     public static ReviewSummaryResponse From(ImportReviewSummaryRecord record) => new(
         record.Id,
@@ -775,7 +812,9 @@ public sealed record ReviewSummaryResponse(Guid Id,
         record.CategorisedCount,
         record.StatementOverride,
         record.StatementOverrideCount,
-        record.SummaryHash);
+        record.SummaryHash,
+        record.Reconciliation,
+        record.NeedsRefresh);
 }
 
 public sealed record ReviewPageResponse(ReviewRowResponse[] Rows,
@@ -818,7 +857,8 @@ public sealed record ReviewRowResponse(Guid RowId,
                                        Guid? SelectedCategoryId,
                                        bool CategoryDecided,
                                        IReadOnlyDictionary<Guid, SuggestionEvidence> SuggestedTagEvidence,
-                                       SuggestionEvidence? SuggestedCategoryEvidence)
+                                       SuggestionEvidence? SuggestedCategoryEvidence,
+                                       ReviewChoiceResponse? Reconciliation)
 {
     public static ReviewRowResponse From(ImportReviewRowRecord row) => new(
         row.RowId,
@@ -849,8 +889,21 @@ public sealed record ReviewRowResponse(Guid RowId,
         row.SelectedCategoryId,
         row.CategoryDecided,
         row.SuggestedTagEvidence ?? new Dictionary<Guid, SuggestionEvidence>(),
-        row.SuggestedCategoryEvidence);
+        row.SuggestedCategoryEvidence,
+        row.Reconciliation is { } state ? new(state.Edges.Length, state.Action, state.Target, state.Pending, state.Previous, state.Correction,
+            state.Edges.Take(5).Select(e => e.Reason).ToArray(), state.PreviousTarget, state.PreviousSupport, state.AcknowledgedExact == true) : null);
 }
+
+public sealed record ReviewChoiceResponse(int Total,
+                                          string? Action,
+                                          Guid? Target,
+                                          string? Pending,
+                                          string? Previous,
+                                          CorrectionSource? Correction,
+                                          string[] Reasons,
+                                          Guid? PreviousTarget,
+                                          Guid? PreviousSupport,
+                                          bool AcknowledgedExact);
 
 public sealed record NearCandidateResponse(string CandidateId,
                                            string Source,
@@ -922,7 +975,9 @@ public sealed record StatementSummaryResponse(Guid Id,
                                               int Version,
                                               long LiveHiddenCount,
                                               string CreatedAt,
-                                              string UpdatedAt)
+                                              string UpdatedAt,
+                                              ReconciliationCounts? Reconciliation,
+                                              int ActiveDecisions)
 {
     public static StatementSummaryResponse From(ImportStatementSummary record) => new(
         record.Id,
@@ -943,7 +998,9 @@ public sealed record StatementSummaryResponse(Guid Id,
         record.Version,
         record.LiveHiddenCount,
         Timestamps.Format(record.CreatedAt),
-        Timestamps.Format(record.UpdatedAt));
+        Timestamps.Format(record.UpdatedAt),
+        record.Reconciliation,
+        record.ActiveDecisions);
 }
 
 public sealed record StatementRowResponse(Guid Id,

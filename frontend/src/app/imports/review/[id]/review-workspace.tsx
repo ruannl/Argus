@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ChoicePanel } from "./reconciliation";
 import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useRef, useState } from "react";
 
@@ -38,7 +39,10 @@ import {
   sameReviewCategorySuggestions,
   type ReviewCategoryChoiceHint,
 } from "@/lib/import-review-category-suggestions";
-import { IMPORT_REVIEW_DESCRIPTION_FILTER_MAX_SCALARS } from "@/lib/import-review-view";
+import {
+  IMPORT_REVIEW_DESCRIPTION_FILTER_MAX_SCALARS,
+  reconciliationPendingText,
+} from "@/lib/import-review-view";
 import { suggestionEvidenceLabel } from "@/lib/suggestion-evidence";
 
 import CommitRecovery from "./commit-recovery";
@@ -62,6 +66,7 @@ type ReviewWorkspaceProps = {
   pageSize: number;
   possibleOnly: boolean;
   excludePossible: boolean;
+  excludeComparison: boolean;
   repeatsInFile: boolean;
   untaggedOnly: boolean;
   sortDirection: "asc" | "desc";
@@ -158,6 +163,7 @@ function chosenReplacement(row: ImportReviewRow): ImportNearCandidate | null {
 }
 
 function blockingReason(row: ImportReviewRow): string | null {
+  if (row.reconciliation?.pending) return reconciliationPendingText(row.reconciliation.pending);
   if (row.validation_codes.length > 0 && !row.skip) {
     return "Invalid row: mark it skipped or fix the source before importing.";
   }
@@ -184,6 +190,8 @@ function blockingReason(row: ImportReviewRow): string | null {
  */
 function categorisable(row: ImportReviewRow): boolean {
   return (
+    row.reconciliation?.action !== "match" &&
+    !row.replace_transaction_id &&
     !row.skip &&
     !(suppressed(row) && !row.override) &&
     row.within_file_state !== "pending" &&
@@ -294,6 +302,7 @@ function reviewHref(
   sortDirection: "asc" | "desc",
   possibleOnly: boolean,
   excludePossible: boolean,
+  excludeComparison: boolean,
   repeatsInFile: boolean,
   untaggedOnly: boolean,
 ): string {
@@ -306,6 +315,9 @@ function reviewHref(
     params.set("duplicates", "possible");
   } else if (excludePossible) {
     params.set("duplicates", "exclude");
+  }
+  if (excludeComparison) {
+    params.set("comparison", "exclude");
   }
   if (repeatsInFile) {
     params.set("repeats", "file");
@@ -383,6 +395,7 @@ export default function ReviewWorkspace({
   pageSize,
   possibleOnly,
   excludePossible,
+  excludeComparison,
   repeatsInFile,
   untaggedOnly,
   sortDirection,
@@ -425,12 +438,14 @@ export default function ReviewWorkspace({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
   const [repeat, setRepeat] = useState<string[] | null>(null);
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const [unverified, setUnverified] = useState(false);
   const [confirmAbandon, setConfirmAbandon] = useState(false);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
   const [memoryTuple, setMemoryTuple] = useState<CommitTuple | null>(null);
   const [mutationBlocked, setMutationBlocked] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
-  const viewKey = `${review.summary.id}:${review.page.page}:${review.page.page_size}:${sortDirection}:${possibleOnly}:${excludePossible}:${repeatsInFile}:${untaggedOnly}`;
+  const viewKey = `${review.summary.id}:${review.page.page}:${review.page.page_size}:${sortDirection}:${possibleOnly}:${excludePossible}:${excludeComparison}:${repeatsInFile}:${untaggedOnly}`;
   // The rows, page metadata, version and hash are adopted together. A view
   // change is read-only until a coherent read for the requested view arrives.
   const [adoptedViewKey, setAdoptedViewKey] = useState(viewKey);
@@ -451,7 +466,7 @@ export default function ReviewWorkspace({
     (
       targetPage: number,
       nextFilter: string,
-      options?: { preserveMessage?: boolean; preserveDescription?: boolean },
+      options?: { preserveMessage?: boolean; preserveDescription?: boolean; pending?: boolean },
     ) => Promise<void>
   >(async () => {});
   const tagsById = new Map(tagList.map((tag) => [tag.id, tag]));
@@ -473,10 +488,14 @@ export default function ReviewWorkspace({
     sortDirection,
     possibleOnly,
     excludePossible,
+    excludeComparison,
     repeatsInFile,
     untaggedOnly,
   );
   const canCommit =
+    !unverified &&
+    !summary.needs_refresh &&
+    !summary.reconciliation?.pending &&
     !busy &&
     !pendingCommit &&
     !mutationBlocked &&
@@ -487,6 +506,14 @@ export default function ReviewWorkspace({
     !pendingGroups &&
     hasReviewedOutcome;
   const commitBlockers: string[] = [];
+  if (summary.needs_refresh || unverified)
+    commitBlockers.push(
+      "Refresh duplicates before committing. The saved evidence must be checked again.",
+    );
+  if (summary.reconciliation?.pending)
+    commitBlockers.push(
+      `${summary.reconciliation.pending} purchase${summary.reconciliation.pending === 1 ? "" : "s"} still need${summary.reconciliation.pending === 1 ? "s" : ""} a comparison decision across all pages.`,
+    );
   if (pendingCommit) {
     commitBlockers.push(
       "An earlier commit attempt has no confirmed result. Check it above before starting another.",
@@ -739,7 +766,7 @@ export default function ReviewWorkspace({
   async function queryDescriptionView(
     targetPage: number,
     nextFilter: string,
-    options?: { preserveMessage?: boolean; preserveDescription?: boolean },
+    options?: { preserveMessage?: boolean; preserveDescription?: boolean; pending?: boolean },
   ): Promise<void> {
     if (inFlightRef.current || viewPending) return;
     const trimmed = nextFilter.trim();
@@ -756,19 +783,26 @@ export default function ReviewWorkspace({
       setMessage(null);
     }
     try {
-      const result = await queryImportReviewAction(reviewIdRef.current, {
-        page: targetPage,
-        page_size: pageSize,
-        sort_direction: sortDirection,
-        ...(possibleOnly
-          ? { duplicates: "possible" as const }
-          : excludePossible
-            ? { duplicates: "exclude" as const }
-            : {}),
-        ...(repeatsInFile ? { repeats: "file" as const } : {}),
-        ...(untaggedOnly ? { untagged: true } : {}),
-        ...(trimmed ? { description: trimmed } : {}),
-      });
+      const pending = options?.pending ?? pendingOnly;
+      const result = await queryImportReviewAction(
+        reviewIdRef.current,
+        pending
+          ? { page: targetPage, page_size: pageSize, pending_only: true }
+          : {
+              page: targetPage,
+              page_size: pageSize,
+              sort_direction: sortDirection,
+              ...(possibleOnly
+                ? { duplicates: "possible" as const }
+                : excludePossible
+                  ? { duplicates: "exclude" as const }
+                  : {}),
+              ...(excludeComparison ? { comparison: "exclude" as const } : {}),
+              ...(repeatsInFile ? { repeats: "file" as const } : {}),
+              ...(untaggedOnly ? { untagged: true } : {}),
+              ...(trimmed ? { description: trimmed } : {}),
+            },
+      );
       if (!result.ok) {
         if (result.authRequired) {
           targetingInvalidRef.current = true;
@@ -820,6 +854,8 @@ export default function ReviewWorkspace({
         });
       }
       setRows(detail.page.rows);
+      setPendingOnly(pending);
+      setUnverified(false);
       setViewPage(detail.page.page);
       setViewTotal(detail.page.total);
       setViewPageSize(detail.page.page_size);
@@ -961,6 +997,16 @@ export default function ReviewWorkspace({
         ? (rows.find((row) => row.row_id === decision.row_id) ?? null)
         : null;
     const refreshAfter =
+      pendingOnly ||
+      !!(
+        summary.reconciliation &&
+        (decision.reconciliation_action ||
+          decision.within_file_action ||
+          decision.within_file_state ||
+          decision.skip !== undefined ||
+          decision.override !== undefined ||
+          decision.replace_existing_description !== undefined)
+      ) ||
       decision.description !== undefined ||
       ((possibleOnly || untaggedOnly) && options?.membershipChange !== false);
     void run(
@@ -983,7 +1029,8 @@ export default function ReviewWorkspace({
       if (result && !result.ok) {
         handlePatchFailure(result);
       } else if (result?.ok && refreshAfter) {
-        void queryDescriptionView(viewPage, descriptionFilter, {
+        if (summary.reconciliation) setUnverified(true);
+        void queryDescriptionView(pendingOnly ? 1 : viewPage, descriptionFilter, {
           preserveMessage: true,
           preserveDescription: true,
         });
@@ -1268,11 +1315,12 @@ export default function ReviewWorkspace({
   }
 
   async function commit() {
+    if (!canCommit) return;
     await startCommit(versionRef.current, hashRef.current);
   }
 
   async function confirmRepeat() {
-    if (inFlightRef.current || viewPending) return;
+    if (!canCommit || inFlightRef.current || viewPending) return;
     inFlightRef.current = true;
     setBusy(true);
     setMessage(null);
@@ -1361,6 +1409,22 @@ export default function ReviewWorkspace({
         });
         return;
       }
+      if (
+        acknowledged.needs_refresh ||
+        acknowledged.reconciliation?.pending ||
+        acknowledged.invalid_unskipped_count ||
+        acknowledged.description_decision_count ||
+        acknowledged.ambiguous_match_pending_count ||
+        acknowledged.within_file_pending_count ||
+        !(acknowledged.imported_count || acknowledged.suppressed_count)
+      ) {
+        setUnverified(true);
+        setMessage({
+          tone: "error",
+          text: "The review still needs decisions. Refresh duplicates before committing.",
+        });
+        return;
+      }
       patchedSummary = acknowledged;
       versionRef.current = acknowledged.version;
       hashRef.current = acknowledged.summary_hash;
@@ -1388,7 +1452,7 @@ export default function ReviewWorkspace({
   }
 
   async function refreshDuplicates() {
-    const localRefresh = descriptionFilter !== "";
+    const localRefresh = descriptionFilter !== "" || pendingOnly || unverified;
     const result = await run(
       () => refreshImportReviewAction(summary.id, versionRef.current),
       undefined,
@@ -1397,6 +1461,12 @@ export default function ReviewWorkspace({
     );
     if (result && !result.ok) {
       handlePatchFailure(result);
+      if (result.errorKind === "review_stale" && !result.authRequired) {
+        setMessage({
+          tone: "error",
+          text: "This review can no longer be refreshed. Start a new review with the file. To correct earlier choices, start from the later supporting statement if it is still available. Saved activity is unchanged.",
+        });
+      }
     } else if (result?.ok && localRefresh) {
       await queryDescriptionView(viewPage, descriptionFilter, { preserveMessage: true });
     }
@@ -1415,8 +1485,11 @@ export default function ReviewWorkspace({
       <section className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-line bg-line sm:grid-cols-4">
         {[
           ["Total rows", summary.total_rows],
-          ["Included", summary.imported_count],
-          ["Suppressed", summary.suppressed_count],
+          [
+            summary.reconciliation?.pending ? "New if kept (projected)" : "Included",
+            summary.imported_count,
+          ],
+          [summary.reconciliation ? "Already represented" : "Suppressed", summary.suppressed_count],
           ["Skipped", summary.skipped_count],
         ].map(([label, value]) => (
           <div className="bg-surface px-4 py-3" key={String(label)}>
@@ -1540,6 +1613,67 @@ export default function ReviewWorkspace({
         </p>
       ) : null}
 
+      {summary.reconciliation && (
+        <section className="space-y-2 rounded-xl border border-line bg-surface p-4 text-sm">
+          <h2 className="font-bold">CSV and PDF comparison</h2>
+          <p>
+            {summary.reconciliation.candidates} candidate row
+            {summary.reconciliation.candidates === 1 ? "" : "s"} · {summary.reconciliation.singles}{" "}
+            single choice{summary.reconciliation.singles === 1 ? "" : "s"} ·{" "}
+            {summary.reconciliation.ambiguous} ambiguous row
+            {summary.reconciliation.ambiguous === 1 ? "" : "s"} · {summary.reconciliation.pairs}{" "}
+            possible pair
+            {summary.reconciliation.pairs === 1 ? "" : "s"}
+          </p>
+          <p role="status">
+            {summary.reconciliation.pending} decision
+            {summary.reconciliation.pending === 1 ? "" : "s"} outstanding ·{" "}
+            {summary.reconciliation.exact} exact repeat
+            {summary.reconciliation.exact === 1 ? "" : "s"} · {summary.reconciliation.confirmed}{" "}
+            confirmed match
+            {summary.reconciliation.confirmed === 1 ? "" : "es"} · {summary.skipped_count} skipped
+          </p>
+          <p>
+            One possible match is advisory and defaults to a new purchase. More than one possible
+            match needs an explicit decision before importing. Open Classify to compare each side
+            before choosing. Exact repeats and confirmed matches add nothing; skipped rows add
+            nothing and are not confirmations.
+          </p>
+          {summary.reconciliation.pending > 0 && (
+            <p>
+              Projected new purchases: {summary.imported_count}. This is a preview, not a saved
+              inclusion. Resolve all outstanding decisions before committing.
+            </p>
+          )}
+          {rows.some((row) => row.reconciliation?.correction) && (
+            <p>
+              Correction review: committing this repeat replaces the earlier supporting statement’s
+              active comparison decisions. Existing purchases are not moved or edited. Earlier
+              decisions for this file must be chosen again explicitly. Abandon to leave all saved
+              activity and decisions unchanged.
+            </p>
+          )}
+          {(pendingOnly || summary.reconciliation.pending > 0) && (
+            <button
+              className="font-semibold underline"
+              type="button"
+              disabled={busy || viewPending || pendingCommit || mutationBlocked}
+              onClick={() => void queryDescriptionView(1, "", { pending: !pendingOnly })}
+            >
+              {pendingOnly ? "Return to review" : "Show outstanding decisions across all pages"}
+            </button>
+          )}
+        </section>
+      )}
+      {summary.needs_refresh ? (
+        <p
+          className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm font-semibold text-warning-ink"
+          role="alert"
+        >
+          The financial account or saved comparison evidence changed. Existing row decisions are
+          read-only until you refresh duplicates and review the updated evidence.
+        </p>
+      ) : null}
       {summary.statement_override ? (
         <p className="rounded-xl border border-warning-line bg-warning-soft p-3 text-sm font-semibold text-warning-ink">
           A repeat-statement override is active for this review.
@@ -1571,7 +1705,9 @@ export default function ReviewWorkspace({
         <fieldset
           aria-busy={viewPending}
           className="m-0 min-w-0 border-0 p-0"
-          disabled={pendingCommit || mutationBlocked || viewPending}
+          disabled={
+            pendingCommit || mutationBlocked || viewPending || unverified || summary.needs_refresh
+          }
         >
           <div className="flex flex-wrap items-end justify-between gap-2">
             <h2 className="text-lg font-bold text-ink" id="review-rows-title">
@@ -1594,6 +1730,7 @@ export default function ReviewWorkspace({
                         sortDirection,
                         event.target.checked,
                         event.target.checked ? false : excludePossible,
+                        excludeComparison,
                         repeatsInFile,
                         untaggedOnly,
                       ),
@@ -1616,6 +1753,7 @@ export default function ReviewWorkspace({
                         sortDirection,
                         event.target.checked ? false : possibleOnly,
                         event.target.checked,
+                        excludeComparison,
                         repeatsInFile,
                         untaggedOnly,
                       ),
@@ -1624,6 +1762,29 @@ export default function ReviewWorkspace({
                   type="checkbox"
                 />
                 Exclude duplicates
+              </label>
+              <label className="flex items-center gap-2 text-xs font-semibold text-ink">
+                <input
+                  checked={excludeComparison}
+                  disabled={busy}
+                  onChange={(event) =>
+                    router.push(
+                      reviewHref(
+                        summary.id,
+                        1,
+                        pageSize,
+                        sortDirection,
+                        possibleOnly,
+                        excludePossible,
+                        event.target.checked,
+                        repeatsInFile,
+                        untaggedOnly,
+                      ),
+                    )
+                  }
+                  type="checkbox"
+                />
+                Hide rows with possible previous import matches
               </label>
               <label className="flex items-center gap-2 text-xs font-semibold text-ink">
                 <input
@@ -1638,6 +1799,7 @@ export default function ReviewWorkspace({
                         sortDirection,
                         possibleOnly,
                         excludePossible,
+                        excludeComparison,
                         event.target.checked,
                         untaggedOnly,
                       ),
@@ -1660,6 +1822,7 @@ export default function ReviewWorkspace({
                         sortDirection,
                         possibleOnly,
                         excludePossible,
+                        excludeComparison,
                         repeatsInFile,
                         event.target.checked,
                       ),
@@ -1732,7 +1895,7 @@ export default function ReviewWorkspace({
                 pageNumber === viewPage
                   ? "rounded-full bg-ink px-3 py-1.5 text-xs font-bold text-page"
                   : "rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink";
-              if (descriptionFilter !== "") {
+              if (descriptionFilter !== "" || pendingOnly) {
                 return (
                   <button
                     aria-current={pageNumber === viewPage ? "page" : undefined}
@@ -1757,6 +1920,7 @@ export default function ReviewWorkspace({
                     sortDirection,
                     possibleOnly,
                     excludePossible,
+                    excludeComparison,
                     repeatsInFile,
                     untaggedOnly,
                   )}
@@ -1767,8 +1931,9 @@ export default function ReviewWorkspace({
               );
             })}
             <span className="text-xs text-muted">
-              {includedCount} row{includedCount === 1 ? "" : "s"} currently included across the
-              review.
+              {summary.reconciliation?.pending
+                ? `${includedCount} row${includedCount === 1 ? "" : "s"} would be new if kept; ${summary.reconciliation.pending} still need${summary.reconciliation.pending === 1 ? "s" : ""} a comparison decision.`
+                : `${includedCount} row${includedCount === 1 ? "" : "s"} currently included across the review.`}
             </span>
             <label className="ml-auto flex items-center gap-2 text-xs font-semibold text-ink">
               Sort by date
@@ -1784,6 +1949,7 @@ export default function ReviewWorkspace({
                       event.target.value as "asc" | "desc",
                       possibleOnly,
                       excludePossible,
+                      excludeComparison,
                       repeatsInFile,
                       untaggedOnly,
                     ),
@@ -1809,6 +1975,7 @@ export default function ReviewWorkspace({
                       sortDirection,
                       possibleOnly,
                       excludePossible,
+                      excludeComparison,
                       repeatsInFile,
                       untaggedOnly,
                     ),
@@ -1944,7 +2111,11 @@ export default function ReviewWorkspace({
                     <Fragment key={row.row_id}>
                       <tr
                         className={
-                          blocking ? `${TABLE_ROW_CLASS} bg-warning-soft/40` : TABLE_ROW_CLASS
+                          row.skip
+                            ? `${TABLE_ROW_CLASS} finance-review-row-skipped`
+                            : blocking
+                              ? `${TABLE_ROW_CLASS} bg-warning-soft/40`
+                              : TABLE_ROW_CLASS
                         }
                       >
                         <td data-label="Row" className={TD_CLASS}>
@@ -2104,7 +2275,27 @@ export default function ReviewWorkspace({
                                 Blocks import
                               </span>
                             ) : null}
-                            {row.skip ? (
+                            {row.reconciliation?.total ? (
+                              <span>
+                                {row.reconciliation.action === "match"
+                                  ? "Confirmed match"
+                                  : row.reconciliation.action === "separate"
+                                    ? "Kept separate"
+                                    : row.reconciliation.action === "skip"
+                                      ? null
+                                      : `${row.reconciliation.total} possible previous import match${row.reconciliation.total === 1 ? "" : "es"}`}
+                              </span>
+                            ) : null}
+                            {row.reconciliation?.pending ? (
+                              <span
+                                className={`${STATUS_PILL_CLASS} border border-warning-line bg-warning-soft font-bold text-warning-ink`}
+                                title={reconciliationPendingText(row.reconciliation.pending)}
+                              >
+                                Needs comparison decision
+                              </span>
+                            ) : null}
+                            {row.skip &&
+                            (!suppressed(row) || row.reconciliation?.action === "skip") ? (
                               <span className={`${STATUS_PILL_CLASS} bg-elevated text-muted`}>
                                 Skipped
                               </span>
@@ -2140,7 +2331,7 @@ export default function ReviewWorkspace({
                                 Needs match decision
                               </span>
                             ) : null}
-                            {suppressed(row) ? (
+                            {suppressed(row) && row.reconciliation?.action !== "skip" ? (
                               <span
                                 className={`${STATUS_PILL_CLASS} bg-warning-soft text-warning-ink`}
                               >
@@ -2208,7 +2399,11 @@ export default function ReviewWorkspace({
                               <input
                                 aria-label={`Skip row ${rowNumber}`}
                                 checked={row.skip}
-                                disabled={busy}
+                                disabled={
+                                  busy ||
+                                  row.reconciliation?.pending === "correction_exact" ||
+                                  row.reconciliation?.acknowledged_exact
+                                }
                                 onChange={() => toggleSkip(row)}
                                 type="checkbox"
                               />
@@ -2304,349 +2499,380 @@ export default function ReviewWorkspace({
                       {isExpanded ? (
                         <tr className={EDITOR_ROW_CLASS} id={detailId}>
                           <td className="px-4 py-4" colSpan={8}>
-                            <div className="grid gap-4 lg:grid-cols-2">
-                              <section
-                                aria-label={`Row ${rowNumber} tag classification`}
-                                className="rounded-xl border border-line bg-surface p-3"
-                              >
-                                <h3 className="text-xs font-semibold tracking-[0.12em] text-muted uppercase">
-                                  Tags
-                                </h3>
-                                <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
-                                  {selected.map(({ id, tag }) => (
-                                    <span
-                                      className={`${CLASSIFICATION_CHIP_CLASS} max-w-full flex-wrap items-center gap-2 border-success-line bg-page break-words text-ink`}
-                                      key={id}
-                                    >
-                                      {tag ? tag.display_name : `Unavailable tag ${id.slice(0, 8)}`}
-                                      {tag?.is_archived ? " (archived)" : ""}
-                                      <button
-                                        className="text-muted underline underline-offset-2"
-                                        disabled={busy}
-                                        onClick={() => removeTag(row, id)}
-                                        type="button"
-                                      >
-                                        Remove
-                                      </button>
-                                    </span>
-                                  ))}
-                                  {selected.length === 0 ? (
-                                    <span className="font-semibold text-warning-text">
-                                      No tags selected.
-                                    </span>
-                                  ) : null}
-                                </div>
-
-                                {suggestions.length > 0 ? (
-                                  <div className="mt-3 flex flex-wrap items-start gap-1.5 text-xs">
-                                    <span className="font-semibold text-muted">Suggestions:</span>
-                                    {suggestions.map((tag) => {
-                                      const evidence = suggestionEvidenceLabel(
-                                        tagEvidenceByTag[tag.id],
-                                      );
-                                      return (
+                            <ChoicePanel
+                              key={`${row.row_id}:${summary.version}`}
+                              row={row}
+                              summary={summary}
+                              patch={patch}
+                              busy={
+                                busy ||
+                                viewPending ||
+                                mutationBlocked ||
+                                unverified ||
+                                !!summary.needs_refresh
+                              }
+                              onFailure={(text, auth) => {
+                                setUnverified(true);
+                                setAuthRequired(auth);
+                                setMessage({ tone: "error", text });
+                              }}
+                            />
+                            {row.reconciliation?.action !== "match" &&
+                              !row.replace_transaction_id && (
+                                <div className="grid gap-4 lg:grid-cols-2">
+                                  <section
+                                    aria-label={`Row ${rowNumber} tag classification`}
+                                    className="rounded-xl border border-line bg-surface p-3"
+                                  >
+                                    <h3 className="text-xs font-semibold tracking-[0.12em] text-muted uppercase">
+                                      Tags
+                                    </h3>
+                                    <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
+                                      {selected.map(({ id, tag }) => (
                                         <span
-                                          className="inline-flex max-w-full flex-col items-start gap-0.5"
-                                          key={tag.id}
+                                          className={`${CLASSIFICATION_CHIP_CLASS} max-w-full flex-wrap items-center gap-2 border-success-line bg-page break-words text-ink`}
+                                          key={id}
                                         >
+                                          {tag
+                                            ? tag.display_name
+                                            : `Unavailable tag ${id.slice(0, 8)}`}
+                                          {tag?.is_archived ? " (archived)" : ""}
                                           <button
-                                            className={`${CLASSIFICATION_CHIP_CLASS} max-w-full border-dashed border-suggestion-line bg-suggestion-soft break-words text-suggestion-ink disabled:opacity-60`}
+                                            className="text-muted underline underline-offset-2"
                                             disabled={busy}
-                                            onClick={() => addTag(row, tag.id)}
+                                            onClick={() => removeTag(row, id)}
                                             type="button"
                                           >
-                                            Use {tag.display_name}
+                                            Remove
                                           </button>
-                                          {evidence ? (
-                                            <span className="text-[10px] leading-4 font-medium text-muted">
-                                              {evidence}
-                                            </span>
-                                          ) : null}
                                         </span>
-                                      );
-                                    })}
-                                  </div>
-                                ) : null}
+                                      ))}
+                                      {selected.length === 0 ? (
+                                        <span className="font-semibold text-warning-text">
+                                          No tags selected.
+                                        </span>
+                                      ) : null}
+                                    </div>
 
-                                {missingSelected.length > 0 ? (
-                                  <p className="mt-2 text-xs font-semibold text-warning-ink">
-                                    A selected tag is no longer available. Remove it or choose
-                                    another before committing.
-                                  </p>
-                                ) : null}
+                                    {suggestions.length > 0 ? (
+                                      <div className="mt-3 flex flex-wrap items-start gap-1.5 text-xs">
+                                        <span className="font-semibold text-muted">
+                                          Suggestions:
+                                        </span>
+                                        {suggestions.map((tag) => {
+                                          const evidence = suggestionEvidenceLabel(
+                                            tagEvidenceByTag[tag.id],
+                                          );
+                                          return (
+                                            <span
+                                              className="inline-flex max-w-full flex-col items-start gap-0.5"
+                                              key={tag.id}
+                                            >
+                                              <button
+                                                className={`${CLASSIFICATION_CHIP_CLASS} max-w-full border-dashed border-suggestion-line bg-suggestion-soft break-words text-suggestion-ink disabled:opacity-60`}
+                                                disabled={busy}
+                                                onClick={() => addTag(row, tag.id)}
+                                                type="button"
+                                              >
+                                                Use {tag.display_name}
+                                              </button>
+                                              {evidence ? (
+                                                <span className="text-[10px] leading-4 font-medium text-muted">
+                                                  {evidence}
+                                                </span>
+                                              ) : null}
+                                            </span>
+                                          );
+                                        })}
+                                      </div>
+                                    ) : null}
 
-                                <label className="mt-3 grid max-w-[16rem] gap-1 text-xs font-semibold text-ink">
-                                  Choose another tag
-                                  <select
-                                    className="w-full rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
-                                    disabled={busy}
-                                    onChange={(event) => {
-                                      if (event.target.value) addTag(row, event.target.value);
-                                      event.target.value = "";
-                                    }}
-                                    value=""
-                                  >
-                                    <option value="">Select a tag…</option>
-                                    {sortByDisplayName(
-                                      tags.filter(
-                                        (tag) =>
-                                          !tag.is_archived &&
-                                          !row.selected_tag_ids.includes(tag.id),
-                                      ),
-                                    ).map((tag) => (
-                                      <option key={tag.id} value={tag.id}>
-                                        {tag.display_name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </label>
+                                    {missingSelected.length > 0 ? (
+                                      <p className="mt-2 text-xs font-semibold text-warning-ink">
+                                        A selected tag is no longer available. Remove it or choose
+                                        another before committing.
+                                      </p>
+                                    ) : null}
 
-                                <form
-                                  action={async (formData) => {
-                                    const result = await createMerchantTagAction(formData);
-                                    if (!result.ok || !result.value) {
-                                      setMessage({ tone: "error", text: result.message });
-                                      return;
-                                    }
-                                    setTagList((current) =>
-                                      current.some((tag) => tag.id === result.value!.id)
-                                        ? current
-                                        : [...current, result.value!],
-                                    );
-                                    addTag(row, result.value.id);
-                                  }}
-                                  className="mt-3 flex flex-wrap items-end gap-2"
-                                >
-                                  <label className="grid min-w-[10rem] flex-1 gap-1 text-xs font-semibold text-ink">
-                                    New tag
-                                    <input
-                                      aria-label={`New tag name for row ${rowNumber}`}
-                                      className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
-                                      disabled={busy}
-                                      name="display_name"
-                                      placeholder="e.g. Landlord"
-                                      required
-                                    />
-                                  </label>
-                                  <button
-                                    aria-label={`Create and add a tag for row ${rowNumber}`}
-                                    className="w-fit rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
-                                    disabled={busy}
-                                    type="submit"
-                                  >
-                                    Create and add
-                                  </button>
-                                </form>
-                              </section>
+                                    <label className="mt-3 grid max-w-[16rem] gap-1 text-xs font-semibold text-ink">
+                                      Choose another tag
+                                      <select
+                                        className="w-full rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
+                                        disabled={busy}
+                                        onChange={(event) => {
+                                          if (event.target.value) addTag(row, event.target.value);
+                                          event.target.value = "";
+                                        }}
+                                        value=""
+                                      >
+                                        <option value="">Select a tag…</option>
+                                        {sortByDisplayName(
+                                          tags.filter(
+                                            (tag) =>
+                                              !tag.is_archived &&
+                                              !row.selected_tag_ids.includes(tag.id),
+                                          ),
+                                        ).map((tag) => (
+                                          <option key={tag.id} value={tag.id}>
+                                            {tag.display_name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </label>
 
-                              <section
-                                aria-label={`Row ${rowNumber} category classification`}
-                                className="rounded-xl border border-line bg-surface p-3"
-                              >
-                                <h3 className="text-xs font-semibold tracking-[0.12em] text-muted uppercase">
-                                  Category
-                                </h3>
-                                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-                                  <span
-                                    className={
-                                      row.selected_category_id === null
-                                        ? `${CLASSIFICATION_CHIP_CLASS} border-dashed border-warning-line bg-surface text-ink`
-                                        : row.category_decided
-                                          ? `${CLASSIFICATION_CHIP_CLASS} border-line bg-page text-ink`
-                                          : `${CLASSIFICATION_CHIP_CLASS} border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink`
-                                    }
-                                  >
-                                    {categoryLabel(row)}
-                                  </span>
-                                  {!row.category_decided && row.selected_category_id !== null ? (
-                                    <>
-                                      <span className="font-semibold text-suggestion-ink">
-                                        {categoryEvidence
-                                          ? `Evidence: ${categoryEvidence}`
-                                          : "Suggested from your history or alias"}
-                                      </span>
-                                      <span className="font-semibold text-muted">
-                                        Not confirmed
-                                      </span>
-                                    </>
-                                  ) : null}
-                                  {row.category_decided && row.selected_category_id !== null ? (
-                                    <span className="font-semibold text-muted">
-                                      Saved for import
-                                    </span>
-                                  ) : null}
-                                  {!row.category_decided && row.selected_category_id === null ? (
-                                    <span className="font-semibold text-muted">
-                                      No category evidence
-                                    </span>
-                                  ) : null}
-                                  {row.category_decided && row.selected_category_id === null ? (
-                                    <span className="font-semibold text-muted">Cleared</span>
-                                  ) : null}
-                                  {categoryMissing ? (
-                                    <span className="font-semibold text-warning-ink">
-                                      Unavailable — choose again or clear
-                                    </span>
-                                  ) : null}
-                                </div>
-                                {sameReviewSuggestion ? (
-                                  <div className="mt-2 rounded-lg border border-suggestion-line bg-suggestion-soft p-2">
-                                    <p className="text-xs font-semibold text-suggestion-ink">
-                                      Chosen for{" "}
-                                      {sameReviewSuggestion.sourceCount === 1
-                                        ? "a similar row"
-                                        : `${sameReviewSuggestion.sourceCount} similar rows`}{" "}
-                                      in this import
-                                    </p>
-                                    <button
-                                      aria-label={`Use ${sameReviewSuggestion.categoryName} for row ${rowNumber}`}
-                                      className="mt-2 w-fit rounded-full border border-suggestion-line bg-surface px-3 py-1.5 text-xs font-bold text-suggestion-ink disabled:opacity-60"
-                                      disabled={busy || categoriesUnavailable || mutationBlocked}
-                                      onClick={() =>
-                                        changeCategory(row, sameReviewSuggestion.categoryId)
-                                      }
-                                      type="button"
+                                    <form
+                                      action={async (formData) => {
+                                        const result = await createMerchantTagAction(formData);
+                                        if (!result.ok || !result.value) {
+                                          setMessage({ tone: "error", text: result.message });
+                                          return;
+                                        }
+                                        setTagList((current) =>
+                                          current.some((tag) => tag.id === result.value!.id)
+                                            ? current
+                                            : [...current, result.value!],
+                                        );
+                                        addTag(row, result.value.id);
+                                      }}
+                                      className="mt-3 flex flex-wrap items-end gap-2"
                                     >
-                                      Use {sameReviewSuggestion.categoryName}
-                                    </button>
-                                  </div>
-                                ) : null}
-                                {row.suggested_category_id !== null &&
-                                !row.category_decided &&
-                                suggestionAvailable &&
-                                canCategorise ? (
-                                  <button
-                                    aria-label={`Use ${suggestionName} for row ${rowNumber}`}
-                                    className="mt-2 w-fit rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1.5 text-xs font-bold text-suggestion-ink disabled:opacity-60"
-                                    disabled={busy || categoriesUnavailable || mutationBlocked}
-                                    onClick={() => acceptSuggestion(row)}
-                                    type="button"
+                                      <label className="grid min-w-[10rem] flex-1 gap-1 text-xs font-semibold text-ink">
+                                        New tag
+                                        <input
+                                          aria-label={`New tag name for row ${rowNumber}`}
+                                          className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
+                                          disabled={busy}
+                                          name="display_name"
+                                          placeholder="e.g. Landlord"
+                                          required
+                                        />
+                                      </label>
+                                      <button
+                                        aria-label={`Create and add a tag for row ${rowNumber}`}
+                                        className="w-fit rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
+                                        disabled={busy}
+                                        type="submit"
+                                      >
+                                        Create and add
+                                      </button>
+                                    </form>
+                                  </section>
+
+                                  <section
+                                    aria-label={`Row ${rowNumber} category classification`}
+                                    className="rounded-xl border border-line bg-surface p-3"
                                   >
-                                    Use {suggestionName}
-                                  </button>
-                                ) : null}
-                                {row.suggested_category_id !== null &&
-                                !row.category_decided &&
-                                !suggestionAvailable &&
-                                !categoriesUnavailable ? (
-                                  <p className="mt-2 text-xs font-semibold text-warning-ink">
-                                    Suggestion unavailable — choose a category
-                                  </p>
-                                ) : null}
-                                <select
-                                  aria-label={`Category for row ${rowNumber}`}
-                                  className="mt-3 w-full max-w-[18rem] rounded-lg border border-line bg-page px-2 py-1.5 text-xs font-normal text-ink"
-                                  disabled={busy || categoriesUnavailable}
-                                  onChange={(event) => {
-                                    if (event.target.value) {
-                                      changeCategory(row, event.target.value);
-                                    }
-                                  }}
-                                  value={row.selected_category_id ?? ""}
-                                >
-                                  <option value="" disabled>
-                                    Choose a category…
-                                  </option>
-                                  {categoryMissing ? (
-                                    <option value={row.selected_category_id!}>
-                                      Unavailable category
-                                    </option>
-                                  ) : null}
-                                  {categoryOptions.map((category) => (
-                                    <option key={category.id} value={category.id}>
-                                      {category.display_name} ({category.kind})
-                                      {category.is_archived ? " — archived" : ""}
-                                    </option>
-                                  ))}
-                                </select>
-                                {assignableCategories.length === 0 && !categoriesUnavailable ? (
-                                  <p className="mt-2 text-xs font-semibold text-muted">
-                                    No assignable categories are available. Create one below.
-                                  </p>
-                                ) : null}
-                                <div className="mt-2 flex flex-wrap gap-2">
-                                  <button
-                                    className="rounded-full border border-line px-2 py-1 text-xs font-bold text-ink disabled:opacity-60"
-                                    disabled={
-                                      busy ||
-                                      categoriesUnavailable ||
-                                      row.selected_category_id === null
-                                    }
-                                    onClick={() => clearCategory(row)}
-                                    type="button"
-                                  >
-                                    Clear
-                                  </button>
-                                  {row.category_decided ? (
-                                    <button
-                                      className="rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
-                                      disabled={busy || categoriesUnavailable}
-                                      onClick={() => restoreSuggestedCategory(row)}
-                                      type="button"
-                                    >
-                                      Restore suggestion
-                                    </button>
-                                  ) : null}
-                                </div>
-                                <form
-                                  action={async (formData) => {
-                                    const result = await createCategoryAction(formData);
-                                    if (!result.ok || !result.value) {
-                                      setMessage({ tone: "error", text: result.message });
-                                      return;
-                                    }
-                                    setCategoryList((current) =>
-                                      current.some((category) => category.id === result.value!.id)
-                                        ? current
-                                        : [...current, result.value!],
-                                    );
-                                    changeCategory(row, result.value.id);
-                                  }}
-                                  className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_auto] sm:items-end"
-                                >
-                                  <label className="grid min-w-0 gap-1 text-xs font-semibold text-ink">
-                                    New category
-                                    <input
-                                      aria-label={`New category name for row ${rowNumber}`}
-                                      className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
-                                      disabled={busy || categoriesUnavailable}
-                                      name="display_name"
-                                      placeholder="e.g. Pet care"
-                                      required
-                                    />
-                                  </label>
-                                  <label className="grid min-w-0 gap-1 text-xs font-semibold text-ink">
-                                    Kind
+                                    <h3 className="text-xs font-semibold tracking-[0.12em] text-muted uppercase">
+                                      Category
+                                    </h3>
+                                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+                                      <span
+                                        className={
+                                          row.selected_category_id === null
+                                            ? `${CLASSIFICATION_CHIP_CLASS} border-dashed border-warning-line bg-surface text-ink`
+                                            : row.category_decided
+                                              ? `${CLASSIFICATION_CHIP_CLASS} border-line bg-page text-ink`
+                                              : `${CLASSIFICATION_CHIP_CLASS} border-dashed border-suggestion-line bg-suggestion-soft text-suggestion-ink`
+                                        }
+                                      >
+                                        {categoryLabel(row)}
+                                      </span>
+                                      {!row.category_decided &&
+                                      row.selected_category_id !== null ? (
+                                        <>
+                                          <span className="font-semibold text-suggestion-ink">
+                                            {categoryEvidence
+                                              ? `Evidence: ${categoryEvidence}`
+                                              : "Suggested from your history or alias"}
+                                          </span>
+                                          <span className="font-semibold text-muted">
+                                            Not confirmed
+                                          </span>
+                                        </>
+                                      ) : null}
+                                      {row.category_decided && row.selected_category_id !== null ? (
+                                        <span className="font-semibold text-muted">
+                                          Saved for import
+                                        </span>
+                                      ) : null}
+                                      {!row.category_decided &&
+                                      row.selected_category_id === null ? (
+                                        <span className="font-semibold text-muted">
+                                          No category evidence
+                                        </span>
+                                      ) : null}
+                                      {row.category_decided && row.selected_category_id === null ? (
+                                        <span className="font-semibold text-muted">Cleared</span>
+                                      ) : null}
+                                      {categoryMissing ? (
+                                        <span className="font-semibold text-warning-ink">
+                                          Unavailable — choose again or clear
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    {sameReviewSuggestion ? (
+                                      <div className="mt-2 rounded-lg border border-suggestion-line bg-suggestion-soft p-2">
+                                        <p className="text-xs font-semibold text-suggestion-ink">
+                                          Chosen for{" "}
+                                          {sameReviewSuggestion.sourceCount === 1
+                                            ? "a similar row"
+                                            : `${sameReviewSuggestion.sourceCount} similar rows`}{" "}
+                                          in this import
+                                        </p>
+                                        <button
+                                          aria-label={`Use ${sameReviewSuggestion.categoryName} for row ${rowNumber}`}
+                                          className="mt-2 w-fit rounded-full border border-suggestion-line bg-surface px-3 py-1.5 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                                          disabled={
+                                            busy || categoriesUnavailable || mutationBlocked
+                                          }
+                                          onClick={() =>
+                                            changeCategory(row, sameReviewSuggestion.categoryId)
+                                          }
+                                          type="button"
+                                        >
+                                          Use {sameReviewSuggestion.categoryName}
+                                        </button>
+                                      </div>
+                                    ) : null}
+                                    {row.suggested_category_id !== null &&
+                                    !row.category_decided &&
+                                    suggestionAvailable &&
+                                    canCategorise ? (
+                                      <button
+                                        aria-label={`Use ${suggestionName} for row ${rowNumber}`}
+                                        className="mt-2 w-fit rounded-full border border-suggestion-line bg-suggestion-soft px-3 py-1.5 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                                        disabled={busy || categoriesUnavailable || mutationBlocked}
+                                        onClick={() => acceptSuggestion(row)}
+                                        type="button"
+                                      >
+                                        Use {suggestionName}
+                                      </button>
+                                    ) : null}
+                                    {row.suggested_category_id !== null &&
+                                    !row.category_decided &&
+                                    !suggestionAvailable &&
+                                    !categoriesUnavailable ? (
+                                      <p className="mt-2 text-xs font-semibold text-warning-ink">
+                                        Suggestion unavailable — choose a category
+                                      </p>
+                                    ) : null}
                                     <select
-                                      aria-label={`New category kind for row ${rowNumber}`}
-                                      className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
-                                      defaultValue={
-                                        row.amount !== null &&
-                                        !row.amount.startsWith("-") &&
-                                        /[1-9]/.test(row.amount)
-                                          ? "Income"
-                                          : "Expense"
-                                      }
+                                      aria-label={`Category for row ${rowNumber}`}
+                                      className="mt-3 w-full max-w-[18rem] rounded-lg border border-line bg-page px-2 py-1.5 text-xs font-normal text-ink"
                                       disabled={busy || categoriesUnavailable}
-                                      name="kind"
+                                      onChange={(event) => {
+                                        if (event.target.value) {
+                                          changeCategory(row, event.target.value);
+                                        }
+                                      }}
+                                      value={row.selected_category_id ?? ""}
                                     >
-                                      <option value="Expense">Expense</option>
-                                      <option value="Income">Income</option>
-                                      <option value="Transfer">Transfer</option>
-                                      <option value="Excluded">Excluded</option>
+                                      <option value="" disabled>
+                                        Choose a category…
+                                      </option>
+                                      {categoryMissing ? (
+                                        <option value={row.selected_category_id!}>
+                                          Unavailable category
+                                        </option>
+                                      ) : null}
+                                      {categoryOptions.map((category) => (
+                                        <option key={category.id} value={category.id}>
+                                          {category.display_name} ({category.kind})
+                                          {category.is_archived ? " — archived" : ""}
+                                        </option>
+                                      ))}
                                     </select>
-                                  </label>
-                                  <button
-                                    aria-label={`Create and add a category for row ${rowNumber}`}
-                                    className="w-fit rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
-                                    disabled={busy || categoriesUnavailable}
-                                    type="submit"
-                                  >
-                                    Create and add
-                                  </button>
-                                </form>
-                              </section>
-                            </div>
+                                    {assignableCategories.length === 0 && !categoriesUnavailable ? (
+                                      <p className="mt-2 text-xs font-semibold text-muted">
+                                        No assignable categories are available. Create one below.
+                                      </p>
+                                    ) : null}
+                                    <div className="mt-2 flex flex-wrap gap-2">
+                                      <button
+                                        className="rounded-full border border-line px-2 py-1 text-xs font-bold text-ink disabled:opacity-60"
+                                        disabled={
+                                          busy ||
+                                          categoriesUnavailable ||
+                                          row.selected_category_id === null
+                                        }
+                                        onClick={() => clearCategory(row)}
+                                        type="button"
+                                      >
+                                        Clear
+                                      </button>
+                                      {row.category_decided ? (
+                                        <button
+                                          className="rounded-full border border-suggestion-line bg-suggestion-soft px-2 py-1 text-xs font-bold text-suggestion-ink disabled:opacity-60"
+                                          disabled={busy || categoriesUnavailable}
+                                          onClick={() => restoreSuggestedCategory(row)}
+                                          type="button"
+                                        >
+                                          Restore suggestion
+                                        </button>
+                                      ) : null}
+                                    </div>
+                                    <form
+                                      action={async (formData) => {
+                                        const result = await createCategoryAction(formData);
+                                        if (!result.ok || !result.value) {
+                                          setMessage({ tone: "error", text: result.message });
+                                          return;
+                                        }
+                                        setCategoryList((current) =>
+                                          current.some(
+                                            (category) => category.id === result.value!.id,
+                                          )
+                                            ? current
+                                            : [...current, result.value!],
+                                        );
+                                        changeCategory(row, result.value.id);
+                                      }}
+                                      className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_auto] sm:items-end"
+                                    >
+                                      <label className="grid min-w-0 gap-1 text-xs font-semibold text-ink">
+                                        New category
+                                        <input
+                                          aria-label={`New category name for row ${rowNumber}`}
+                                          className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
+                                          disabled={busy || categoriesUnavailable}
+                                          name="display_name"
+                                          placeholder="e.g. Pet care"
+                                          required
+                                        />
+                                      </label>
+                                      <label className="grid min-w-0 gap-1 text-xs font-semibold text-ink">
+                                        Kind
+                                        <select
+                                          aria-label={`New category kind for row ${rowNumber}`}
+                                          className="rounded-lg border border-line bg-page px-2 py-1.5 text-sm font-normal text-ink"
+                                          defaultValue={
+                                            row.amount !== null &&
+                                            !row.amount.startsWith("-") &&
+                                            /[1-9]/.test(row.amount)
+                                              ? "Income"
+                                              : "Expense"
+                                          }
+                                          disabled={busy || categoriesUnavailable}
+                                          name="kind"
+                                        >
+                                          <option value="Expense">Expense</option>
+                                          <option value="Income">Income</option>
+                                          <option value="Transfer">Transfer</option>
+                                          <option value="Excluded">Excluded</option>
+                                        </select>
+                                      </label>
+                                      <button
+                                        aria-label={`Create and add a category for row ${rowNumber}`}
+                                        className="w-fit rounded-full border border-line px-3 py-1.5 text-xs font-bold text-ink disabled:opacity-60"
+                                        disabled={busy || categoriesUnavailable}
+                                        type="submit"
+                                      >
+                                        Create and add
+                                      </button>
+                                    </form>
+                                  </section>
+                                </div>
+                              )}
                             <div className="mt-4 grid gap-4 border-t border-line pt-4 lg:grid-cols-2">
                               <div>
                                 <p className="text-xs font-semibold tracking-[0.12em] text-muted uppercase">
@@ -2850,7 +3076,7 @@ export default function ReviewWorkspace({
           <div className="mt-3 flex flex-wrap gap-2">
             <button
               className="rounded-full border border-warning-line bg-surface px-4 py-2 text-sm font-bold text-warning-ink"
-              disabled={busy || pendingCommit || mutationBlocked || viewPending}
+              disabled={!canCommit}
               onClick={confirmRepeat}
               type="button"
             >
@@ -2872,8 +3098,10 @@ export default function ReviewWorkspace({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="text-sm text-muted">
             <p className="font-semibold text-ink">
-              {summary.imported_count} included · {summary.skipped_count} skipped ·{" "}
-              {summary.suppressed_count} suppressed
+              {summary.imported_count}{" "}
+              {summary.reconciliation?.pending ? "new if kept (projected)" : "included"} ·{" "}
+              {summary.skipped_count} skipped · {summary.suppressed_count}{" "}
+              {summary.reconciliation ? "already represented" : "suppressed"}
             </p>
             <p className="mt-1">
               Invalid rows and repeated groups must be resolved across every page.
