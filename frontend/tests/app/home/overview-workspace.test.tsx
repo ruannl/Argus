@@ -632,6 +632,7 @@ describe("overview category breakdown", () => {
     expect(
       screen.getByRole("heading", { name: "Set up your Zargus workspace" }),
     ).toBeInTheDocument();
+    expect(screen.getByText(/Every account uses South African rand \(ZAR\)/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Add an account" })).toHaveAttribute(
       "href",
       "/settings?tab=accounts",

@@ -205,36 +205,64 @@ public sealed class BudgetStore(IDbContextFactory<ArgusDbContext> contextFactory
             .ToDictionaryAsync(plan => plan.CategoryId, plan => plan.PlannedAmount, cancellationToken);
 
         (DateOnly suggestionStart, DateOnly suggestionEnd) = BudgetSuggestions.Window(today);
-        var suggestionFilter = new TransactionFilter(null,
-                                                     suggestionStart,
-                                                     suggestionEnd,
-                                                     null,
-                                                     null,
-                                                     null,
-                                                     null,
-                                                     false,
-                                                     true,
-                                                     null,
-                                                     null,
-                                                     TransactionVisibility.Visible,
-                                                     "included");
-        List<BudgetSuggestionAggregate> suggestionAggregates = await TransactionQuery
-            .Apply(context, customerId, suggestionFilter, includeVisibility: true)
-            .GroupBy(transaction => transaction.CategoryId)
-            .Select(grouped => new BudgetSuggestionAggregate(
-                grouped.Key,
-                grouped.Sum(item => item.Amount < 0m ? -item.Amount : 0m),
-                grouped.Sum(item => item.Amount > 0m ? item.Amount : 0m),
-                grouped.LongCount()))
-            .ToListAsync(cancellationToken);
-        Dictionary<Guid, BudgetSuggestionAggregate> suggestions = suggestionAggregates
-            .ToDictionary(aggregate => aggregate.CategoryId);
+        List<(DateOnly Start, DateOnly End)> coverageRanges = (await context.StatementImports
+            .AsNoTracking()
+            .Where(statement => statement.CustomerId == customerId &&
+                               !statement.IsHidden &&
+                               statement.StartDate <= suggestionEnd &&
+                               statement.EndDate >= suggestionStart)
+            .Select(statement => new { statement.StartDate, statement.EndDate })
+            .ToListAsync(cancellationToken))
+            .Select(statement => (statement.StartDate, statement.EndDate))
+            .ToList();
+        IReadOnlyList<DateOnly> coveredMonths = BudgetSuggestions.CoveredMonths(suggestionStart, suggestionEnd, coverageRanges);
+        HashSet<(int Year, int Month)> coveredMonthKeys = coveredMonths
+            .Select(month => (month.Year, month.Month))
+            .ToHashSet();
+        Dictionary<Guid, BudgetSuggestionAggregate> suggestions = [];
+        if (coveredMonths.Count >= BudgetSuggestions.MinimumCoveredMonths)
+        {
+            var suggestionFilter = new TransactionFilter(null,
+                                                         suggestionStart,
+                                                         suggestionEnd,
+                                                         null,
+                                                         null,
+                                                         null,
+                                                         null,
+                                                         false,
+                                                         true,
+                                                         null,
+                                                         null,
+                                                         TransactionVisibility.Visible,
+                                                         "included");
+            List<BudgetSuggestionMonthAggregate> monthly = await TransactionQuery
+                .Apply(context, customerId, suggestionFilter, includeVisibility: true)
+                .GroupBy(transaction => new
+                {
+                    transaction.CategoryId,
+                    transaction.TransactionDate.Year,
+                    transaction.TransactionDate.Month,
+                })
+                .Select(grouped => new BudgetSuggestionMonthAggregate(
+                    grouped.Key.CategoryId,
+                    grouped.Key.Year,
+                    grouped.Key.Month,
+                    grouped.Sum(item => item.Amount < 0m ? -item.Amount : 0m),
+                    grouped.Sum(item => item.Amount > 0m ? item.Amount : 0m)))
+                .ToListAsync(cancellationToken);
+            suggestions = monthly
+                .Where(row => coveredMonthKeys.Contains((row.Year, row.Month)))
+                .GroupBy(row => row.CategoryId)
+                .ToDictionary(group => group.Key, group => new BudgetSuggestionAggregate(
+                    group.Sum(row => row.MoneyOut),
+                    group.Sum(row => row.MoneyIn)));
+        }
 
         BudgetCategoryPlan[] rows = categories
             .Select(category =>
             {
                 string? suggested = suggestions.TryGetValue(category.Id, out BudgetSuggestionAggregate? aggregate)
-                    ? BudgetSuggestions.Average(aggregate.MoneyOut, aggregate.MoneyIn, aggregate.Count)
+                    ? BudgetSuggestions.Average(aggregate.MoneyOut, aggregate.MoneyIn, coveredMonths.Count)
                     : null;
 
                 return new BudgetCategoryPlan(
@@ -246,11 +274,18 @@ public sealed class BudgetStore(IDbContextFactory<ArgusDbContext> contextFactory
             })
             .ToArray();
 
-        return new BudgetSnapshot("ZAR", BudgetRevisions.Format(revision), rows);
+        return new BudgetSnapshot("ZAR",
+                                  BudgetRevisions.Format(revision),
+                                  BudgetCounts.Format(coveredMonths.Count),
+                                  rows);
     }
 
-    private sealed record BudgetSuggestionAggregate(Guid CategoryId,
-                                                    decimal MoneyOut,
-                                                    decimal MoneyIn,
-                                                    long Count);
+    private sealed record BudgetSuggestionMonthAggregate(Guid CategoryId,
+                                                         int Year,
+                                                         int Month,
+                                                         decimal MoneyOut,
+                                                         decimal MoneyIn);
+
+    private sealed record BudgetSuggestionAggregate(decimal MoneyOut,
+                                                    decimal MoneyIn);
 }

@@ -123,21 +123,28 @@ public abstract class BudgetTestBase(KitFactory factory) : ApiTestBase(factory)
                                                       decimal amount = -100.00m,
                                                       bool confirmed = true,
                                                       bool hidden = false,
-                                                      DateOnly? date = null)
+                                                      DateOnly? date = null,
+                                                      DateOnly? statementStart = null,
+                                                      DateOnly? statementEnd = null,
+                                                      bool hiddenStatement = false)
     {
         Guid statementId = Guid.NewGuid();
         Guid transactionId = Guid.NewGuid();
         string amountText = amount.ToString("0.00", CultureInfo.InvariantCulture);
-        string transactionDate = (date ?? DateOnly.FromDateTime(DateTime.UtcNow))
-            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        DateOnly transactionDay = date ?? DateOnly.FromDateTime(DateTime.UtcNow);
+        string transactionDate = transactionDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        DateOnly coverageStart = statementStart ?? new DateOnly(2026, 1, 1);
+        DateOnly coverageEnd = statementEnd ?? new DateOnly(2026, 1, 31);
+        string startText = coverageStart.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        string endText = coverageEnd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         await ExecuteSqlAsync($"""
             INSERT INTO statement_imports (
                 id, customer_id, financial_account_id, source_type, statement_label,
-                statement_fingerprint, start_date, end_date, created_at, updated_at
+                statement_fingerprint, start_date, end_date, is_hidden, created_at, updated_at
             )
             VALUES (
                 '{statementId}', '{customerId}', '{accountId}', 'csv', 'budget statement',
-                'budget-fingerprint-{statementId}', DATE '2026-01-01', DATE '2026-01-31', NOW(), NOW()
+                'budget-fingerprint-{statementId}', DATE '{startText}', DATE '{endText}', {hiddenStatement}, NOW(), NOW()
             );
             INSERT INTO transactions (
                 id, customer_id, financial_account_id, statement_import_id, transaction_date,
@@ -152,6 +159,27 @@ public abstract class BudgetTestBase(KitFactory factory) : ApiTestBase(factory)
             """);
 
         return transactionId;
+    }
+
+    protected async Task InsertCoverageStatementAsync(Guid customerId,
+                                                      Guid accountId,
+                                                      DateOnly startDate,
+                                                      DateOnly endDate,
+                                                      bool isHidden = false)
+    {
+        Guid statementId = Guid.NewGuid();
+        string startText = startDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        string endText = endDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        await ExecuteSqlAsync($"""
+            INSERT INTO statement_imports (
+                id, customer_id, financial_account_id, source_type, statement_label,
+                statement_fingerprint, start_date, end_date, is_hidden, created_at, updated_at
+            )
+            VALUES (
+                '{statementId}', '{customerId}', '{accountId}', 'csv', 'empty coverage statement',
+                'coverage-{statementId}', DATE '{startText}', DATE '{endText}', {isHidden}, NOW(), NOW()
+            );
+            """);
     }
 
     protected async Task<long> StateRevisionAsync(Guid customerId) =>

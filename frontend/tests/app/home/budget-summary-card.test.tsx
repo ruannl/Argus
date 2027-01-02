@@ -31,7 +31,7 @@ function report({
   const zero = flow("0", "0.00", "0.00", "0.00");
   return {
     status: "ready",
-    plan: { currency: "ZAR", revision: "4", categories: [] },
+    plan: { currency: "ZAR", revision: "4", suggestion_covered_months: "12", categories: [] },
     as_of: "2026-11-20T10:00:00Z",
     today: "2026-11-20",
     time_zone: "Africa/Johannesburg",

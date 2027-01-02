@@ -9,6 +9,7 @@ vi.mock("@/auth", () => ({
 vi.mock("@/lib/server/backend-client", () => ({
   getCurrentAccount: vi.fn(),
   listCategories: vi.fn(),
+  listCategoryGroups: vi.fn(),
   AccountReadError: class AccountReadError extends Error {
     kind: string;
     constructor(kind: string) {
@@ -34,7 +35,7 @@ vi.mock("@/lib/server/account-actions", () => ({
 
 import BudgetsPage from "@/app/budgets/page";
 import { auth } from "@/auth";
-import { getCurrentAccount, listCategories } from "@/lib/server/backend-client";
+import { getCurrentAccount, listCategories, listCategoryGroups } from "@/lib/server/backend-client";
 import type { BudgetReportResponse, ReportFilterDescriptor } from "@/lib/server/backend-client";
 import { loadBudgetForState, loadSalaryStarts } from "@/lib/server/reporting";
 import { encodeOverviewContext } from "@/lib/reporting-state";
@@ -75,6 +76,7 @@ function readyBudget(): BudgetReportResponse {
     plan: {
       currency: "ZAR",
       revision: "4",
+      suggestion_covered_months: "12",
       categories: [
         {
           category_id: categoryId,
@@ -152,6 +154,10 @@ function signedIn() {
   } as never);
   vi.mocked(getCurrentAccount).mockResolvedValue(account);
   vi.mocked(listCategories).mockResolvedValue({ ok: true, value: { categories: [] } });
+  vi.mocked(listCategoryGroups).mockResolvedValue({
+    ok: true,
+    value: { revision: "0", groups: [], categories: [], suggested_groups: [] },
+  });
   vi.mocked(loadSalaryStarts).mockResolvedValue({ ok: true, starts: [] });
   vi.mocked(loadBudgetForState).mockResolvedValue({ ok: true, value: readyBudget() });
 }
@@ -165,6 +171,7 @@ describe("Budgets page", () => {
     vi.mocked(auth).mockReset();
     vi.mocked(getCurrentAccount).mockReset();
     vi.mocked(listCategories).mockReset();
+    vi.mocked(listCategoryGroups).mockReset();
     vi.mocked(loadBudgetForState).mockReset();
     vi.mocked(loadSalaryStarts).mockReset();
     signedIn();
@@ -178,12 +185,35 @@ describe("Budgets page", () => {
       "href",
       "/budgets?mode=calendar&preset=month_to_date",
     );
+    expect(screen.getByRole("link", { name: "Previous month" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Last 3 months" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Last 6 months" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Last 12 months" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Edit plan" })).toBeInTheDocument();
     expect(screen.getAllByText(/R 175\.00 out/).length).toBeGreaterThan(0);
+    expect(listCategoryGroups).toHaveBeenCalledWith("backend-token");
     expect(loadBudgetForState).toHaveBeenCalledWith("backend-token", {
       view: "overview",
       mode: "salary_cycle",
     });
+  });
+
+  it("hides the period picker until the plan has a planned amount", async () => {
+    const emptyPlan = readyBudget();
+    emptyPlan.plan = {
+      ...emptyPlan.plan,
+      categories: emptyPlan.plan.categories.map((category) => ({
+        ...category,
+        planned_amount: null,
+      })),
+    };
+    vi.mocked(loadBudgetForState).mockResolvedValue({ ok: true, value: emptyPlan });
+    render(await renderPage());
+
+    expect(screen.queryByRole("link", { name: "Month to date" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Previous month" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Manage salary cycles" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit plan" })).toBeInTheDocument();
   });
 
   it("drops Overview account and tag filters that never enter the comparison", async () => {

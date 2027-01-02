@@ -52,6 +52,7 @@ public sealed record BudgetCategoryPlan(Guid CategoryId,
 
 public sealed record BudgetSnapshot(string Currency,
                                     string Revision,
+                                    string SuggestionCoveredMonths,
                                     IReadOnlyList<BudgetCategoryPlan> Categories);
 
 public sealed record BudgetPatchResult(BudgetSnapshot Snapshot, int ChangedCount, int ClearedCount);

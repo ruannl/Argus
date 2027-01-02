@@ -17,6 +17,7 @@ import type {
   BudgetFlow,
   BudgetReportResponse,
   BudgetSnapshot,
+  CategoryGroupSnapshot,
   ReportFilterDescriptor,
 } from "@/lib/server/backend-client";
 import { testRouter } from "../../../vitest.setup";
@@ -30,6 +31,7 @@ const uncategorisedId = "00000000-0000-4000-8000-0000000000dd";
 const plan: BudgetSnapshot = {
   currency: "ZAR",
   revision: "4",
+  suggestion_covered_months: "12",
   categories: [
     {
       category_id: groceries,
@@ -187,11 +189,15 @@ const state = {
 function renderSection(
   budget: BudgetReportResponse | null,
   errorKind: Parameters<typeof BudgetsSection>[0]["errorKind"] = null,
+  categoryGroups: CategoryGroupSnapshot | null = null,
+  groupsUnavailable = false,
 ) {
   return render(
     <BudgetsSection
       budget={budget}
+      categoryGroups={categoryGroups}
       errorKind={errorKind}
+      groupsUnavailable={groupsUnavailable}
       starts={[]}
       startsError={null}
       state={state}
@@ -267,8 +273,433 @@ describe("Overview Budgets section", () => {
 
     expect(screen.getByText(/above the per-amount limit/)).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Use the 3-month average for Groceries" }),
+      screen.queryByRole("button", { name: "Use the 12-month average for Groceries" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("moves the collapsed plan editor above an empty plan comparison", () => {
+    const emptyPlan: BudgetSnapshot = {
+      ...plan,
+      categories: plan.categories.map((category) => ({ ...category, planned_amount: null })),
+    };
+    const base = budgetReport();
+    const report: BudgetReportResponse = {
+      ...base,
+      plan: emptyPlan,
+      comparison: {
+        ...base.comparison!,
+        planned_rows: [],
+        planned_total: {
+          planned_amount: "0.00",
+          actual: flow(0, "0.00", "0.00", "0.00"),
+          difference: "0.00",
+        },
+      },
+    };
+    renderSection(report);
+
+    const standingPlan = screen.getByRole("heading", { name: "Standing plan" });
+    const plannedCategories = screen.getByRole("heading", { name: "Planned categories" });
+    expect(
+      standingPlan.compareDocumentPosition(plannedCategories) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Edit plan" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save changed amounts" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the plan editor above the comparison after the first save and when closed", async () => {
+    const user = userEvent.setup();
+    const emptyPlan: BudgetSnapshot = {
+      ...plan,
+      categories: plan.categories.map((category) => ({ ...category, planned_amount: null })),
+    };
+    const base = budgetReport();
+    const report: BudgetReportResponse = {
+      ...base,
+      plan: emptyPlan,
+      comparison: {
+        ...base.comparison!,
+        planned_rows: [],
+        planned_total: {
+          planned_amount: "0.00",
+          actual: flow(0, "0.00", "0.00", "0.00"),
+          difference: "0.00",
+        },
+      },
+    };
+    actions.save.mockResolvedValue({
+      ok: true,
+      message: "Plan saved.",
+      value: {
+        ...emptyPlan,
+        revision: "5",
+        categories: emptyPlan.categories.map((category) =>
+          category.category_id === groceries
+            ? { ...category, planned_amount: "4500.00" }
+            : category,
+        ),
+      },
+    });
+    renderSection(report);
+
+    await user.click(screen.getByRole("button", { name: "Edit plan" }));
+    const input = screen.getByLabelText("Planned amount for Groceries");
+    await user.clear(input);
+    await user.type(input, "4500");
+    await user.click(screen.getByRole("button", { name: "Add Groceries to budget" }));
+    await user.click(screen.getByRole("button", { name: "Save changed amounts" }));
+    expect(await screen.findByText("Plan saved.")).toBeInTheDocument();
+
+    const standingOpen = screen.getByRole("heading", { name: "Standing plan" });
+    const alert = screen.getByText("The current plan differs from this comparison.");
+    expect(
+      standingOpen.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close editor" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Close editor" }));
+    const standingClosed = screen.getByRole("heading", { name: "Standing plan" });
+    const alertAfter = screen.getByText("The current plan differs from this comparison.");
+    expect(
+      standingClosed.compareDocumentPosition(alertAfter) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("keeps the plan editor above the comparison when the plan is not empty", () => {
+    renderSection(budgetReport());
+
+    const standingPlan = screen.getByRole("heading", { name: "Standing plan" });
+    const plannedCategories = screen.getByRole("heading", { name: "Planned categories" });
+    expect(
+      standingPlan.compareDocumentPosition(plannedCategories) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("lists configured expense groups first and fills group drafts from suggestions without saving", async () => {
+    const user = userEvent.setup();
+    const everyday = "66666666-6666-4666-8666-666666666666";
+    const housing = "77777777-7777-4777-8777-777777777777";
+    const report = budgetReport();
+    report.plan = {
+      ...report.plan,
+      categories: report.plan.categories.map((row) =>
+        row.category_id === dining ? { ...row, suggested_amount: "900.00" } : row,
+      ),
+    };
+    const categoryGroups: CategoryGroupSnapshot = {
+      revision: "3",
+      groups: [
+        { id: everyday, display_name: "Everyday" },
+        { id: housing, display_name: "Housing" },
+      ],
+      categories: [
+        { id: dining, display_name: "Dining out", is_archived: false, group_id: everyday },
+        { id: travel, display_name: "Travel", is_archived: false, group_id: everyday },
+        { id: health, display_name: "Health", is_archived: true, group_id: everyday },
+        { id: groceries, display_name: "Groceries", is_archived: false, group_id: null },
+      ],
+      suggested_groups: [],
+    };
+    renderSection(report, null, categoryGroups);
+
+    await user.click(screen.getByRole("button", { name: "Edit plan" }));
+
+    expect(screen.getByRole("heading", { name: "In your budget" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Available to add" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Expense groups" })).toBeInTheDocument();
+    expect(screen.getByText("Everyday")).toBeInTheDocument();
+    expect(screen.getByText("No active categories in this group")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Add Housing group to drafts" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add Everyday group to drafts" })).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: "Add Everyday group to drafts" }));
+
+    expect(screen.getByLabelText("Planned amount for Dining out")).toHaveValue("900.00");
+    expect(screen.getByLabelText("Planned amount for Travel")).toHaveValue("2000.00");
+    expect(
+      screen.getByText(
+        /Everyday: 1 amount filled from the 12-month average\. Nothing is saved until you save changed amounts\./,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Add Everyday group to drafts" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove Everyday group from plan" }),
+    ).toBeInTheDocument();
+    expect(actions.save).not.toHaveBeenCalled();
+  });
+
+  it("shows Remove from plan for a partially suggested group and clears its drafts", async () => {
+    const user = userEvent.setup();
+    const housing = "77777777-7777-4777-8777-777777777777";
+    const report = budgetReport();
+    report.plan = {
+      ...report.plan,
+      categories: report.plan.categories.map((row) => {
+        if (row.category_id === dining) {
+          return { ...row, suggested_amount: "900.00" };
+        }
+        if (row.category_id === travel) {
+          return { ...row, planned_amount: null, suggested_amount: null };
+        }
+        return row;
+      }),
+    };
+    const categoryGroups: CategoryGroupSnapshot = {
+      revision: "3",
+      groups: [{ id: housing, display_name: "Housing" }],
+      categories: [
+        { id: groceries, display_name: "Groceries", is_archived: false, group_id: housing },
+        { id: dining, display_name: "Dining out", is_archived: false, group_id: housing },
+        { id: travel, display_name: "Travel", is_archived: false, group_id: housing },
+      ],
+      suggested_groups: [],
+    };
+    renderSection(report, null, categoryGroups);
+
+    await user.click(screen.getByRole("button", { name: "Edit plan" }));
+    await user.click(screen.getByRole("button", { name: "Add Housing group to drafts" }));
+
+    expect(screen.getByLabelText("Planned amount for Dining out")).toHaveValue("900.00");
+    expect(
+      screen.getByText(
+        /Housing: 1 amount filled from the 12-month average; 1 category needs an amount/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Add Housing group to drafts" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove Housing group from plan" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Other categories (1)")).toBeInTheDocument();
+    await user.click(screen.getByText("Other categories (1)"));
+    expect(screen.getByLabelText("Planned amount for Travel")).toHaveValue("");
+    expect(screen.getByText(/no suggested amount/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Remove Housing group from plan" }));
+
+    expect(screen.getByLabelText("Planned amount for Groceries")).toHaveValue("");
+    expect(screen.queryByLabelText("Planned amount for Dining out")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Housing: 1 saved amount marked for removal; 1 unsaved draft cleared/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Remove Housing group from plan" }),
+    ).not.toBeInTheDocument();
+
+    actions.save.mockResolvedValue({
+      ok: true,
+      message: "Plan saved.",
+      value: {
+        ...report.plan,
+        revision: "5",
+        categories: report.plan.categories.map((row) =>
+          row.category_id === groceries ? { ...row, planned_amount: null } : row,
+        ),
+      },
+    });
+    await user.click(screen.getByRole("button", { name: "Save changed amounts" }));
+    const data = actions.save.mock.calls[0][0] as FormData;
+    expect(JSON.parse(String(data.get("changes")))).toEqual([
+      { category_id: groceries, planned_amount: null },
+    ]);
+  });
+
+  it("moves a suggested ungrouped category from Available to add into In your budget drafts", async () => {
+    const user = userEvent.setup();
+    const report = budgetReport();
+    report.plan = {
+      ...report.plan,
+      categories: report.plan.categories.map((row) =>
+        row.category_id === dining ? { ...row, suggested_amount: "900.00" } : row,
+      ),
+    };
+    renderSection(report);
+
+    await user.click(screen.getByRole("button", { name: "Edit plan" }));
+    expect(screen.getByText("In your budget")).toBeInTheDocument();
+    const addInput = screen.getByLabelText("Planned amount for Dining out");
+    expect(addInput).toHaveValue("900.00");
+    expect(screen.queryByText(/12-month average R 900\.00/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add Dining out to budget" }));
+
+    const plannedInput = screen.getByLabelText("Planned amount for Dining out");
+    expect(plannedInput).toHaveValue("900.00");
+    expect(screen.getByText(/Dining out added to drafts/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "In your budget" })).toBeInTheDocument();
+    expect(screen.queryByText(/12-month average: R 900\.00/)).not.toBeInTheDocument();
+  });
+
+  it("keeps a group-added draft mounted when its amount is cleared and retyped, and refuses saving it empty", async () => {
+    const user = userEvent.setup();
+    const everyday = "66666666-6666-4666-8666-666666666666";
+    const report = budgetReport();
+    report.plan = {
+      ...report.plan,
+      suggestion_covered_months: "3",
+      categories: report.plan.categories.map((row) => {
+        if (row.category_id === dining) {
+          return { ...row, suggested_amount: "900.00" };
+        }
+        if (row.category_id === travel) {
+          return { ...row, planned_amount: null, suggested_amount: "800.00" };
+        }
+        return row;
+      }),
+    };
+    const categoryGroups: CategoryGroupSnapshot = {
+      revision: "3",
+      groups: [{ id: everyday, display_name: "Everyday" }],
+      categories: [
+        { id: dining, display_name: "Dining out", is_archived: false, group_id: everyday },
+        { id: travel, display_name: "Travel", is_archived: false, group_id: everyday },
+      ],
+      suggested_groups: [],
+    };
+    renderSection(report, null, categoryGroups);
+
+    await user.click(screen.getByRole("button", { name: "Edit plan" }));
+    await user.click(screen.getByRole("button", { name: "Add Everyday group to drafts" }));
+
+    expect(
+      screen.getByText(
+        /Everyday: 2 amounts filled from the 12-month average \(based on 3 covered months\)\. Nothing is saved until you save changed amounts\./,
+      ),
+    ).toBeInTheDocument();
+    const diningInput = screen.getByLabelText("Planned amount for Dining out");
+    const travelInput = screen.getByLabelText("Planned amount for Travel");
+    expect(diningInput).toHaveValue("900.00");
+    expect(travelInput).toHaveValue("800.00");
+
+    await user.clear(diningInput);
+    expect(screen.getByLabelText("Planned amount for Dining out")).toBe(diningInput);
+    expect(diningInput).toHaveValue("");
+    expect(diningInput).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Save changed amounts" }));
+    expect(actions.save).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /Enter a positive amount for Dining out or remove it from the draft/,
+    );
+
+    await user.type(diningInput, "750");
+    expect(diningInput).toHaveValue("750");
+    expect(travelInput).toHaveValue("800.00");
+
+    await user.click(screen.getByRole("button", { name: "Remove Dining out from draft" }));
+    expect(screen.queryByLabelText("Planned amount for Dining out")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Planned amount for Travel")).toHaveValue("800.00");
+    expect(screen.getByText("Dining out removed from drafts.")).toBeInTheDocument();
+  });
+
+  it("discloses archived group amounts and suppresses group actions while any member removal is pending", async () => {
+    const user = userEvent.setup();
+    const mixed = "77777777-7777-4777-8777-777777777777";
+    const categoryGroups: CategoryGroupSnapshot = {
+      revision: "3",
+      groups: [{ id: mixed, display_name: "Mixed" }],
+      categories: [
+        { id: groceries, display_name: "Groceries", is_archived: false, group_id: mixed },
+        { id: health, display_name: "Health", is_archived: true, group_id: mixed },
+      ],
+      suggested_groups: [],
+    };
+    renderSection(budgetReport(), null, categoryGroups);
+
+    await user.click(screen.getByRole("button", { name: "Edit plan" }));
+    expect(screen.getByText("1 in budget · 1 archived amount also in budget")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Remove Mixed group from plan" }));
+    expect(
+      screen.getByText(/Mixed: 2 saved amounts marked for removal, including 1 archived/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("1 pending removal · 1 archived pending removal")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Remove Mixed group from plan" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Add Mixed group to drafts" }),
+    ).not.toBeInTheDocument();
+
+    const groceriesRow = screen.getByLabelText("Planned amount for Groceries").closest("li")!;
+    const healthRow = screen.getByLabelText("Planned amount for Health").closest("li")!;
+    await user.click(within(groceriesRow).getByRole("button", { name: "Undo clear" }));
+    expect(
+      screen.queryByRole("button", { name: "Remove Mixed group from plan" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(within(healthRow).getByRole("button", { name: "Undo clear" }));
+    expect(screen.getByText("1 in budget · 1 archived amount also in budget")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove Mixed group from plan" }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Remove Mixed group from plan" }));
+    actions.save.mockResolvedValue({
+      ok: true,
+      message: "Plan saved.",
+      value: {
+        ...plan,
+        revision: "5",
+        categories: plan.categories.map((row) =>
+          row.category_id === groceries || row.category_id === health
+            ? { ...row, planned_amount: null }
+            : row,
+        ),
+      },
+    });
+    await user.click(screen.getByRole("button", { name: "Save changed amounts" }));
+    const data = actions.save.mock.calls[0][0] as FormData;
+    expect(JSON.parse(String(data.get("changes")))).toEqual([
+      { category_id: groceries, planned_amount: null },
+      { category_id: health, planned_amount: null },
+    ]);
+  });
+
+  it("falls back to alphabetical category editing when expense groups cannot be loaded", async () => {
+    const user = userEvent.setup();
+    renderSection(budgetReport(), null, null, true);
+
+    await user.click(screen.getByRole("button", { name: "Edit plan" }));
+
+    expect(screen.getByText(/Expense groups could not be loaded/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Planned amount for Groceries")).toBeInTheDocument();
+  });
+
+  it("labels a 12-month average with the covered month count when fewer than twelve are covered", async () => {
+    const user = userEvent.setup();
+    const report = budgetReport();
+    report.plan = {
+      ...report.plan,
+      suggestion_covered_months: "9",
+      categories: report.plan.categories.map((row) =>
+        row.category_id === dining ? { ...row, suggested_amount: "900.00" } : row,
+      ),
+    };
+    renderSection(report);
+
+    expect(
+      screen.getByText("12-month average (based on 9 covered months) R 900.00"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Edit plan" }));
+    expect(
+      screen.getByText(/Ungrouped · 12-month average \(based on 9 covered months\)/),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Planned amount for Dining out")).toHaveValue("900.00");
+    expect(
+      screen.getAllByText(/12-month average \(based on 9 covered months\):/).length,
+    ).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "Add Dining out to budget" }));
+    const diningRow = screen.getByLabelText("Planned amount for Dining out").closest("li")!;
+    expect(
+      within(diningRow).getByText(/12-month average \(based on 9 covered months\):/),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Planned amount for Dining out")).toHaveValue("900.00");
   });
 
   it("charts planned against recorded for every planned category", () => {
@@ -367,16 +798,22 @@ describe("Overview Budgets section", () => {
     expect(travelChart!.querySelector(".budget-bar-over")).toBeNull();
   });
 
-  it("orders the chart, the planned total and the planned categories as separate items", () => {
+  it("orders the planned total, the chart and the planned categories as separate items", () => {
     renderSection(budgetReport());
 
     const titles = screen
       .getAllByRole("heading", { level: 3 })
       .map((heading) => heading.textContent ?? "");
-    expect(titles.indexOf("Planned versus recorded")).toBeGreaterThanOrEqual(0);
-    expect(titles.indexOf("Planned versus recorded")).toBeLessThan(titles.indexOf("Planned total"));
-    expect(titles.indexOf("Planned total")).toBeLessThan(titles.indexOf("Planned categories"));
-    expect(screen.getByRole("region", { name: "Planned total" })).toBeInTheDocument();
+    expect(titles.indexOf("Planned total")).toBeGreaterThanOrEqual(0);
+    expect(titles.indexOf("Planned total")).toBeLessThan(titles.indexOf("Planned versus recorded"));
+    expect(titles.indexOf("Planned versus recorded")).toBeLessThan(
+      titles.indexOf("Planned categories"),
+    );
+    const total = screen.getByRole("region", { name: "Planned total" });
+    expect(within(total).getByText("R 12 000.00")).toBeInTheDocument();
+    expect(
+      within(total).getByText(/R 6 300\.00 out · R 900\.00 in · R 5 400\.00 net/),
+    ).toBeInTheDocument();
   });
 
   it("offers the chart values as an accessible table", async () => {
@@ -392,6 +829,60 @@ describe("Overview Budgets section", () => {
     expect(within(groceriesRow).getByText("R 5 000.00")).toBeInTheDocument();
     expect(within(groceriesRow).getByText("R 3 200.00")).toBeInTheDocument();
     expect(within(groceriesRow).getByText("R 1 800.00")).toBeInTheDocument();
+  });
+
+  it("groups chart bars and the disclosure table by configured Expense groups", async () => {
+    const user = userEvent.setup();
+    const essentials = "88888888-8888-4888-8888-888888888888";
+    const housing = "99999999-9999-4999-8999-999999999999";
+    const report = budgetReport();
+    const travelRow = report.comparison!.planned_rows.find((row) => row.category_id === travel)!;
+    travelRow.actual = flow(1, "5000.00", "0.00", "5000.00");
+    travelRow.difference = "-3000.00";
+    const categoryGroups: CategoryGroupSnapshot = {
+      revision: "3",
+      groups: [
+        { id: essentials, display_name: "Essentials" },
+        { id: housing, display_name: "Housing" },
+      ],
+      categories: [
+        { id: groceries, display_name: "Groceries", is_archived: false, group_id: essentials },
+        { id: travel, display_name: "Travel", is_archived: false, group_id: essentials },
+        { id: health, display_name: "Health", is_archived: true, group_id: null },
+      ],
+      suggested_groups: [],
+    };
+    const { container } = renderSection(report, null, categoryGroups);
+
+    const chartRows = Array.from(container.querySelectorAll("li")).filter((row) =>
+      row.querySelector(".budget-bar-track"),
+    );
+    expect(chartRows).toHaveLength(2);
+    expect(chartRows[0].textContent).toContain("Essentials (group)");
+    expect(chartRows[0].textContent).toContain("Planned R 7 000.00 · Recorded R 8 200.00");
+    expect(chartRows[0].querySelector(".budget-bar-over")).not.toBeNull();
+    expect(chartRows[1].textContent).toContain("Health (archived)");
+    expect(chartRows[1].textContent).not.toContain("Groceries");
+    expect(screen.getByText("Scale R 8 200.00")).toBeInTheDocument();
+    expect(screen.queryByText(/Housing/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByText("View planned versus recorded as a table"));
+    const table = screen.getByRole("table", {
+      name: /Planned versus recorded, with the same values/,
+    });
+    const groupRow = within(table).getByRole("row", { name: /Essentials \(group\)/ });
+    expect(within(groupRow).getByText("R 7 000.00")).toBeInTheDocument();
+    expect(within(groupRow).getByText("R 8 200.00")).toBeInTheDocument();
+    expect(within(groupRow).getByText("-R 1 200.00")).toBeInTheDocument();
+    const groceriesRow = within(table).getByRole("row", { name: /Essentials group: Groceries/ });
+    expect(within(groceriesRow).getByText("R 5 000.00")).toBeInTheDocument();
+    expect(within(groceriesRow).getByText("R 3 200.00")).toBeInTheDocument();
+    expect(within(groceriesRow).getByText("R 1 800.00")).toBeInTheDocument();
+    const travelTableRow = within(table).getByRole("row", { name: /Essentials group: Travel/ });
+    expect(within(travelTableRow).getByText("R 2 000.00")).toBeInTheDocument();
+    expect(within(travelTableRow).getByText("R 5 000.00")).toBeInTheDocument();
+    expect(within(travelTableRow).getByText("-R 3 000.00")).toBeInTheDocument();
+    expect(within(table).queryByRole("row", { name: /Housing/ })).not.toBeInTheDocument();
   });
 
   it("omits the chart when no category carries a planned amount", () => {
@@ -690,7 +1181,7 @@ describe("Overview Budgets section", () => {
     expect(testRouter.refresh).toHaveBeenCalled();
   });
 
-  it("offers the three-month average and applies it only when chosen", async () => {
+  it("offers the 12-month average and applies it only when chosen", async () => {
     const user = userEvent.setup();
     renderSection(budgetReport());
 
@@ -701,7 +1192,9 @@ describe("Overview Budgets section", () => {
     expect(screen.getByText("R 1 350.00")).toBeInTheDocument();
     expect(screen.queryByText(/· unsaved change/)).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Use the 3-month average for Groceries" }));
+    await user.click(
+      screen.getByRole("button", { name: "Use the 12-month average for Groceries" }),
+    );
 
     expect(input).toHaveValue("1350.00");
     expect(screen.getByText(/· unsaved change/)).toBeInTheDocument();
@@ -725,7 +1218,7 @@ describe("Overview Budgets section", () => {
     ]);
   });
 
-  it("prefills an unplanned category with its three-month average and adds it in one save", async () => {
+  it("prefills an unplanned category with its 12-month average and adds it in one save", async () => {
     const user = userEvent.setup();
     const report = budgetReport();
     report.plan = {
@@ -738,7 +1231,7 @@ describe("Overview Budgets section", () => {
 
     const input = screen.getByLabelText("New planned amount for Dining out");
     expect(input).toHaveValue("900.00");
-    expect(screen.getByText("3-month average R 900.00")).toBeInTheDocument();
+    expect(screen.getByText("12-month average R 900.00")).toBeInTheDocument();
 
     actions.save.mockResolvedValue({
       ok: true,

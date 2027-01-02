@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type {
+  BudgetCategoryPlan,
   BudgetComparison,
   BudgetFlow,
   BudgetPlannedRow,
@@ -12,6 +13,8 @@ import type {
   BudgetRequestErrorKind,
   BudgetSnapshot,
   BudgetUnplannedRow,
+  CategoryGroup,
+  CategoryGroupSnapshot,
   SalaryCycleBoundary,
 } from "@/lib/server/backend-client";
 import { readBudgetPlanAction, saveBudgetPlanAction } from "@/lib/server/budget-actions";
@@ -54,12 +57,23 @@ function budgetsHref(
 type BudgetsSectionProps = {
   state: ReportingState;
   budget: BudgetReportResponse | null;
+  categoryGroups?: CategoryGroupSnapshot | null;
   errorKind: BudgetRequestErrorKind | null;
+  groupsUnavailable?: boolean;
   starts: SalaryCycleBoundary[];
   startsError: string | null;
   /** Validated navigation-only Overview address context; never a budget filter. */
   returnContext?: string | null;
 };
+
+function suggestionLabel(coveredMonths: string): string {
+  if (BigInt(coveredMonths) >= BigInt(12)) {
+    return "12-month average";
+  }
+  return BigInt(coveredMonths) === BigInt(1)
+    ? "12-month average (based on 1 covered month)"
+    : `12-month average (based on ${coveredMonths} covered months)`;
+}
 
 function Amount({ value }: { value: string }) {
   return <span className="tabular-nums">{formatMoney(value)}</span>;
@@ -345,7 +359,9 @@ function UnplannedRow({
           {pending ? "Adding…" : "Add"}
         </button>
         {suggested !== null ? (
-          <span className="text-xs text-muted">3-month average {formatMoney(suggested)}</span>
+          <span className="text-xs text-muted">
+            {suggestionLabel(plan.suggestion_covered_months)} {formatMoney(suggested)}
+          </span>
         ) : null}
       </div>
     </li>
@@ -448,20 +464,22 @@ function PlannedTotalCard({ comparison }: { comparison: BudgetComparison }) {
       <h3 className="text-lg font-semibold text-ink" id="budget-planned-total-title">
         Planned total
       </h3>
-      <dl className="mt-2 grid gap-2 text-sm sm:grid-cols-3">
-        <div>
+      <dl className="mt-2 grid gap-4 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)] sm:items-end">
+        <div className="min-w-0">
           <dt className="text-xs font-bold tracking-[0.1em] text-muted uppercase">Planned</dt>
-          <dd className="mt-1 font-semibold text-ink">
-            <Amount value={comparison.planned_total.planned_amount} />
+          <dd className="mt-1 text-3xl leading-none font-semibold tracking-[-0.04em] break-words text-ink tabular-nums sm:text-5xl">
+            {formatMoney(comparison.planned_total.planned_amount)}
           </dd>
         </div>
-        <div>
+        <div className="min-w-0">
           <dt className="text-xs font-bold tracking-[0.1em] text-muted uppercase">Recorded</dt>
-          <dd className="mt-1 text-ink">{flowSummary(comparison.planned_total.actual)}</dd>
+          <dd className="mt-1 text-base font-semibold text-ink">
+            {flowSummary(comparison.planned_total.actual)}
+          </dd>
         </div>
-        <div>
+        <div className="min-w-0">
           <dt className="text-xs font-bold tracking-[0.1em] text-muted uppercase">Difference</dt>
-          <dd className="mt-1">
+          <dd className="mt-1 text-base">
             <Difference comparison={comparison} difference={comparison.planned_total.difference} />
           </dd>
         </div>
@@ -618,8 +636,84 @@ function sameAmount(left: string, right: string | null): boolean {
   }
 }
 
+function AvailableCategoryRow({
+  category,
+  groupName,
+  suggestionName,
+  locked,
+  onAdd,
+}: {
+  category: BudgetCategoryPlan;
+  groupName: string | null;
+  suggestionName: string;
+  locked: boolean;
+  onAdd: (categoryId: string, amount: string, name: string) => void;
+}) {
+  const suggested =
+    category.suggested_amount === null ? null : normalizeAmount(category.suggested_amount);
+  const writableSuggested = suggested !== null && isWritableAmount(suggested) ? suggested : null;
+  const [amount, setAmount] = useState<string>(writableSuggested ?? "");
+  const inputId = `budget-add-amount-${category.category_id}`;
+  const draft = amount.trim();
+  const valid = AMOUNT_INPUT_PATTERN.test(draft) && !isZeroAmount(draft);
+
+  return (
+    <li className="flex flex-wrap items-end justify-between gap-2 rounded-xl border border-line bg-page p-2">
+      <div className="min-w-0">
+        <p className="text-sm font-semibold text-ink">
+          {category.display_name}
+          {category.is_archived ? " (archived)" : ""}
+        </p>
+        <p className="text-xs text-muted">
+          {groupName ? `Group: ${groupName}` : "Ungrouped"}
+          {suggested !== null ? (
+            <>
+              {" · "}
+              {suggestionName} <span className="tabular-nums">{formatMoney(suggested)}</span>
+              {writableSuggested === null ? " · above the per-amount limit" : ""}
+            </>
+          ) : (
+            " · no suggested amount"
+          )}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="sr-only" htmlFor={inputId}>
+          Planned amount for {category.display_name}
+        </label>
+        <input
+          aria-label={`Planned amount for ${category.display_name}`}
+          autoComplete="off"
+          className="min-h-9 w-full max-w-36 rounded-xl border border-line bg-surface px-3 text-sm text-ink tabular-nums disabled:opacity-60 sm:w-auto"
+          disabled={locked}
+          id={inputId}
+          inputMode="decimal"
+          onChange={(event) => setAmount(event.target.value)}
+          placeholder="Amount"
+          value={amount}
+        />
+        <button
+          aria-label={`Add ${category.display_name} to budget`}
+          className="min-h-9 rounded-full border border-line bg-page px-3 text-xs font-bold text-ink disabled:opacity-60"
+          disabled={locked || !valid}
+          onClick={() => {
+            if (valid) {
+              onAdd(category.category_id, normalizeAmount(draft), category.display_name);
+            }
+          }}
+          type="button"
+        >
+          Add
+        </button>
+      </div>
+    </li>
+  );
+}
+
 function BudgetPlanEditor({
   plan,
+  categoryGroups = null,
+  groupsUnavailable = false,
   onSaved,
   locked = false,
   busy = false,
@@ -629,6 +723,8 @@ function BudgetPlanEditor({
   onSaveHandle,
 }: {
   plan: BudgetSnapshot;
+  categoryGroups?: CategoryGroupSnapshot | null;
+  groupsUnavailable?: boolean;
   onSaved: (snapshot: BudgetSnapshot) => void;
   locked?: boolean;
   busy?: boolean;
@@ -640,6 +736,7 @@ function BudgetPlanEditor({
   const router = useRouter();
   const [snapshot, setSnapshot] = useState<BudgetSnapshot>(plan);
   const [drafts, setDrafts] = useState<Record<string, string>>(() => draftsFromSnapshot(plan));
+  const [addedDrafts, setAddedDrafts] = useState<Set<string>>(() => new Set());
   const [cleared, setCleared] = useState<Set<string>>(() => new Set());
   const [open, setOpen] = useState(false);
   const externalAhead = BigInt(plan.revision) > BigInt(snapshot.revision);
@@ -663,16 +760,17 @@ function BudgetPlanEditor({
 
   const dirty = useMemo(() => {
     return snapshot.categories.some((category) => {
-      if (cleared.has(category.category_id)) {
+      const id = category.category_id;
+      if (cleared.has(id)) {
         return category.planned_amount !== null;
       }
-      const draft = drafts[category.category_id] ?? "";
+      const draft = drafts[id] ?? "";
       if (draft.trim() === "") {
-        return false;
+        return addedDrafts.has(id);
       }
       return !sameAmount(draft, category.planned_amount);
     });
-  }, [snapshot.categories, drafts, cleared]);
+  }, [snapshot.categories, drafts, cleared, addedDrafts]);
 
   useEffect(() => {
     if ((status.kind === "error" || status.kind === "unknown") && status.focus) {
@@ -693,6 +791,7 @@ function BudgetPlanEditor({
   function resetDrafts(base: BudgetSnapshot) {
     setSnapshot(base);
     setDrafts(draftsFromSnapshot(base));
+    setAddedDrafts(new Set());
     setCleared(new Set());
   }
 
@@ -734,6 +833,214 @@ function BudgetPlanEditor({
     setDrafts((current) => ({ ...current, [categoryId]: saved?.planned_amount ?? "" }));
   }
 
+  const configuredGroups: CategoryGroup[] = categoryGroups?.groups ?? [];
+  const configuredGroupIds = new Set(configuredGroups.map((group) => group.id));
+  const groupMembership = new Map(
+    (categoryGroups?.categories ?? []).map((category) => [category.id, category.group_id]),
+  );
+  const groupById = new Map(configuredGroups.map((group) => [group.id, group]));
+
+  function activeGroupMembers(groupId: string): BudgetCategoryPlan[] {
+    return snapshot.categories.filter(
+      (category) => !category.is_archived && groupMembership.get(category.category_id) === groupId,
+    );
+  }
+
+  function categoryInPlan(category: BudgetCategoryPlan): boolean {
+    if (cleared.has(category.category_id)) {
+      return false;
+    }
+    return category.planned_amount !== null || addedDrafts.has(category.category_id);
+  }
+
+  function groupDraftState(groupId: string) {
+    const activeMembers = activeGroupMembers(groupId);
+    const allMembers = snapshot.categories.filter(
+      (category) => groupMembership.get(category.category_id) === groupId,
+    );
+    const archivedMembers = allMembers.filter((category) => category.is_archived);
+    const planned = activeMembers.filter(categoryInPlan);
+    const blank = activeMembers.filter(
+      (category) => !cleared.has(category.category_id) && !categoryInPlan(category),
+    );
+    const fillable = blank.filter((category) => writableSuggestion(category) !== null);
+    const pendingRemoval = allMembers.filter((category) => cleared.has(category.category_id));
+    const activePending = activeMembers.filter((category) => cleared.has(category.category_id));
+    const archivedInBudget = archivedMembers.filter(
+      (category) => !cleared.has(category.category_id) && categoryInPlan(category),
+    );
+    const archivedPending = archivedMembers.filter((category) => cleared.has(category.category_id));
+    return {
+      activeMembers,
+      archivedMembers,
+      planned,
+      blank,
+      fillable,
+      pendingRemoval,
+      activePending,
+      archivedInBudget,
+      archivedPending,
+    };
+  }
+
+  function writableSuggestion(category: BudgetCategoryPlan): string | null {
+    if (category.suggested_amount === null) {
+      return null;
+    }
+    const normalized = normalizeAmount(category.suggested_amount);
+    return isWritableAmount(normalized) ? normalized : null;
+  }
+
+  function addGroupToDrafts(groupId: string) {
+    if (effectiveLocked) {
+      return;
+    }
+    const group = groupById.get(groupId);
+    if (!group) {
+      return;
+    }
+    const { fillable, blank } = groupDraftState(groupId);
+    if (fillable.length === 0) {
+      setStatus({
+        kind: "idle",
+        message: `No unplanned suggested amounts remain in ${group.display_name}.`,
+        focus: false,
+      });
+      return;
+    }
+    const nextDrafts = { ...drafts };
+    const nextAdded = new Set(addedDrafts);
+    for (const category of fillable) {
+      nextDrafts[category.category_id] = writableSuggestion(category)!;
+      nextAdded.add(category.category_id);
+    }
+    setDrafts(nextDrafts);
+    setAddedDrafts(nextAdded);
+    const missing = blank.length - fillable.length;
+    const suggestionName = suggestionLabel(snapshot.suggestion_covered_months);
+    const parts = [
+      `${fillable.length} ${fillable.length === 1 ? "amount" : "amounts"} filled from the ${suggestionName}`,
+      missing > 0
+        ? `${missing} ${missing === 1 ? "category needs" : "categories need"} an amount`
+        : null,
+    ].filter((part): part is string => part !== null);
+    setStatus({
+      kind: "idle",
+      message: `${group.display_name}: ${parts.join("; ")}. Nothing is saved until you save changed amounts.`,
+      focus: false,
+    });
+  }
+
+  function addCategoryToDrafts(categoryId: string, amount: string, name: string) {
+    if (effectiveLocked) {
+      return;
+    }
+    setDrafts((current) => ({ ...current, [categoryId]: amount }));
+    setAddedDrafts((current) => {
+      if (current.has(categoryId)) {
+        return current;
+      }
+      const next = new Set(current);
+      next.add(categoryId);
+      return next;
+    });
+    setCleared((current) => {
+      if (!current.has(categoryId)) {
+        return current;
+      }
+      const next = new Set(current);
+      next.delete(categoryId);
+      return next;
+    });
+    setStatus({
+      kind: "idle",
+      message: `${name} added to drafts. Nothing is saved until you save changed amounts.`,
+      focus: false,
+    });
+  }
+
+  function removeDraftCategory(categoryId: string, name: string) {
+    if (effectiveLocked) {
+      return;
+    }
+    setAddedDrafts((current) => {
+      if (!current.has(categoryId)) {
+        return current;
+      }
+      const next = new Set(current);
+      next.delete(categoryId);
+      return next;
+    });
+    setDrafts((current) => ({ ...current, [categoryId]: "" }));
+    setStatus({
+      kind: "idle",
+      message: `${name} removed from drafts.`,
+      focus: false,
+    });
+  }
+
+  function removeGroupFromDrafts(groupId: string) {
+    if (effectiveLocked) {
+      return;
+    }
+    const group = groupById.get(groupId);
+    if (!group) {
+      return;
+    }
+    const members = snapshot.categories.filter(
+      (category) => groupMembership.get(category.category_id) === groupId,
+    );
+    const nextDrafts = { ...drafts };
+    const nextAdded = new Set(addedDrafts);
+    const nextCleared = new Set(cleared);
+    let markedSaved = 0;
+    let archivedMarked = 0;
+    let clearedDrafts = 0;
+    for (const category of members) {
+      nextAdded.delete(category.category_id);
+      if (category.planned_amount !== null) {
+        if (!cleared.has(category.category_id)) {
+          markedSaved += 1;
+          if (category.is_archived) {
+            archivedMarked += 1;
+          }
+        }
+        nextCleared.add(category.category_id);
+        nextDrafts[category.category_id] = "";
+        continue;
+      }
+      if (
+        !cleared.has(category.category_id) &&
+        (drafts[category.category_id] ?? "").trim() !== ""
+      ) {
+        clearedDrafts += 1;
+      }
+      nextDrafts[category.category_id] = "";
+    }
+    setDrafts(nextDrafts);
+    setAddedDrafts(nextAdded);
+    setCleared(nextCleared);
+    const savedPart =
+      markedSaved > 0
+        ? `${markedSaved} saved ${markedSaved === 1 ? "amount" : "amounts"} marked for removal${
+            archivedMarked > 0 ? `, including ${archivedMarked} archived` : ""
+          }`
+        : null;
+    const parts = [
+      savedPart,
+      clearedDrafts > 0
+        ? `${clearedDrafts} unsaved ${clearedDrafts === 1 ? "draft" : "drafts"} cleared`
+        : null,
+    ].filter((part): part is string => part !== null);
+    const message =
+      markedSaved > 0
+        ? `${group.display_name}: ${parts.join("; ")}. Save changed amounts to remove ${markedSaved === 1 ? "it" : "them"} from the plan, or Cancel to keep them.`
+        : parts.length > 0
+          ? `${group.display_name}: ${parts.join("; ")}.`
+          : `${group.display_name}: no planned amounts to remove.`;
+    setStatus({ kind: "idle", message, focus: false });
+  }
+
   function buildChanges():
     | { ok: true; changes: { category_id: string; planned_amount: string | null }[] }
     | { ok: false; message: string } {
@@ -753,6 +1060,12 @@ function BudgetPlanEditor({
           return {
             ok: false,
             message: `Use Clear to remove the planned amount for ${category.display_name}, or enter an amount.`,
+          };
+        }
+        if (addedDrafts.has(id)) {
+          return {
+            ok: false,
+            message: `Enter a positive amount for ${category.display_name} or remove it from the draft.`,
           };
         }
         continue;
@@ -882,6 +1195,133 @@ function BudgetPlanEditor({
     setOpen(false);
   }
 
+  function renderCategoryRow(category: BudgetCategoryPlan) {
+    const inputId = `budget-amount-${category.category_id}`;
+    const isCleared = cleared.has(category.category_id);
+    const saved = category.planned_amount;
+    const draft = drafts[category.category_id] ?? "";
+    const changed = isCleared ? saved !== null : draft.trim() !== "" && !sameAmount(draft, saved);
+    const suggested =
+      typeof category.suggested_amount === "string" ? category.suggested_amount : null;
+    const suggestedValue = suggested === null ? null : normalizeAmount(suggested);
+    const suggestionApplied = suggestedValue !== null && !isCleared && draft === suggestedValue;
+    const partialSuggestionHistory = BigInt(snapshot.suggestion_covered_months) < BigInt(12);
+    const isAddedDraft = addedDrafts.has(category.category_id);
+    const groupId = groupMembership.get(category.category_id);
+    const groupName = groupId ? (groupById.get(groupId)?.display_name ?? null) : null;
+    return (
+      <li className="rounded-xl border border-line bg-page p-3" key={category.category_id}>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <p className="text-sm font-semibold text-ink">
+              {category.display_name}
+              {category.is_archived ? " (archived)" : ""}
+            </p>
+            <p className="mt-0.5 text-xs text-muted">
+              {groupName ? `${groupName} · ` : ""}
+              {saved !== null ? `Saved ${formatMoney(saved)}` : "New amount"}
+              {changed ? " · unsaved change" : ""}
+            </p>
+            {suggested !== null && (!suggestionApplied || partialSuggestionHistory) ? (
+              <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
+                <span>
+                  {suggestionLabel(snapshot.suggestion_covered_months)}:{" "}
+                  <span className="tabular-nums">{formatMoney(suggested)}</span>
+                  {isWritableAmount(suggested) ? null : " · above the per-amount limit"}
+                </span>
+                {isWritableAmount(suggested) ? (
+                  <button
+                    aria-label={`Use the 12-month average for ${category.display_name}`}
+                    className="min-h-8 rounded-full border border-line bg-surface px-2 text-xs font-bold text-ink disabled:opacity-60"
+                    disabled={pending || effectiveLocked || suggestionApplied}
+                    onClick={() => changeDraft(category.category_id, suggestedValue!)}
+                    type="button"
+                  >
+                    Use
+                  </button>
+                ) : null}
+              </p>
+            ) : null}
+          </div>
+          {saved !== null ? (
+            isCleared ? (
+              <button
+                className="min-h-9 rounded-full border border-line bg-surface px-3 text-xs font-bold text-ink"
+                onClick={() => undoClear(category.category_id)}
+                type="button"
+              >
+                Undo clear
+              </button>
+            ) : (
+              <button
+                className="min-h-9 rounded-full border border-line bg-surface px-3 text-xs font-bold text-ink"
+                onClick={() => clearAmount(category.category_id)}
+                type="button"
+              >
+                Clear {category.display_name}
+              </button>
+            )
+          ) : isAddedDraft ? (
+            <button
+              aria-label={`Remove ${category.display_name} from draft`}
+              className="min-h-9 rounded-full border border-line bg-surface px-3 text-xs font-bold text-ink"
+              onClick={() => removeDraftCategory(category.category_id, category.display_name)}
+              type="button"
+            >
+              Remove
+            </button>
+          ) : null}
+        </div>
+        <div className="mt-2 flex flex-wrap items-end gap-2">
+          <label className="text-sm font-semibold text-ink" htmlFor={inputId}>
+            Planned amount
+          </label>
+          <input
+            aria-label={`Planned amount for ${category.display_name}`}
+            autoComplete="off"
+            className="min-h-10 w-full max-w-48 rounded-xl border border-line bg-surface px-3 text-sm text-ink tabular-nums disabled:opacity-60 sm:w-auto"
+            disabled={isCleared || pending || effectiveLocked}
+            id={inputId}
+            inputMode="decimal"
+            onChange={(event) => changeDraft(category.category_id, event.target.value)}
+            placeholder={isCleared ? "Cleared — save to remove" : "Amount"}
+            value={isCleared ? "" : draft}
+          />
+          {isCleared ? (
+            <span className="text-xs font-semibold text-warning-ink">
+              Will be removed when you save
+            </span>
+          ) : null}
+        </div>
+      </li>
+    );
+  }
+
+  const inBudgetCategories = snapshot.categories.filter(
+    (category) =>
+      category.planned_amount !== null ||
+      cleared.has(category.category_id) ||
+      addedDrafts.has(category.category_id),
+  );
+  const inBudgetIds = new Set(inBudgetCategories.map((category) => category.category_id));
+  const availableCategories = snapshot.categories.filter(
+    (category) => !inBudgetIds.has(category.category_id),
+  );
+  const groupNameFor = (category: BudgetCategoryPlan): string | null => {
+    const groupId = groupMembership.get(category.category_id);
+    return groupId ? (groupById.get(groupId)?.display_name ?? null) : null;
+  };
+  const ungroupedSuggested = availableCategories.filter(
+    (category) =>
+      !category.is_archived &&
+      !configuredGroupIds.has(groupMembership.get(category.category_id) ?? "") &&
+      writableSuggestion(category) !== null,
+  );
+  const otherAvailable = availableCategories.filter(
+    (category) => !category.is_archived && writableSuggestion(category) === null,
+  );
+  const archivedAvailable = availableCategories.filter((category) => category.is_archived);
+
   return (
     <div className="mt-3 rounded-[1.25rem] border border-line bg-surface p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -889,7 +1329,9 @@ function BudgetPlanEditor({
           <h3 className="text-lg font-semibold text-ink">Standing plan</h3>
           <p className="mt-1 max-w-2xl text-xs leading-5 text-muted">
             One positive ZAR amount per Expense category. This is an intention, not a balance or a
-            limit. Archived Expense categories stay editable. Plan revision {snapshot.revision}.
+            limit. Archived Expense categories stay editable. Suggestions use the previous 12
+            complete calendar months divided by months covered by statements (at least 3). Plan
+            revision {snapshot.revision}.
           </p>
         </div>
         <button
@@ -898,10 +1340,11 @@ function BudgetPlanEditor({
           className="min-h-10 rounded-full border border-line bg-page px-4 text-sm font-bold text-ink"
           id="budget-plan-editor-toggle"
           onClick={() => {
-            if (!open && !dirty && plan.revision !== snapshot.revision) {
+            const next = !open;
+            if (next && !dirty && plan.revision !== snapshot.revision) {
               resetDrafts(newestBase());
             }
-            setOpen((current) => !current);
+            setOpen(next);
           }}
           type="button"
         >
@@ -987,107 +1430,203 @@ function BudgetPlanEditor({
                 .
               </p>
             ) : (
-              <ul className="finance-budget-grid mt-3">
-                {snapshot.categories.map((category) => {
-                  const inputId = `budget-amount-${category.category_id}`;
-                  const isCleared = cleared.has(category.category_id);
-                  const saved = category.planned_amount;
-                  const draft = drafts[category.category_id] ?? "";
-                  const changed = isCleared
-                    ? saved !== null
-                    : draft.trim() !== "" && !sameAmount(draft, saved);
-                  const suggested =
-                    typeof category.suggested_amount === "string"
-                      ? category.suggested_amount
-                      : null;
-                  const suggestedValue = suggested === null ? null : normalizeAmount(suggested);
-                  const suggestionApplied =
-                    suggestedValue !== null && !isCleared && draft === suggestedValue;
-                  return (
-                    <li
-                      className="rounded-xl border border-line bg-page p-3"
-                      key={category.category_id}
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <p className="text-sm font-semibold text-ink">
-                            {category.display_name}
-                            {category.is_archived ? " (archived)" : ""}
-                          </p>
-                          <p className="mt-0.5 text-xs text-muted">
-                            {saved !== null ? `Saved: ${formatMoney(saved)}` : "No planned amount"}
-                            {changed ? " · unsaved change" : ""}
-                          </p>
-                          {suggested !== null ? (
-                            <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
-                              <span>
-                                3-month average:{" "}
-                                <span className="tabular-nums">{formatMoney(suggested)}</span>
-                                {isWritableAmount(suggested)
-                                  ? null
-                                  : " · above the per-amount limit"}
-                              </span>
-                              {isWritableAmount(suggested) ? (
+              <>
+                <section aria-labelledby="budget-in-plan-title" className="mt-3">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h4 className="text-sm font-bold text-ink" id="budget-in-plan-title">
+                      In your budget
+                    </h4>
+                    <p className="text-xs text-muted">
+                      {inBudgetCategories.length}{" "}
+                      {inBudgetCategories.length === 1 ? "category" : "categories"}
+                    </p>
+                  </div>
+                  {inBudgetCategories.length === 0 ? (
+                    <p className="mt-2 rounded-xl border border-dashed border-line p-3 text-sm text-muted">
+                      Nothing is in your budget yet. Add an expense group or category below.
+                    </p>
+                  ) : (
+                    <ul className="finance-budget-grid mt-2">
+                      {inBudgetCategories.map(renderCategoryRow)}
+                    </ul>
+                  )}
+                </section>
+
+                <section aria-labelledby="budget-available-title" className="mt-4">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h4 className="text-sm font-bold text-ink" id="budget-available-title">
+                      Available to add
+                    </h4>
+                    <p className="text-xs text-muted">
+                      Nothing is saved until you save changed amounts
+                    </p>
+                  </div>
+                  {configuredGroups.length > 0 ? (
+                    <div className="mt-2 rounded-xl border border-line bg-page p-3">
+                      <h5 className="text-xs font-bold tracking-[0.1em] text-muted uppercase">
+                        Expense groups
+                      </h5>
+                      <p className="mt-1 text-xs leading-5 text-muted">
+                        Configured groups come first. Add group fills suggested amounts for its
+                        active unplanned categories; Remove from plan clears the group&apos;s
+                        amounts in drafts for you to save or cancel.
+                      </p>
+                      <ul className="mt-2 space-y-2">
+                        {configuredGroups.map((group) => {
+                          const {
+                            activeMembers,
+                            planned,
+                            blank,
+                            fillable,
+                            pendingRemoval,
+                            activePending,
+                            archivedInBudget,
+                            archivedPending,
+                          } = groupDraftState(group.id);
+                          const canAdd = pendingRemoval.length === 0 && fillable.length > 0;
+                          const canRemove = pendingRemoval.length === 0 && planned.length > 0;
+                          const parts: string[] = [];
+                          if (activeMembers.length === 0) {
+                            parts.push("No active categories in this group");
+                          } else {
+                            if (planned.length > 0) {
+                              parts.push(`${planned.length} in budget`);
+                            }
+                            if (activePending.length > 0) {
+                              parts.push(`${activePending.length} pending removal`);
+                            }
+                            if (blank.length > 0) {
+                              parts.push(`${blank.length} available`);
+                            }
+                          }
+                          if (archivedInBudget.length > 0) {
+                            parts.push(
+                              `${archivedInBudget.length} archived ${
+                                archivedInBudget.length === 1 ? "amount" : "amounts"
+                              } also in budget`,
+                            );
+                          }
+                          if (archivedPending.length > 0) {
+                            parts.push(`${archivedPending.length} archived pending removal`);
+                          }
+                          if (parts.length === 0) {
+                            parts.push("No active categories in this group");
+                          }
+                          const statusText = parts.join(" · ");
+                          return (
+                            <li
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface p-2"
+                              key={group.id}
+                            >
+                              <div>
+                                <p className="text-sm font-semibold text-ink">
+                                  {group.display_name}
+                                </p>
+                                <p className="text-xs text-muted">{statusText}</p>
+                              </div>
+                              {canAdd ? (
                                 <button
-                                  aria-label={`Use the 3-month average for ${category.display_name}`}
-                                  className="min-h-8 rounded-full border border-line bg-surface px-2 text-xs font-bold text-ink disabled:opacity-60"
-                                  disabled={pending || effectiveLocked || suggestionApplied}
-                                  onClick={() => changeDraft(category.category_id, suggestedValue!)}
+                                  aria-label={`Add ${group.display_name} group to drafts`}
+                                  className="min-h-9 rounded-full border border-line bg-page px-3 text-xs font-bold text-ink disabled:opacity-60"
+                                  disabled={pending || effectiveLocked}
+                                  onClick={() => addGroupToDrafts(group.id)}
                                   type="button"
                                 >
-                                  Use
+                                  Add group
+                                </button>
+                              ) : canRemove ? (
+                                <button
+                                  aria-label={`Remove ${group.display_name} group from plan`}
+                                  className="min-h-9 rounded-full border border-line bg-page px-3 text-xs font-bold text-ink disabled:opacity-60"
+                                  disabled={pending || effectiveLocked}
+                                  onClick={() => removeGroupFromDrafts(group.id)}
+                                  type="button"
+                                >
+                                  Remove from plan
                                 </button>
                               ) : null}
-                            </p>
-                          ) : null}
-                        </div>
-                        {saved !== null ? (
-                          isCleared ? (
-                            <button
-                              className="min-h-9 rounded-full border border-line bg-surface px-3 text-xs font-bold text-ink"
-                              onClick={() => undoClear(category.category_id)}
-                              type="button"
-                            >
-                              Undo clear
-                            </button>
-                          ) : (
-                            <button
-                              className="min-h-9 rounded-full border border-line bg-surface px-3 text-xs font-bold text-ink"
-                              onClick={() => clearAmount(category.category_id)}
-                              type="button"
-                            >
-                              Clear {category.display_name}
-                            </button>
-                          )
-                        ) : null}
-                      </div>
-                      <div className="mt-2 flex flex-wrap items-end gap-2">
-                        <label className="text-sm font-semibold text-ink" htmlFor={inputId}>
-                          Planned amount
-                        </label>
-                        <input
-                          aria-label={`Planned amount for ${category.display_name}`}
-                          autoComplete="off"
-                          className="min-h-10 w-full max-w-48 rounded-xl border border-line bg-surface px-3 text-sm text-ink tabular-nums disabled:opacity-60 sm:w-auto"
-                          disabled={isCleared || pending || effectiveLocked}
-                          id={inputId}
-                          inputMode="decimal"
-                          onChange={(event) =>
-                            changeDraft(category.category_id, event.target.value)
-                          }
-                          placeholder={isCleared ? "Cleared — save to remove" : "Amount"}
-                          value={isCleared ? "" : draft}
-                        />
-                        {isCleared ? (
-                          <span className="text-xs font-semibold text-warning-ink">
-                            Will be removed when you save
-                          </span>
-                        ) : null}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {groupsUnavailable ? (
+                    <p className="mt-2 rounded-xl border border-warning-line bg-warning-soft p-2 text-xs leading-5 text-warning-ink">
+                      Expense groups could not be loaded. Categories remain editable individually.
+                    </p>
+                  ) : null}
+                  {ungroupedSuggested.length > 0 ? (
+                    <div className="mt-2">
+                      <h5 className="text-xs font-bold tracking-[0.1em] text-muted uppercase">
+                        Suggested categories
+                      </h5>
+                      <ul className="finance-budget-grid mt-2">
+                        {ungroupedSuggested.map((category) => (
+                          <AvailableCategoryRow
+                            category={category}
+                            groupName={groupNameFor(category)}
+                            key={category.category_id}
+                            locked={pending || effectiveLocked}
+                            onAdd={addCategoryToDrafts}
+                            suggestionName={suggestionLabel(snapshot.suggestion_covered_months)}
+                          />
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {otherAvailable.length > 0 || archivedAvailable.length > 0 ? (
+                    <details className="mt-2 rounded-xl border border-line bg-page p-3">
+                      <summary className="cursor-pointer text-sm font-semibold text-ink">
+                        Other categories ({otherAvailable.length + archivedAvailable.length})
+                      </summary>
+                      <p className="mt-1 text-xs text-muted">
+                        Categories without a usable 12-month suggestion, and archived categories.
+                        Enter an amount and choose Add to include one in the budget drafts.
+                      </p>
+                      {otherAvailable.length > 0 ? (
+                        <ul className="finance-budget-grid mt-2">
+                          {otherAvailable.map((category) => (
+                            <AvailableCategoryRow
+                              category={category}
+                              groupName={groupNameFor(category)}
+                              key={category.category_id}
+                              locked={pending || effectiveLocked}
+                              onAdd={addCategoryToDrafts}
+                              suggestionName={suggestionLabel(snapshot.suggestion_covered_months)}
+                            />
+                          ))}
+                        </ul>
+                      ) : null}
+                      {archivedAvailable.length > 0 ? (
+                        <>
+                          <h5 className="mt-3 text-xs font-bold tracking-[0.1em] text-muted uppercase">
+                            Archived categories
+                          </h5>
+                          <ul className="finance-budget-grid mt-2">
+                            {archivedAvailable.map((category) => (
+                              <AvailableCategoryRow
+                                category={category}
+                                groupName={groupNameFor(category)}
+                                key={category.category_id}
+                                locked={pending || effectiveLocked}
+                                onAdd={addCategoryToDrafts}
+                                suggestionName={suggestionLabel(snapshot.suggestion_covered_months)}
+                              />
+                            ))}
+                          </ul>
+                        </>
+                      ) : null}
+                    </details>
+                  ) : null}
+                  {availableCategories.length === 0 ? (
+                    <p className="mt-2 rounded-xl border border-dashed border-line p-3 text-sm text-muted">
+                      Every Expense category already has a planned amount. Use Remove from plan or
+                      clear an amount to make a category available again.
+                    </p>
+                  ) : null}
+                </section>
+              </>
             )}
 
             <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -1298,7 +1837,7 @@ function UnsupportedPanel({
       <h3 className="text-lg font-semibold text-warning-ink">This period cannot be compared</h3>
       <p className="mt-1 text-sm leading-6 text-warning-ink">{reason}</p>
       <p className="mt-1 text-sm leading-6 text-warning-ink">
-        Your standing plan is still available and editable below.
+        Your standing plan is still available and editable.
       </p>
       <SupportedPeriodChoices
         budget={budget}
@@ -1333,7 +1872,9 @@ function BudgetsHeader() {
 export default function BudgetsSection({
   state,
   budget,
+  categoryGroups = null,
   errorKind,
+  groupsUnavailable = false,
   starts,
   startsError,
   returnContext = null,
@@ -1436,6 +1977,41 @@ export default function BudgetsSection({
     }
   }
 
+  const planEditor =
+    budget !== null ? (
+      <>
+        {budget.plan.categories.length === 0 ? (
+          <p className="mt-3 rounded-xl border border-dashed border-line p-3 text-sm text-muted">
+            No Expense categories exist, so there is nothing to plan yet.{" "}
+            <Link
+              className="font-semibold text-accent-text underline underline-offset-4"
+              href="/settings"
+            >
+              Create an Expense category in Settings
+            </Link>
+            .
+          </p>
+        ) : null}
+        <BudgetPlanEditor
+          busy={addPendingId !== null}
+          categoryGroups={categoryGroups}
+          groupsUnavailable={groupsUnavailable}
+          locked={planLocked}
+          onDirtyChange={setPlanDirty}
+          onLockedChange={setPlanLocked}
+          onPendingChange={setEditorPending}
+          onSaveHandle={(save) => {
+            savePlanRef.current = save;
+          }}
+          onSaved={(snapshot) => {
+            setCanonicalPlan(snapshot);
+            setSavedRevision(snapshot.revision);
+          }}
+          plan={currentPlan ?? budget.plan}
+        />
+      </>
+    ) : null;
+
   return (
     <section
       aria-labelledby="budgets-title"
@@ -1498,22 +2074,31 @@ export default function BudgetsSection({
                 Only the saved standing plan is shown. No comparison, recorded spending or coverage
                 values are available for this read.
               </p>
-              <BudgetPlanEditor onSaved={setRecoveredPlan} plan={recoveredPlan} />
+              <BudgetPlanEditor
+                categoryGroups={categoryGroups}
+                groupsUnavailable={groupsUnavailable}
+                onSaved={setRecoveredPlan}
+                plan={recoveredPlan}
+              />
             </>
           ) : null}
         </div>
       ) : (
         <>
           {budget.status === "unsupported_period" ? (
-            <UnsupportedPanel
-              budget={budget}
-              returnContext={returnContext}
-              starts={starts}
-              startsError={startsError}
-              state={state}
-            />
+            <>
+              {planEditor}
+              <UnsupportedPanel
+                budget={budget}
+                returnContext={returnContext}
+                starts={starts}
+                startsError={startsError}
+                state={state}
+              />
+            </>
           ) : (
             <>
+              {planEditor}
               <PeriodLine comparison={budget.comparison!} />
               {state.accounts?.length || state.category || state.merchantTag || state.direction ? (
                 <p className="mt-1 rounded-xl border border-line bg-page p-2 text-xs leading-5 text-muted">
@@ -1567,8 +2152,7 @@ export default function BudgetsSection({
                     <div className="mt-3 rounded-xl border border-warning-line bg-warning-soft p-3 text-sm leading-6 text-warning-ink">
                       <p role="status">
                         This comparison shows the saved plan. You have unsaved plan changes in the
-                        standing plan editor below; save them to update the chart, totals and
-                        difference.
+                        standing plan editor; save them to update the chart, totals and difference.
                       </p>
                       <button
                         className="mt-2 min-h-10 rounded-full border border-warning-line bg-surface px-3 text-sm font-bold text-warning-ink disabled:opacity-60"
@@ -1580,8 +2164,12 @@ export default function BudgetsSection({
                       </button>
                     </div>
                   ) : null}
-                  <PlanChart comparison={budget.comparison!} plan={currentPlan ?? budget.plan} />
                   <PlannedTotalCard comparison={budget.comparison!} />
+                  <PlanChart
+                    categoryGroups={categoryGroups}
+                    comparison={budget.comparison!}
+                    plan={currentPlan ?? budget.plan}
+                  />
                   <ComparisonBody
                     addPendingId={addPendingId}
                     comparison={budget.comparison!}
@@ -1598,35 +2186,6 @@ export default function BudgetsSection({
               )}
             </>
           )}
-
-          {budget.plan.categories.length === 0 ? (
-            <p className="mt-3 rounded-xl border border-dashed border-line p-3 text-sm text-muted">
-              No Expense categories exist, so there is nothing to plan yet.{" "}
-              <Link
-                className="font-semibold text-accent-text underline underline-offset-4"
-                href="/settings"
-              >
-                Create an Expense category in Settings
-              </Link>
-              .
-            </p>
-          ) : null}
-
-          <BudgetPlanEditor
-            busy={addPendingId !== null}
-            locked={planLocked}
-            onDirtyChange={setPlanDirty}
-            onLockedChange={setPlanLocked}
-            onPendingChange={setEditorPending}
-            onSaveHandle={(save) => {
-              savePlanRef.current = save;
-            }}
-            onSaved={(snapshot) => {
-              setCanonicalPlan(snapshot);
-              setSavedRevision(snapshot.revision);
-            }}
-            plan={currentPlan ?? budget.plan}
-          />
         </>
       )}
     </section>

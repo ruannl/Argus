@@ -173,6 +173,36 @@ public sealed class BudgetReportContractTests(KitFactory factory) : BudgetTestBa
     }
 
     [Fact]
+    public async Task UnplannedExpenseRowsAreSortedByRecordedNetSpendingDescending()
+    {
+        var (session, customerId) = await NewCustomerAsync();
+        _ = await ListCategoriesAsync(session);
+        Guid groceries = await CategoryIdAsync(session, "Groceries");
+        Guid dining = await CategoryIdAsync(session, "Dining out");
+        Guid travel = await CategoryIdAsync(session, "Travel");
+        Guid medical = await CategoryIdAsync(session, "Medical expenses");
+        Guid account = await CreateAccountAsync(session, "Budget account");
+        JsonElement first = await BodyAsync(await QueryBudgetAsync(session));
+        DateOnly today = DateOnly.ParseExact(
+            first.GetProperty("today").GetString()!,
+            "yyyy-MM-dd",
+            CultureInfo.InvariantCulture);
+
+        _ = await InsertTransactionAsync(customerId, account, travel, -300.00m, date: today);
+        _ = await InsertTransactionAsync(customerId, account, dining, -1200.00m, date: today);
+        _ = await InsertTransactionAsync(customerId, account, groceries, -800.00m, date: today);
+        _ = await InsertTransactionAsync(customerId, account, groceries, 100.00m, date: today);
+        _ = await InsertTransactionAsync(customerId, account, medical, 50.00m, date: today);
+
+        JsonElement comparison = (await BodyAsync(await QueryBudgetAsync(session))).GetProperty("comparison");
+        Guid[] order = comparison.GetProperty("unplanned_expense_rows")
+            .EnumerateArray()
+            .Select(row => row.GetProperty("category_id").GetGuid())
+            .ToArray();
+        Assert.Equal(new[] { dining, groceries, travel, medical }, order);
+    }
+
+    [Fact]
     public async Task QueryIsCustomerScopedAndUsesTheBudgetRateBucket()
     {
         var (ownerSession, _) = await NewCustomerAsync();

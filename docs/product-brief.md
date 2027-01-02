@@ -160,6 +160,41 @@
 > comparison, the standing-plan contract or the exclusions above, including
 > automatic adjustment.
 >
+> **Budget plan usability and 12-month suggestion amendment (2027-01-02,
+> operator-approved):** The category plan editor lists configured Expense groups
+> first as quick-add options that fill editor drafts for each group's active
+> unplanned Expense categories with their suggested amounts where available
+> (blank otherwise) without saving; already planned categories are skipped and
+> ungrouped categories follow. The standing plan editor always sits above the
+> comparison, chart and totals, including after amounts are added or saved. Its
+> open view separates categories already in the budget from available additions:
+> configured Expense groups appear first as quick-add options, group Add group
+> becomes Remove from plan once there are no suggestions left to fill, and Add
+> or Remove actions change drafts that still require Save changed amounts; other
+> categories without usable suggestions and unplanned archived categories sit in
+> a collapsed disclosure. The planned-versus-recorded chart groups planned
+> categories into configured Expense groups when available, showing one
+> aggregate bar per group that has planned categories (summing planned amounts and
+> recorded net spending of planned members only; unplanned members stay outside
+> the plan), with ungrouped planned categories after them and a grouped
+> disclosure table that lists group subtotals and member rows. The planned total
+> sits above the chart as a prominent card with the combined Planned amount in
+> large type and Recorded/Difference supporting; Outside-the-plan
+> Expense rows are sorted by recorded net spending descending with
+> category-name/id ties. The period picker is hidden until the plan has a planned
+> amount, and the unsupported Last 3/6/12-month shortcuts are omitted on
+> Budgets. The suggestion window and divisor in the
+> Plan suggestion amendment are replaced: suggestions use the previous 12
+> complete calendar months, summed confirmed recorded spending (money out minus
+> money in) across all accounts divided by the number of those months fully
+> covered by combined non-hidden statement coverage; covered zero-spend months
+> count, uncovered or partially covered months are excluded from numerator and
+> divisor, at least three covered months and a positive net are required, the
+> amount is rounded half away from zero, and the hint is labelled 12-month
+> average (based on N covered months when fewer than 12 are covered). Explicit
+> application, one amount per Expense category and every other plan rule and
+> exclusion above remain in force.
+>
 > **Budgets surface amendment (2026-12-01, operator-approved):** The category
 > spending plan has its own page at `/budgets` and a sixth persistent
 > destination, after Goals. The Overview keeps a compact card that shows the

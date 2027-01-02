@@ -2233,6 +2233,7 @@ describe("server budget client", () => {
   const plan = {
     currency: "ZAR",
     revision: "4",
+    suggestion_covered_months: "12",
     categories: [
       {
         category_id: "22222222-2222-4222-8222-222222222222",
@@ -2385,6 +2386,27 @@ describe("server budget client", () => {
       .suggested_amount;
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify(missingSuggestion), { status: 200 }),
+    );
+    await expect(getBudgetPlan("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    const missingCoveredMonths = JSON.parse(JSON.stringify(plan)) as {
+      suggestion_covered_months?: string;
+    };
+    delete missingCoveredMonths.suggestion_covered_months;
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(missingCoveredMonths), { status: 200 }),
+    );
+    await expect(getBudgetPlan("backend-token")).resolves.toEqual({
+      ok: false,
+      kind: "unavailable",
+    });
+
+    const tooManyCoveredMonths = { ...plan, suggestion_covered_months: "13" };
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(tooManyCoveredMonths), { status: 200 }),
     );
     await expect(getBudgetPlan("backend-token")).resolves.toEqual({
       ok: false,

@@ -806,6 +806,7 @@ function budgetSnapshot(): BudgetSnapshot {
   return {
     currency: "ZAR",
     revision: String(budgetRevision),
+    suggestion_covered_months: "12",
     categories: eligible
       ? [
           {

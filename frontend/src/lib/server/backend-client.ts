@@ -187,6 +187,7 @@ export type BudgetCategoryPlan = {
 export type BudgetSnapshot = {
   currency: "ZAR";
   revision: string;
+  suggestion_covered_months: string;
   categories: BudgetCategoryPlan[];
 };
 
@@ -1357,7 +1358,12 @@ function isBudgetSnapshot(value: unknown): value is BudgetSnapshot {
   if (!isRecord(value)) {
     return false;
   }
-  if (value.currency !== "ZAR" || !isRevisionString(value.revision)) {
+  if (
+    value.currency !== "ZAR" ||
+    !isRevisionString(value.revision) ||
+    !isCountString(value.suggestion_covered_months) ||
+    BigInt(value.suggestion_covered_months) > BigInt(12)
+  ) {
     return false;
   }
   if (!Array.isArray(value.categories)) {
